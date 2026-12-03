@@ -1,4 +1,4 @@
-# KAKATIYA AQUA NEEDS ERP — Standardized API & RBAC Contract (Phase 2B Updated)
+# KAKATIYA AQUA NEEDS ERP — Standardized API & RBAC Contract (Phase 2C Updated)
 
 ## 1. Base URL, Request Conventions & Idempotency
 
@@ -49,7 +49,7 @@ Mounted at `/api/products`, `/api/shop/products`, `/api/v1/products`, `/api/v1/s
 | `GET /admin-review` | `requireAnyAdmin`, `requirePermission('products:view')` | Non-mutating readiness & billing-block summary (`billingEligibleCount`, `billingBlockedCount`, `reviewRequiredCount`). |
 | `GET /inventory/stock`, `GET /inventory/expiry` | `requirePermission('products:view')` | Serialized stock & near-expiry active batches (`serializeProducts` / `serializeBatches`). |
 | `GET /` | `requirePermission('products:view')` | Supports `q`, `category`, `subcategory`, `companyId`, `brandId`, `supplierId` (ignored unless financial), `isActive`, `billingEligible`, optional pagination (`paginate=true`, `X-Total-Count`). |
-| `GET /:id`, `GET /:id/batches`, `GET /:id/movements` | `requirePermission('products:view')` | Single product, batch list, and `StockMovement` history (`serializeStockMovements` strips `unitCostPaise` for staff). |
+| `GET /:id`, `GET /:id/batches`, `GET /:id/movements`, `GET /:id/dosage-sheet` | `requirePermission('products:view')` | Single product, batch list, `StockMovement` history (`unitCostPaise` stripped for staff), and PDF-ready `PRODUCT_DOSAGE_SHEET` JSON (`usageInstructions`). |
 | `POST /`, `PUT /:id` | `requireAnyAdmin`, `products:create` \| `products:edit` | Zero initial `stockQuantity`. Financial users only can set `purchaseRate`, `preferredSupplierId`, `supplierIds`, discounts/landed cost. Zero GST stays `taxClassificationStatus: 'unverified'` (`taxVerified: false`) unless explicitly classified (`exempt \| nil_rated \| zero_rated`) + verified. |
 | `POST /:id/batches`, `POST /:id/opening-stock` | `requireAnyAdmin`, `requirePermission('products:create')` | Transactional inward batch entry (`withTransaction` + `receiveStockIntoBatch` + unit normalization + `StockMovement IN` + `AuditLog`). |
 | `PUT /:id/selling-price` | `requireAnyAdmin`, `requirePermission('products:pricing:manage')` | Validates positive `mrp`, blocks `approvedSellingRate > mrp` (`SELLING_RATE_EXCEEDS_MRP`), optionally sets verified `hsnCode` / `gstRate` / `taxClassificationStatus` / `taxVerified`. |
@@ -95,7 +95,49 @@ Mounted at `/api/inventory`, `/api/shop/inventory`, `/api/v1/shop/inventory`.
 
 ---
 
-## 4. Retained Phase 2A Shop ERP Routes & Deferred UI Alignment (Phase 2C)
+## 4. Phase 2C Farmers, Culture Cycles, Billing, Harvest, DayClose, Reports & Messaging APIs
 
-- Existing Phase 2A routes for Farmers & Credit (`shopFarmers.ts`, `farmers.ts`), Cultures (`shopCultures.ts`), Sales & Billing (`sales.ts`, `invoices.ts`), Ledger (`ledger.ts`), Day Close (`dayclose.ts`), Harvest Settlements (`harvests.ts`), Reports (`reports.ts` — `/stock` now also distinguishes `ownedQuantity`, `consignmentQuantity`, and financial-gated `consignmentValuePaise`), Staff (`staff.ts`), Roles (`roles.ts`), WhatsApp & Audit (`whatsapp.ts`, `audit.ts`), and Dashboard (`dashboard.ts`) remain active and compatible.
-- **UI Alignment Scheduled for Next Phase (Frontend Not Touched in Phase 2B):** `aquagrow-admin` & `aquagrow-staff` UI updates (Company/Deal Master UI, Product Tax Verification & Pricing Review UI, Wholesale PO Lifecycle / Partial GRN / Expense Allocation UI, Supplier Return & Consignment Settlement UI, Multi-PO Supplier Payment UI, Staff Portal `ShopFarmer` & Read-Only Inventory alignment) begin only after owner approval of Phase 2B & Phase 2B index migration.
+### 4.1 Shop Farmers & Confidential Credit Control ([`routes/shopFarmers.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/shopFarmers.ts))
+Mounted at `/api/shop/farmers` and `/api/v1/shop/farmers`.
+
+| Method & Path | Middleware / Permissions | Behavior & Field Redaction |
+|---|---|---|
+| `GET /`, `GET /:id` | `requirePermission('farmers:view')` | Search (`q` across `name`, `phoneNumber`, `normalizedPhone`, `alternatePhone`, `farmerCode`, `village`), filters (`creditStatus`, `village`, `hasOutstanding`), pagination (`X-Total-Count`). `serializeShopFarmer` strips `chequeReferences` unless `FINANCIAL_AUTHORIZED_ROLES`, and strips `agreementDocs`/`notes` for non-admin staff. |
+| `POST /`, `PUT /:id`, `DELETE /:id` | `farmers:create` / `farmers:edit` (`DELETE` also `requireAnyAdmin`) | Auto-generates `FRM-YYYY-XXXX`; tracks `alternatePhone` & `creditDueDays` (default `30`); soft-deactivates via `isActive: false`. |
+| `POST /:id/credit-approval` | `requireAnyAdmin`, `requireFinancialAccess`, `requirePermission('farmers:credit:manage')` | Sets `approvedLimitPaise` & `creditStatus` (`pending \| approved \| rejected \| suspended \| blocked`) with `AuditLog`. |
+| `GET / POST /:id/cheques` | `requireAnyAdmin`, `requireFinancialAccess`, `requirePermission('farmers:credit:manage')` | Records/lists optional cheque security refs (`CHQ-*`, `bankName`, `accountLast4`, `amountPaise`, `status`). Staff & non-financial admins denied `403`. |
+| `POST /:id/credit-suspend`, `POST /:id/credit-reactivate` | `requireAnyAdmin`, `requireFinancialAccess`, `requirePermission('farmers:credit:manage')` | Suspends or reactivates credit facility with mandatory `AuditLog`; suspended farmers can still pay cash bills. |
+| `POST /:id/opening-balance`, `POST /:id/adjustments` | `requireAnyAdmin`, `requireFinancialAccess`, `requirePermission('farmers:credit:manage')` | Idempotent `OpeningBalance` (`DEBIT`/`CREDIT`) and manual `Adjustment` with mandatory `reason`. |
+| `GET / POST /:id/agreements` | `requireAnyAdmin`, `farmers:credit:manage \| farmers:edit` | Manages verified KYC/credit agreements (staff denied `403`). |
+| `GET /:id/purchases`, `/:id/ledger`, `/:id/outstanding`, `/:id/statement` | `farmers:view` / `finance:ledger:view` | Purchase history (COGS stripped), running paise ledger, **Medicine vs Feed** spend breakdown, utilization %, overdue summary, and `FARMER_CREDIT_STATEMENT` JSON. |
+| `GET /:id/audit-history` | `requireAnyAdmin`, `farmers:credit:manage \| audit:view` | Returns chronological `AuditLog` entries for the farmer. |
+
+### 4.2 Culture Cycles ([`routes/shopCultures.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/shopCultures.ts))
+Mounted at `/api/shop/cultures`, `/api/cultures`, `/api/v1/shop/cultures`. Supports multiple active cycles per `ShopFarmer`; `pondId` optional.
+
+| Method & Path | Middleware / Permissions | Behavior |
+|---|---|---|
+| `GET /`, `GET /:id`, `POST /` | `requirePermission('cultures:manage')` | Lists (paginated), inspects, or starts cycle (`CULT-YYYY-XXXX`, optional `expectedHarvestDate`). |
+| `PUT /:id`, `PUT /:id/complete`, `PUT /:id/close`, `PUT /:id/cancel` | `requireAnyAdmin`, `requirePermission('cultures:manage')` | Updates metadata, marks cycle `completed` (preserving `close` alias), or `cancelled` (mandatory `reason`). **Unpaid debt stays intact.** |
+| `GET /:id/summary`, `GET /:id/purchases` | `requirePermission('cultures:manage')` | Combines culture invoices, repayments, returns credit, harvest settlements, and remaining cycle credit (`serializeInvoices` strips COGS). |
+
+### 4.3 Sales, Walk-In Cash Billing, Returns & Print ([`routes/sales.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/sales.ts), [`routes/invoices.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/invoices.ts))
+Mounted at `/api/shop/sales`, `/api/sales`, `/api/invoices`, `/api/shop/invoices` (+ `/api/v1/shop/*`).
+
+| Method & Path | Middleware / Permissions | Behavior |
+|---|---|---|
+| `POST /` | `requirePermission('sales:create')` | Supports `customerType: 'shop_farmer' \| 'walk_in'`. Walk-in rejects credit (`422 WALKIN_CREDIT_NOT_ALLOWED`). Uses atomic `ShopFarmer.findOneAndUpdate` lock against concurrent limit breach (`409 CONCURRENT_CREDIT_LIMIT_EXCEEDED`), rejects closed/cancelled cycles, snapshots HSN & `usageInstructions`. |
+| `GET /`, `GET /:id`, `GET /:id/print` | `requirePermission('sales:view')` | Filtered/paginated bills (`customerType`, `paymentMode`, `from`, `to`) and PDF-ready `TAX_INVOICE` JSON (`hsnTaxSummary` CGST/SGST split & `dosageSummary`; COGS stripped for staff). |
+| `POST /:id/acknowledge`, `POST /:id/payments` | `requirePermission('sales:create')` | Captures `customerAcknowledgement` and invoice payments / mixed splits (`Cash`, `UPI`, `Bank`). |
+| `GET /returns`, `GET /returns/:returnId/credit-note`, `POST /:id/returns`, `POST /:id/cancel` | `sales:view` / `requireAnyAdmin` + `sales:return \| sales:cancel` | Enforces `isReturnable`, generates `CN-*` + GST adjustments, restores only `resalable` to sellable stock (`damaged`/`expired` isolated), and credits farmer balance. |
+
+### 4.4 Ledger, Harvest Settlements, DayClose, Reports & Messaging Preparation
+
+| Domain & Route | Key Endpoints & Guards | Behavior |
+|---|---|---|
+| **Ledger** ([`routes/ledger.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/ledger.ts)) | `GET /` (`finance:ledger:view`), `GET /statement`, `GET /overdue` | Unified chronological ledger statement (`Medicine` vs `Feed`, opening balance), printable `FARMER_CREDIT_STATEMENT`, and overdue aging report (`creditDueDays`). |
+| **Harvests** ([`routes/harvests.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/harvests.ts)) | `POST /` (`harvests:submit`), `GET /settlements*`, `POST /settlements`, `PUT /settlements/:id/approve` (`requireAnyAdmin`, `harvests:review`) | Enforces `shopAuthorizedToHandleProceeds`, deducts commission/expenses, prevents double-counting, atomic credit deduction lock, partial never closes cycle, printable `HARVEST_SETTLEMENT_STATEMENT` (`GET /settlements/:id/statement`). |
+| **DayClose** ([`routes/dayclose.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/dayclose.ts)) | `GET /preview`, `POST /` (`dayclose:submit`); `GET /pending`, `PUT /:id/approve`, `PUT /:id/reject`, `POST /:id/reopen` (`requireAnyAdmin`, `dayclose:approve`) | Reconciles opening cash + cash sales + cash recoveries - cash refunds - cash expenses -> `expectedCashBalancePaise` vs `actualCashBalancePaise` & variance; Admin reopen requires `reason` + `AuditLog`. |
+| **Reports** ([`routes/reports.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/reports.ts)) | `finance:reports:view`: `/sales-periods`, `/farmer-credit`, `/culture-outstanding`, `/product-sales`, `/payment-mix`, `/credit-recoveries`, `/returns`, `/harvest-settlements`, `/staff-performance`; `requireAnyAdmin + requireFinancialAccess + finance:profit:view`: `/profit`, `/profit-by-product` | Filterable, paginated (`X-Total-Count`, `exportReady: true`), integer-paise analytical reports; profit & cost-of-goods routes strictly gated (`403` for non-financial roles). |
+| **Messaging** ([`routes/whatsapp.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/whatsapp.ts)) | `POST /prepare/invoice/:id`, `/prepare/thank-you` (`sales:create`); `/prepare/credit-reminder` (`requireAnyAdmin`, `whatsapp:manage`) | Returns deterministic `PREPARED_NO_SEND` WhatsApp/SMS message contracts (`smsText`, `whatsappText`) without calling external messaging providers or mutating staging alerts. |
+- **Next Phase UI Alignment (Frontend Not Touched in Phase 2C):** `aquagrow-admin` & `aquagrow-staff` UI work (Company/Procurement UI, Walk-In & Farmer Billing UI, Credit Ledger/Statement/Overdue UI, Harvest Settlement & Printable PDF UI, DayClose Cash Reconciliation UI, Analytics Reports UI, and Staff Portal alignment) begins only after explicit owner approval of Phase 2C & [`migrate-phase2c-indexes.mjs`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/scripts/migrate-phase2c-indexes.mjs).

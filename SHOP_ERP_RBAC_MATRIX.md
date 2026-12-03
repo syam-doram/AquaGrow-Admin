@@ -1,4 +1,4 @@
-# KAKATIYA AQUA NEEDS ERP — RBAC Permission Matrix & Field-Level Access Control (Phase 2B Updated)
+# KAKATIYA AQUA NEEDS ERP — RBAC Permission Matrix & Field-Level Access Control (Phase 2C Updated)
 
 **Role Definitions Source:** [`server/constants/roles.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/constants/roles.ts), [`server/models/role.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/models/role.ts), [`server/middleware/auth.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/middleware/auth.ts), [`server/utils/serializer.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/utils/serializer.ts)  
 **Staging Seeded Roles (`aquagrow_staging.shoproles`):** `13` canonical roles seeded & verified (`0` pending sync).
@@ -76,16 +76,15 @@
 | `CompanyMaster` (`serializeCompanyMaster`) | `bankDetails`, `gstin`, `licenses`, `enforceFarmerCreditApproval`, `defaultCreditLimitPaise`, `paymentTermsDays`, `notes`, `supplierIds` | `FINANCIAL_AUTHORIZED_ROLES` |
 | `CompanyDeal` (`serializeCompanyDeal`) | Strips `rules.discountPercent`, `rules.discountAmountPaise`, `rules.consignmentCommissionPercent`, `rules.settlementTerms` (keeps operational `productIds`, `buyQty`, `freeQty`, `minOrderQty`) | `FINANCIAL_AUTHORIZED_ROLES` |
 | `Invoice` (`serializeInvoice`) | `grossProfitPaise`, `costOfGoodsPaise`, `marginPercent`, `items[].costSnapshotPaise`, `items[].unitCostPaise`, `items[].batchAllocations[].unitCostPaise` | `FINANCIAL_AUTHORIZED_ROLES` |
-| `ShopFarmer` (`serializeShopFarmer`) | `notes`, `email`, `agreementDocs[]` (also credit balances hidden without credit permission) | `FINANCIAL_AUTHORIZED_ROLES` + `sales_admin` / `operations_admin` |
+| `ShopFarmer` (`serializeShopFarmer`) | `chequeReferences[]` stripped for **all** non-financial roles (`sales_admin`, `operations_admin`, `shop_manager`, `billing_staff`, `stock_staff`); `notes`, `email`, `agreementDocs[]`, `creditSuspendedReason`, `linkedMobileUserId` stripped for non-admin staff (and credit balances hidden without `farmers:credit:manage` / `finance:ledger:view`) | `chequeReferences[]`: `FINANCIAL_AUTHORIZED_ROLES` only; extended profile: `FINANCIAL_AUTHORIZED_ROLES` + `sales_admin` / `operations_admin` |
 
 ---
 
-## 4. Verified Phase 2B Restricted Routes (`403` Verified Against Staff & Mobile)
+## 4. Verified Restricted Routes (`403` Verified Against Unauthorized Admin, Staff & Mobile)
 
-- **Staff (`billing_staff`, `stock_staff`, `shop_manager`) denied HTTP `403` on:**
-  - `GET /api/shop/inventory/valuation`
-  - `GET /api/purchase-orders/:id/expenses`, `POST /api/purchase-orders/:id/expenses`, `POST /api/purchase-orders/:id/expenses/allocate`
-  - `GET /api/suppliers/:id/ledger`, `POST /api/suppliers/:id/payments`
-  - `POST /api/suppliers/consignments/settlements`, `POST /api/suppliers/returns/:returnId/approve`
-  - `GET /api/shop/company/:id/purchases`, `POST /api/shop/company`, `PUT /api/shop/company/:id`
-- **Mobile `farmer` / `provider` denied HTTP `403` on:** `/api/shop/inventory/*`, `/api/shop/company/*`, `/api/purchase-orders/*`, `/api/suppliers/*`.
+- **Shop Staff (`billing_staff`, `stock_staff`, `shop_manager`) denied HTTP `403` on:**
+  - Phase 2B financial/procurement routes: `/api/shop/inventory/valuation`, `/api/purchase-orders/:id/expenses*`, `/api/suppliers/:id/ledger`, `/api/suppliers/:id/payments`, `/api/suppliers/consignments/settlements`, `/api/suppliers/returns/:returnId/approve`, `/api/shop/company/:id/purchases`, `POST /api/shop/company`, `PUT /api/shop/company/:id`.
+  - Phase 2C admin/financial routes: `GET /api/shop/reports/sales-periods`, `/farmer-credit`, `/staff-performance`, `/profit-by-product`, `GET /api/shop/farmers/:id/agreements`, `GET/POST /api/shop/farmers/:id/cheques`, `POST /api/shop/farmers/:id/credit-suspend`, `POST /api/shop/farmers/:id/opening-balance`, `POST /api/shop/farmers/:id/adjustments`, `GET /api/harvests/settlements/:id/statement`, `POST /api/shop/dayclose/:id/reopen`.
+- **Non-financial Domain Admins (e.g., `sales_admin`) denied HTTP `403` on:**
+  - `GET /api/shop/reports/profit-by-product`, `POST /api/shop/farmers/:id/credit-approval`, `GET/POST /api/shop/farmers/:id/cheques`, `POST /api/shop/farmers/:id/opening-balance`, `POST /api/shop/farmers/:id/adjustments`, `POST /api/shop/farmers/:id/credit-suspend`.
+- **Mobile `farmer` / `provider` denied HTTP `403` on:** All private Shop ERP & Admin AI routes (`/api/shop/inventory/*`, `/api/shop/company/*`, `/api/purchase-orders/*`, `/api/suppliers/*`, `/api/shop/farmers/*`, `/api/shop/cultures/*`, `/api/shop/ledger/*`, `/api/shop/reports/*`, `/api/shop/whatsapp/prepare/*`).
