@@ -21,7 +21,7 @@ import {
   IndianRupee, Percent, TrendingUp, FileText, Calculator, Plus
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { BASE_URL, getAdminToken } from '../services/aquagrowApi';
+import { apiFetch } from '../services/aquagrowApi';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 // Backend stores plain ₹ numbers. purchaseCostPending=true means costing not done.
@@ -79,21 +79,6 @@ interface CostingForm {
 }
 
 // ─── API ─────────────────────────────────────────────────────────────────────
-async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const token = getAdminToken();
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...opts,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(opts.headers || {}),
-    },
-  });
-  const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  if (!res.ok) throw new Error((json as any).error || `Request failed: ${res.status}`);
-  return json as T;
-}
-
 const fetchPendingReceipts = () =>
   apiFetch<StockReceipt[]>('/receipts/pending-costing').catch(() =>
     apiFetch<StockReceipt[]>('/receipts').then(all =>
@@ -541,13 +526,8 @@ const CreateProductModal = ({ onClose, onSaved }: { onClose: () => void; onSaved
     setError(null);
     setLoading(true);
     try {
-      const token = getAdminToken();
-      const res = await fetch(`${BASE_URL}/products`, {
+      await apiFetch('/products', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
         body: JSON.stringify({
           company: form.company.trim(),
           name: form.name.trim(),
@@ -561,8 +541,6 @@ const CreateProductModal = ({ onClose, onSaved }: { onClose: () => void; onSaved
           expiryTracking: form.expiryTracking,
         }),
       });
-      const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-      if (!res.ok) throw new Error(json.error || `Failed: ${res.status}`);
       onSaved();
       onClose();
     } catch (err: any) {

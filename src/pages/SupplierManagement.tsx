@@ -25,40 +25,26 @@ import {
   BookOpen, Receipt, ArrowUpRight, ArrowDownLeft, BadgeCheck,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { BASE_URL, getAdminToken } from '../services/aquagrowApi';
+import { apiFetch } from '../services/aquagrowApi';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 const fmtRs   = (n?: number) => n != null ? `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : '—';
 const fmtDate = (s?: string) => s ? new Date(s).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
-
-// ─── API ─────────────────────────────────────────────────────────────────────
-async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const token = getAdminToken();
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...opts,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(opts.headers || {}),
-    },
-  });
-  const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  if (!res.ok) throw new Error((json as any).error || `Request failed: ${res.status}`);
-  return json as T;
-}
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 interface Supplier {
   _id: string;
   name: string;
   contactPerson?: string;
-  phone: string;
+  phone?: string;
+  phoneNumber?: string;
   alternatePhone?: string;
   email?: string;
   address?: string;
   city?: string;
   state?: string;
   gstNumber?: string;
+  gstin?: string;
   panNumber?: string;
   bankName?: string;
   accountNumber?: string;
@@ -71,6 +57,9 @@ interface Supplier {
   totalOrders?: number;
   createdAt: string;
 }
+
+const getPhone = (s?: Partial<Supplier> | null) => s?.phone || s?.phoneNumber || '';
+const getGst   = (s?: Partial<Supplier> | null) => s?.gstNumber || s?.gstin || '';
 
 interface PurchaseOrder {
   _id: string;
@@ -161,13 +150,13 @@ const SupplierModal = ({
     supplier ? {
       name:          supplier.name,
       contactPerson: supplier.contactPerson ?? '',
-      phone:         supplier.phone,
+      phone:         getPhone(supplier),
       alternatePhone: supplier.alternatePhone ?? '',
       email:         supplier.email ?? '',
       address:       supplier.address ?? '',
       city:          supplier.city ?? '',
       state:         supplier.state ?? '',
-      gstNumber:     supplier.gstNumber ?? '',
+      gstNumber:     getGst(supplier),
       panNumber:     supplier.panNumber ?? '',
       bankName:      supplier.bankName ?? '',
       accountNumber: supplier.accountNumber ?? '',
@@ -194,12 +183,14 @@ const SupplierModal = ({
         name:          form.name.trim(),
         contactPerson: form.contactPerson.trim() || undefined,
         phone:         form.phone.trim(),
+        phoneNumber:   form.phone.trim(),
         alternatePhone: form.alternatePhone.trim() || undefined,
         email:         form.email.trim() || undefined,
         address:       form.address.trim() || undefined,
         city:          form.city.trim() || undefined,
         state:         form.state.trim() || undefined,
         gstNumber:     form.gstNumber.trim() || undefined,
+        gstin:         form.gstNumber.trim() || undefined,
         panNumber:     form.panNumber.trim() || undefined,
         bankName:      form.bankName.trim() || undefined,
         accountNumber: form.accountNumber.trim() || undefined,
@@ -589,7 +580,7 @@ const SupplierDetailPanel = ({
                 <ActiveBadge active={supplier.isActive} />
               </div>
               <div className="flex items-center gap-3 mt-1 flex-wrap">
-                <span className="text-xs text-zinc-400 flex items-center gap-1"><Phone size={10} /> {supplier.phone}</span>
+                {getPhone(supplier) && <span className="text-xs text-zinc-400 flex items-center gap-1"><Phone size={10} /> {getPhone(supplier)}</span>}
                 {supplier.city && <span className="text-xs text-zinc-500 flex items-center gap-1"><MapPin size={10} /> {supplier.city}</span>}
               </div>
             </div>
@@ -653,7 +644,7 @@ const SupplierDetailPanel = ({
                 )}
                 <div className="flex items-center gap-2 text-sm text-zinc-300">
                   <Phone size={13} className="text-zinc-500 shrink-0" />
-                  <span>{supplier.phone}</span>
+                  <span>{getPhone(supplier) || '—'}</span>
                 </div>
                 {supplier.alternatePhone && (
                   <div className="flex items-center gap-2 text-sm text-zinc-400">
@@ -676,13 +667,13 @@ const SupplierDetailPanel = ({
               </div>
 
               {/* Tax & Registration */}
-              {(supplier.gstNumber || supplier.panNumber) && (
+              {(getGst(supplier) || supplier.panNumber) && (
                 <div className="p-4 rounded-xl bg-white/3 border border-white/8 space-y-2.5">
                   <p className="text-[10px] text-zinc-500 uppercase font-bold tracking-wider mb-3">Tax & Registration</p>
-                  {supplier.gstNumber && (
+                  {getGst(supplier) && (
                     <div className="flex items-center gap-2 text-sm text-zinc-300">
                       <Hash size={13} className="text-zinc-500 shrink-0" />
-                      <span className="text-zinc-500 text-xs mr-1">GST:</span> {supplier.gstNumber}
+                      <span className="text-zinc-500 text-xs mr-1">GST:</span> {getGst(supplier)}
                     </div>
                   )}
                   {supplier.panNumber && (
@@ -918,9 +909,9 @@ const SupplierManagement: React.FC = () => {
   const filtered = suppliers.filter(s => {
     const q = search.toLowerCase();
     const matchSearch = !q ||
-      s.name.toLowerCase().includes(q) ||
-      s.phone.includes(q) ||
-      (s.gstNumber ?? '').toLowerCase().includes(q) ||
+      (s.name ?? '').toLowerCase().includes(q) ||
+      getPhone(s).toLowerCase().includes(q) ||
+      getGst(s).toLowerCase().includes(q) ||
       (s.contactPerson ?? '').toLowerCase().includes(q);
     const matchStatus =
       statusFilter === 'all' ||
@@ -1078,8 +1069,8 @@ const SupplierManagement: React.FC = () => {
                     </div>
                     <div className="min-w-0">
                       <p className="text-sm font-bold text-zinc-100 truncate">{s.name}</p>
-                      {s.gstNumber && (
-                        <p className="text-[10px] text-zinc-600 truncate">GST: {s.gstNumber}</p>
+                      {getGst(s) && (
+                        <p className="text-[10px] text-zinc-600 truncate">GST: {getGst(s)}</p>
                       )}
                     </div>
                   </div>
@@ -1088,13 +1079,13 @@ const SupplierManagement: React.FC = () => {
                   <div>
                     {s.contactPerson && <p className="text-xs text-zinc-400">{s.contactPerson}</p>}
                     <p className="text-xs text-zinc-500 flex items-center gap-1 mt-0.5">
-                      <Phone size={9} /> {s.phone}
+                      <Phone size={9} /> {getPhone(s) || '—'}
                     </p>
                   </div>
 
                   {/* City */}
                   <p className="text-xs text-zinc-500">
-                    {s.city ? <span className="flex items-center gap-1"><MapPin size={9} />{s.city}</span> : '—'}
+                    {s.city ? <span className="flex items-center gap-1"><MapPin size={9} />{s.city}</span> : (s.address ? <span className="flex items-center gap-1"><MapPin size={9} />{s.address}</span> : '—')}
                   </p>
 
                   {/* Total Purchases */}

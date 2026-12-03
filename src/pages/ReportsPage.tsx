@@ -22,23 +22,7 @@ import {
   AlertCircle, Clock, FileText, Layers,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { BASE_URL, getAdminToken } from '../services/aquagrowApi';
-
-// ─── API Helper ───────────────────────────────────────────────────────────────
-async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const token = getAdminToken();
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...opts,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(opts.headers || {}),
-    },
-  });
-  const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  if (!res.ok) throw new Error((json as any).error || `Request failed: ${res.status}`);
-  return json as T;
-}
+import { apiFetch, apiFetchBlob } from '../services/aquagrowApi';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 const fmtRs = (n?: number) =>
@@ -98,13 +82,21 @@ const SummaryCard = ({
 );
 
 // ─── CSV Export Helper ─────────────────────────────────────────────────────────
-function downloadCsv(url: string) {
-  const token = getAdminToken();
-  const link = document.createElement('a');
-  link.href = `${BASE_URL}${url}`;
-  if (token) link.setAttribute('data-token', token); // bearer sent via URL param fallback
-  // Best-effort: open in new tab; real implementation sends auth header via fetch+blob
-  window.open(`${BASE_URL}${url}&token=${encodeURIComponent(token ?? '')}`, '_blank');
+async function downloadCsv(url: string) {
+  try {
+    const blob = await apiFetchBlob(url);
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    const baseName = url.split('?')[0].split('/').filter(Boolean).pop() || 'report';
+    link.download = `${baseName}-report.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
+  } catch (err) {
+    console.error('CSV export failed:', err);
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

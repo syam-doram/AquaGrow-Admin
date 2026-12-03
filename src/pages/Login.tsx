@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useAuth } from '../context/AuthContext';
-import { BASE_URL } from '../services/aquagrowApi';
+import { BASE_URL, getHealthUrl } from '../services/aquagrowApi';
 
 const Login = () => {
   const [phone, setPhone] = useState('');
@@ -18,7 +18,7 @@ const Login = () => {
 
   // Check API connectivity — any response means server is reachable
   React.useEffect(() => {
-    fetch(`${BASE_URL.replace('/api', '')}/api/health`)
+    fetch(getHealthUrl())
       .then(() => setApiOnline(true))   // server responded (any status) = online
       .catch(() => setApiOnline(false)); // network error only = offline
   }, []);

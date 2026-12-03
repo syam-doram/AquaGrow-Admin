@@ -22,25 +22,8 @@ import {
   Smartphone, Calendar, TrendingUp,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { BASE_URL, getAdminToken } from '../services/aquagrowApi';
+import { apiFetch } from '../services/aquagrowApi';
 
-// â”€â”€â”€ API â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const token = getAdminToken();
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...opts,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(opts.headers || {}),
-    },
-  });
-  const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  if (!res.ok) throw new Error((json as any).error || `Request failed: ${res.status}`);
-  return json as T;
-}
-
-// â”€â”€â”€ Types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 type MsgStatus = 'pending' | 'sent' | 'delivered' | 'failed';
 type TemplateType = 'invoice' | 'expiry_alert' | 'custom';
 type ActiveTab = 'messages' | 'templates' | 'alerts';
@@ -374,7 +357,7 @@ const MessagesTab = () => {
       if (dateFrom) params.set('from', dateFrom);
       if (dateTo) params.set('to', dateTo);
       if (farmerSearch.trim()) params.set('farmerId', farmerSearch.trim());
-      const data = await apiFetch<WAMessage[]>(`/api/whatsapp/messages?${params.toString()}`);
+      const data = await apiFetch<WAMessage[]>(`/whatsapp/messages?${params.toString()}`);
       setMessages(Array.isArray(data) ? data : []);
     } catch (e: any) {
       setError(e.message || 'Failed to load messages');
@@ -389,7 +372,7 @@ const MessagesTab = () => {
     e.stopPropagation();
     setRetryingId(id);
     try {
-      await apiFetch(`/api/whatsapp/retry/${id}`, { method: 'POST' });
+      await apiFetch(`/whatsapp/retry/${id}`, { method: 'POST' });
       load();
     } catch {
       // silent â€” visual feedback via reload

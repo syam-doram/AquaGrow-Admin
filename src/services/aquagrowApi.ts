@@ -8,10 +8,19 @@
  * All admin routes require: Authorization: Bearer <token> with role=admin
  */
 
-// In dev: VITE_API_BASE_URL=http://localhost:3005/api (set in .env)
-// In production: falls back to the Render-hosted Express backend below.
-export const BASE_URL: string =
-  (import.meta as any).env?.VITE_API_BASE_URL ?? 'https://aquagrow-core-api-staging.onrender.com/api';
+import { buildApiUrl, buildHealthUrl, resolveApiBaseUrl } from './apiConfig';
+
+export { buildApiUrl, buildHealthUrl, resolveApiBaseUrl };
+
+// Requires explicit VITE_API_BASE_URL in .env / build environment (no silent production fallback).
+export const BASE_URL: string = resolveApiBaseUrl({
+  VITE_API_BASE_URL: (import.meta as any).env?.VITE_API_BASE_URL,
+  VITE_APP_ENV: (import.meta as any).env?.VITE_APP_ENV,
+  MODE: (import.meta as any).env?.MODE,
+  hostname: typeof window !== 'undefined' ? window.location.hostname : undefined,
+});
+
+export const getHealthUrl = (): string => buildHealthUrl(BASE_URL);
 
 // ═══════════════════════════════════════════════════════════════
 //  TOKEN MANAGEMENT
@@ -35,9 +44,9 @@ export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getAdminToken();
-  const res = await fetch(`${BASE_URL}${path}`, {
+  const res = await fetch(buildApiUrl(path, BASE_URL), {
     ...options,
     headers: {
       'Content-Type': 'application/json',
@@ -47,9 +56,25 @@ async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> 
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-    throw new ApiError(res.status, (err as any).error || `Request failed: ${res.status}`);
+    throw new ApiError(res.status, (err as any).error || (err as any).message || `Request failed: ${res.status}`);
   }
   return res.json() as Promise<T>;
+}
+
+export async function apiFetchBlob(path: string, options: RequestInit = {}): Promise<Blob> {
+  const token = getAdminToken();
+  const res = await fetch(buildApiUrl(path, BASE_URL), {
+    ...options,
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options.headers || {}),
+    },
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+    throw new ApiError(res.status, (err as any).error || (err as any).message || `Export failed: ${res.status}`);
+  }
+  return res.blob();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -82,7 +107,7 @@ export interface LoginResponse {
 }
 
 const ADMIN_ROLES = new Set([
-  'admin', 'super_admin', 'finance_admin', 'operations_admin',
+  'admin', 'super_admin', 'owner', 'shop_admin', 'finance_admin', 'operations_admin',
   'sales_admin', 'support_admin', 'inventory_admin', 'technical_admin', 'hr_admin',
 ]);
 

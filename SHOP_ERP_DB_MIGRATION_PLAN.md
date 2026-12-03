@@ -1,0 +1,184 @@
+# KAKATIYA AQUA NEEDS ERP — Database & Model Migration Plan (Phase 1 Assessment)
+
+## 1. Staging Database Isolation Status & Safety Boundaries
+
+- **Isolation Check Result (Phase 1.5 Re-verified):** Local backend (`server/.env`) sets `MONGODB_URI` to database `aquagrow` (`ac-k6ux81i-shard-00-{00,01,02}.mongodb.net:27017`). `STAGING_MONGODB_URI` is **unset** in process environment, Windows User/System environment variables, and all `.env` files across `aquagrow-core-api`, `aquagrow-admin`, and `aquagrow-staff`.
+- **Phase 1.5 Hardening Applied:**
+  - Zero live queries or mutations were executed against `aquagrow` (production/shared database).
+  - Hardened [`server/scripts/inspect-shop-erp-staging.mjs`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/scripts/inspect-shop-erp-staging.mjs) to read **only** `STAGING_MONGODB_URI` (removed `MONGODB_URI` fallback and removed `--allow-read-only-aquagrow`), validate `/aquagrow_staging` **before** opening any connection (rejecting `aquagrow`, `*prod*`, and empty/unspecified DB names), connect with `readPreference: 'secondaryPreferred'` + `retryWrites: false`, and reject users holding production or write privileges via `connectionStatus`.
+  - Added [`server/scripts/dry-run-shop-erp-reconciliation.mjs`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/scripts/dry-run-shop-erp-reconciliation.mjs) to emit ordered migration steps, reconciliation gates, and rollback instructions from the read-only snapshot JSON.
+  - Verified directly that invoking `node scripts/inspect-shop-erp-staging.mjs` without `STAGING_MONGODB_URI` exits `1` cleanly (`Missing STAGING_MONGODB_URI`). Live counts in Section 3-6 remain **unexecuted pending isolated `STAGING_MONGODB_URI` for `aquagrow_staging`**.
+
+---
+
+## 2. Canonical Collection & Model Inventory
+
+| Collection | Mongoose Model(s) | Classification | Phase 1 Status | Notes & Phase 2 Action |
+|---|---|---|---|---|
+| `shoporders` | `ShopOrder` ([`server/index.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/index.ts)) | `MIGRATION_REQUIRED` | Explicit `collection: 'shoporders'` added; mobile routes kept on `/api/shop/orders` | Mobile AquaShop canonical collection. If any ERP `ShopErpOrder` docs landed here prior to Phase 1, run dry-run classifier and copy/reconcile ERP docs into `shoperporders` after owner approval. |
+| `shoperporders` | `ShopErpOrder` ([`server/models/order.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/models/order.ts)) | `NEW` (Isolated) | Renamed from `ShopOrder` (`shoporders`) to `ShopErpOrder` (`shoperporders`); mounted at `/api/shop/erp-orders`, `/api/shop-orders`, `/api/v1/shop/erp-orders` | Canonical Shop ERP order collection for Admin & Staff portals. |
+| `invoices` | `Invoice` ([`server/db.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/db.ts), re-exported by [`server/models/invoice.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/models/invoice.ts)) | `EXTEND` | Conflicting duplicate paise schema in `models/invoice.ts` removed; canonical active schema is `db.ts` | Currently stores rupee floating values. Phase 2 should add additive integer paise columns (`*Paise` or canonical v2 fields) after verifying every existing record's units. |
+| `cultures` | `Culture` ([`server/db.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/db.ts)) | `LEGACY_READ_ONLY` (Mobile-bound) | Preserved untouched (`farmerId`, `pondId`, `crop`) | Used for AquaGrow Mobile Pond culture tracking; never merge with Shop ERP `shopculturecycles`. |
+| `shopculturecycles` | `ShopCulture` ([`server/models/culture.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/models/culture.ts)) | `REUSE` / `EXTEND` | Distinct collection `shopculturecycles`; `farmerId` refs `ShopFarmer` | Canonical Shop ERP crop/culture cycle collection. Reconcile any early docs whose `farmerId` referenced `users` instead of `shopfarmers`. |
+| `shopfarmers` | `ShopFarmer` ([`server/models/shopFarmer.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/models/shopFarmer.ts)) | `REUSE` / `EXTEND` | Canonical Shop ERP farmer identity (`phoneNumber` unique) | Add phone normalization index & optional `linkedAppUserId` in Phase 2 after manual deduplication. |
+| `users` | `User` ([`server/db.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/db.ts)) | `REUSE` (Mobile only) | Mobile farmer/provider accounts (`role: 'farmer' \| 'provider'`) | Keep strictly isolated from Shop ERP auth & customer ledger; Phase 2 will stop creating ERP walk-in customers inside `users` via `/api/farmers`. |
+| `adminusers` | `AdminUser` ([`server/db.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/db.ts)) | `REUSE` | Admin portal accounts (`super_admin`, `finance_admin`, etc.) | Active status enforced on every request & refresh token issue. |
+| `staffusers` | `AdminUser` alias ([`server/models/adminUser.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/models/adminUser.ts)) | `REUSE` | Shop ERP staff & `owner` accounts (`owner`, `shop_manager`, `billing_staff`, `stock_staff`) | `owner` now included in `ADMIN_ROLES`; active flag enforced live. |
+| `shoproles` | `ShopRole` ([`server/models/role.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/models/role.ts)) | `REUSE` / `EXTEND` | Expanded `ALL_SYSTEM_PERMISSIONS` (`orders:*`, `dayclose:*`, `harvests:*`) | Middleware now resolves live DB permissions with 30s TTL cache + baseline fallback. |
+| `products` | `Product` ([`server/db.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/db.ts)) | `EXTEND` | Holds aggregate `stockQuantity`, `purchaseRate`, `landedCostPerUnit`, `approvedSellingRate` | Sensitive cost fields stripped by `serializeProduct()` for non-financial roles. Needs batch-synchronized stock ledger in Phase 2. |
+| `batches` | `Batch` ([`server/db.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/db.ts)) | `EXTEND` / `MIGRATION_REQUIRED` | Batch records (`quantity`, `availableQuantity`, `purchaseRate`, `landedCost`, `unitCost`) | Currently not reliably decremented across all sales/receipts paths. Phase 2 canonical FIFO/FEFO batch ledger needed. |
+| `receipts` | `Receipt` ([`server/db.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/db.ts)) | `REUSE` | Direct inward receipts (`purchaseCostPending`, `purchaseCostDetails`) | Redacted by `serializeReceipt()` for non-financial staff. |
+| `goodsreceipts` | `GoodsReceipt` (`server/models/goodsReceipt.ts`) | `EXTEND` | PO receiving records (`acceptedQty`, `damagedQty`, `missingQty`) | Phase 2 should unify PO receipt + batch creation + costing flow. |
+| `stockmovements` | `StockMovement` (`server/models/stockMovement.ts`) | `EXTEND` | Append-only IN/OUT stock audit log (`quantity`, `type`, `batchId`, `referenceId`) | Backfill & reconciliation required once batch ledger becomes source of truth. |
+| `payments` | `Payment` ([`server/db.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/db.ts)) | `MIGRATION_REQUIRED` | Stores `invoiceId`, `amount`, `method`, `details` | Standalone recovery payments in `shopFarmers.ts` generated random `ObjectId` `invoiceId` values. Phase 2 needs explicit `farmerId`, `paymentType`, and allocation rows. |
+| `ledgerentries` | `LedgerEntry` ([`server/db.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/db.ts)) | `MIGRATION_REQUIRED` | Currently keyed on `cultureId` (`invoices.ts` inserted random `ObjectId()` `cultureId`) | Phase 2 should introduce canonical farmer ledger referencing `shopfarmers` directly. |
+| `suppliers` | `Supplier` (`server/models/supplier.ts`) | `REUSE` | Wholesale suppliers | Sensitive `gstin`, `email`, `notes` stripped for non-financial roles. |
+| `purchaseorders` | `PurchaseOrder` (`server/models/purchaseOrder.ts`) | `REUSE` | Wholesale POs & `PurchaseExpense` links | Totals, rates, GST, discounts stripped for non-financial roles. |
+| `purchaseexpenses` | `PurchaseExpense` (`server/models/purchaseExpense.ts`) | `REUSE` | Transport/loading/unloading expenses per PO | Restricted to `FINANCIAL_AUTHORIZED_ROLES`. |
+| `salereturns` | `SaleReturn` (`server/models/saleReturn.ts`) | `REUSE` | Sales return line items & refund method | Protected under `requireAnyAdmin` + `sales:return`. |
+| `daycloses` | `DayClose` ([`server/db.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/db.ts)) | `REUSE` | Daily snapshot vs physical stock count + owner approval | Approval does not yet emit adjustment `StockMovement` entries (Phase 2). |
+| `harvestdrafts` | `HarvestDraft` ([`server/db.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/db.ts)) | `REUSE` | Staff harvest weight draft submissions | Requires `harvests:submit` / `harvests:review`. |
+| `auditlogs`, `whatsapplogs`, `whatsapptemplates`, `whatsappsettings`, `whatsappmessages` | `AuditLog`, WhatsApp models | `REUSE` | Audit trail and WhatsApp automation records | Protected under `audit:view` and `whatsapp:manage`. |
+
+---
+
+## 3. Section 5 — `ShopOrder` Collision Investigation & Dry-Run Migration Plan
+
+### What Was Colliding
+1. **Model & Collection Collision:**
+   - [`server/index.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/index.ts#L1356-L1380) registered inline Mongoose model `ShopOrder` (collection `shoporders`) for Mobile AquaShop (`farmerId`, `providerId`, `providerName`, `deliveryFee`, `subtotal`, `location`, `source: 'aqua_shop'`, statuses `assigned | confirmed | shipped | delivered | cancelled`).
+   - `server/models/order.ts` previously also registered `mongoose.model('ShopOrder', ...)` on `shoporders` with an incompatible Shop ERP schema (`orderId: 'ORD-YYYYMMDD-XXX'`, `items[].orderedQuantity`, `deliveries[]`, `payments[]`, statuses `Pending | Confirmed | Partially Delivered | Delivered | Cancelled`).
+   - Because `server/index.ts` imported `shopOrdersRoutes` -> `order.ts` at startup **before** line 1379 evaluated `(mongoose.models['ShopOrder'] ?? mongoose.model(...))`, `ShopErpOrder`'s schema silently won the `mongoose.models['ShopOrder']` slot at runtime, risking schema validation failures on Mobile AquaShop orders!
+2. **Route Shadowing:**
+   - `server/index.ts` previously mounted `shopOrdersRoutes` at `['/api/shop/orders', '/api/shop-orders', '/api/v1/shop/orders']`, shadowing Mobile AquaShop's `shopOrders` router at `/api/shop/orders` and `/api/v1/shop/orders`.
+
+### Phase 1 Isolation Changes Applied
+- Renamed Shop ERP order model to `ShopErpOrder` using explicit `collection: 'shoperporders'` ([`server/models/order.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/models/order.ts)).
+- Explicit `{ timestamps: true, collection: 'shoporders' }` added to Mobile `ShopOrderSchema` in [`server/index.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/index.ts).
+- Re-mounted `shopOrdersRoutes` to `['/api/shop/erp-orders', '/api/shop-orders', '/api/v1/shop/erp-orders']`; Mobile `shopOrders` retains `/api/shop/orders` and `/api/v1/shop/orders` with zero contract breakage.
+- Updated Admin frontend ([`FarmerOrders.tsx`](file:///c:/Users/syamk/Downloads/aquagrow-admin/src/pages/FarmerOrders.tsx), [`ShopDashboard.tsx`](file:///c:/Users/syamk/Downloads/aquagrow-admin/src/pages/ShopDashboard.tsx)) to call `/shop/erp-orders`.
+
+### Dry-Run Classification & Migration Procedure (Not Executed Yet)
+1. **Run Read-Only Staging Inspection:**
+   ```bash
+   STAGING_MONGODB_URI="<staging-uri-for-aquagrow_staging>" \
+     node server/scripts/inspect-shop-erp-staging.mjs --out staging-inspection.json
+   ```
+2. **Classification Rules (`classifyShopOrderDoc`):**
+   - `MOBILE_AQUASHOP`: `source === 'aqua_shop'`, `providerId`/`providerName`/`deliveryFee`/`subtotal`/`location.{lat,lng}` present, mobile `status` (`assigned|confirmed|shipped|delivered`), or `items[].qty`.
+   - `SHOP_ERP_ORDER`: `orderNumber` (`ORD-*`), ERP `type` (`whatsapp|phone|walkin`), `approvedBy`/`approvedAt`/`invoiceId`, `items[].quantity`/`orderedQuantity`.
+   - `AMBIGUOUS`: conflicting positive signals from both schemas or insufficient discriminating fields.
+3. **Migration Execution Rules (Phase 2, After Owner Approval Only):**
+   - Export `shoporders` pre-migration snapshot (`mongodump` / JSON backup) with SHA-256 verification.
+   - Copy **only** unambiguously classified `SHOP_ERP_ORDER` documents into `shoperporders` while preserving original `_id` values and normalizing fields (`orderNumber` -> `orderId`, etc.).
+   - Quarantine any `AMBIGUOUS` document IDs for manual owner review — do **not** delete or guess.
+   - Verify reconciliation counts: `mobileCount + erpMovedCount + ambiguousCount === preMigrationShopOrdersCount`.
+   - Only remove migrated ERP documents from `shoporders` after verifying Staging UI & mobile orders post-copy.
+4. **Rollback Instructions:**
+   - Stop writes, delete copied ERP `_id` set from `shoperporders` (or restore `shoporders` & `shoperporders` from pre-migration snapshot), re-verify document counts.
+
+---
+
+## 4. Section 6 — Duplicate `Invoice` & `Culture` Models
+
+### `Invoice` Model & Monetary Unit Audit
+- **Model Status:**
+  - **Active (`invoices` collection):** `Invoice` in [`server/db.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/db.ts#L631-L647) (`totalAmount`, `items[].unitPrice`, `items[].discountPercent`, `items[].total`, `status: 'draft' | 'finalized' | 'paid' | 'cancelled'`).
+  - **Previously Unused / Conflicting:** `server/models/invoice.ts` had defined an unregistered/conflicting `mongoose.model('Invoice', ...)` with paise-commented fields (`grandTotal`, `paidAmount`, `items[].rate`, `items[].gstPercent`, `cultureId`, `orderId`). In Phase 1, that conflicting definition was removed and [`server/models/invoice.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/models/invoice.ts) now re-exports `Invoice` from `../db.js`.
+- **Route & Frontend Unit Audit:**
+  - `server/routes/invoices.ts` (`POST /`, `GET /`, `/summary`, `/:id/payment`): **rupee decimal** (`totalAmount`, `unitPrice`, `Payment.amount` rounded to 2 decimals).
+  - `server/routes/sales.ts` (`POST /`, `GET /`, `/calendar`, `/daily/:date`, `/:id/returns`): **rupee decimal** (`totalAmount`, `unitPrice`, `SaleReturn.totalRefund`).
+  - `server/routes/shopOrders.ts`, `purchaseOrders.ts`, `purchaseExpenses.ts`, `receipts.ts`, `suppliers.ts`, `shopFarmers.ts`, `ledger.ts`, `reports.ts`, `dashboard.ts`: **all rupee decimal (`₹`)**.
+  - UI note: Both [`SalesManagement.tsx`](file:///c:/Users/syamk/Downloads/aquagrow-admin/src/pages/SalesManagement.tsx) and `SalesList.tsx` (`aquagrow-staff`) expect extra fields (`invoiceNumber`, `grandTotal`, `paymentMethod`, `paidAmount`) from `/sales/invoices`, which are not returned by `db.ts` `Invoice` today (Phase 2 alignment).
+- **Canonical Financial Recommendation (Phase 2):**
+  - Adopt **integer paise (`amountPaise = Math.round(rupees * 100)`)** on all newly created financial records and calculations (e.g., `totalAmountPaise`, `unitPricePaise`, `paidAmountPaise`, `totalCreditPaise`) to eliminate IEEE-754 floating-point drift.
+  - **Phase 1 Guardrail:** Existing rupee values in `invoices`, `payments`, `purchaseorders`, `shopfarmers.totalCredit`, `products`, and `batches` are **not modified** in Phase 1. Phase 2 migration must verify existing amounts via `inspectInvoiceShape()` before dual-writing `*Paise` columns and backfilling idempotently.
+
+### `Culture` Model Isolation
+- **Mobile Pond Culture (`cultures` collection — [`server/db.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/db.ts#L688-L695)):** Links AquaGrow app `User` (`farmerId`), `Pond` (`pondId`), `crop`, `status: 'active' | 'harvest_pending' | 'closed'`. Used by AquaGrow Mobile Pond & IoT workflows — **must remain separate and untouched**.
+- **Shop ERP Culture (`shopculturecycles` collection — [`server/models/culture.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/models/culture.ts)):** `ShopCulture` (`cultureId: 'CULT-YYYY-NNN'`, `farmerId -> ShopFarmer`, `startDate`, `endDate`, `status: 'active' | 'closed'`, `totalPurchased`, `totalPaid`).
+- **Recommendation:** `ShopCulture` (`shopculturecycles`) is the canonical Shop ERP culture model. Never merge `cultures` and `shopculturecycles`. Reconcile any frontend callers still calling `/cultures/:id/sales` or `/cultures/:id/payments` (Admin `CultureManagement.tsx`, Staff `CultureCycle.tsx`) to `shopCultures` endpoints in Phase 2, and audit existing `shopculturecycles.farmerId` references against `shopfarmers` vs `users`.
+
+---
+
+## 5. Section 7 — Farmer Model & Ledger Analysis
+
+- **Canonical Shop ERP Customer Recommendation:** `ShopFarmer` (`shopfarmers` collection) should be the sole canonical Shop ERP farmer/customer identity. Mobile `User` (`users`, `role: 'farmer'`) remains dedicated to the AquaGrow Mobile App, Ponds, and IoT.
+- **Current Cross-Reference Fragmentation Found:**
+  1. `shopfarmers.ts` queries/updates `ShopFarmer` (`shopfarmers`), while `farmers.ts` (`/api/farmers`) queries/creates mobile `User` docs (`users`, `role: 'farmer'`).
+  2. Several Staff UI pages (`InvoiceCreate.tsx`, `FarmerRegister.tsx`, `HarvestDraft.tsx`, `Statement.tsx`, `CreditCollection.tsx`, `CultureCycle.tsx`) and Admin `FarmerManagement` Tab 1 / `CultureManagement` pull from `/api/farmers` (`User`) instead of `/api/shop/farmers` (`ShopFarmer`), whereas `shopCultures.ts` validates `ShopFarmer.findById(farmerId)` strictly (`404` if a mobile `User` ID was passed!).
+  3. **Invoice & Ledger References:**
+     - `Invoice.farmerId` is typed `String` (can hold either a `ShopFarmer._id` or a `User._id`).
+     - `invoices.ts` creates `LedgerEntry` with a **random `new mongoose.Types.ObjectId()`** `cultureId` (line 186), disconnecting sales ledger rows from both `ShopCulture` and `ShopFarmer`.
+     - `shopFarmers.ts` `POST /api/shop/farmers/:id/payments` creates standalone credit recovery `Payment` documents with **`invoiceId: invoice?._id || new mongoose.Types.ObjectId()`** when no `referenceInvoiceId` is provided (line 267). Because `GET /api/shop/farmers/:id/ledger` and `GET /api/ledger` only load `Payment` docs matching `invoiceId: { $in: invoiceIds }`, standalone recovery payments **disappear from ledger history** even though `ShopFarmer.totalCredit` is decremented!
+- **Phase 2 Reconciliation Plan (No Data Changes in Phase 1):**
+  1. Run `inspect-shop-erp-staging.mjs` against `aquagrow_staging` to quantify:
+     - `ShopFarmer` phone duplicates (`duplicateFarmerPhones`),
+     - `invoices.farmerId` and `shopculturecycles.farmerId` pointing to `users` vs `shopfarmers` vs orphaned,
+     - `payments` with nonexistent `invoiceId` (standalone recovery payments).
+  2. Introduce canonical `ShopLedgerEntry` / extended `Payment` schema (`farmerId` indexed, `allocationType: 'invoice' | 'credit_recovery'`, FIFO/explicit invoice allocation) in Phase 2, keeping original balances untouched until audited and approved.
+
+---
+
+## 6. Section 8 — Inventory Integrity Assessment
+
+### Current Endpoints Modifying Inventory / Stock Movements
+| Endpoint | File | Updates `Product.stockQuantity`? | Updates `Batch`? | Creates `StockMovement`? | Mongoose Transaction? |
+|---|---|---|---|---|---|
+| `POST /api/receipts` | [`server/routes/receipts.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/receipts.ts) | **No** (missing!) | **No** (only stores `it.batchId` ref if passed) | Yes (`type: 'IN'`) | **No** |
+| `POST /api/purchase-orders/:id/receive` | [`server/routes/purchaseOrders.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/purchaseOrders.ts) | **No** (missing!) | **No** | Yes (`type: 'IN'`) | **No** |
+| `POST /api/invoices` | [`server/routes/invoices.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/invoices.ts) | **No** (missing!) | **No** | Yes (`type: 'OUT'`) | **No** |
+| `PUT /api/invoices/:id/cancel` | [`server/routes/invoices.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/invoices.ts) | **No** | **No** | **No** | **No** |
+| `POST /api/sales` | [`server/routes/sales.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/sales.ts) | Yes (`Math.max(0, stockQuantity - qty)`) | **No** | Yes (`type: 'OUT'`) | **Yes** (`session`) |
+| `POST /api/sales/:id/returns` | [`server/routes/sales.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/sales.ts) | Yes (`$inc: { stockQuantity: refundQty }`) | **No** | Yes (`type: 'IN'`) | **Yes** (`session`) |
+| `POST /api/sales/:id/cancel` | [`server/routes/sales.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/sales.ts) | Yes (`$inc: { stockQuantity: item.quantity }`) | **No** | Yes (`type: 'IN'`) | **Yes** (`session`) |
+| `POST /api/shop/erp-orders/:id/deliveries` | `server/routes/shopOrders.ts` | Need verify / no direct delivery deduction | No | No | No |
+| `PUT /api/dayclose/:id/approve` | [`server/routes/dayclose.ts`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/routes/dayclose.ts) | **No** (approval flag only; variances recorded, stock unchanged) | **No** | **No** | **No** |
+| `POST /api/products/:id/batches` | `server/routes/products.ts` | No auto-sync observed | Creates `Batch` | No | No |
+
+### Critical Inventory Integrity Risks Identified
+1. **Split & Broken Stock Accounting (`Product.stockQuantity` vs `StockMovement`):**
+   - `POST /api/receipts` and `POST /api/purchase-orders/:id/receive` write `StockMovement` IN records without incrementing `Product.stockQuantity` or creating/updating `Batch` quantities, while `POST /api/invoices` logs `StockMovement` OUT without decrementing `Product.stockQuantity`.
+2. **Duplicate Deduction Risk:**
+   - Using `ShopErpOrder` delivery plus `POST /api/sales` / `POST /api/invoices` on the same fulfillment lacks idempotent linkage preventing double deduction.
+3. **Negative Stock Masking & Concurrency Risk:**
+   - `POST /api/sales` clamps `product.stockQuantity = Math.max(0, (product.stockQuantity || 0) - clientItem.quantity)` without checking available stock beforehand or using atomic conditional `$gte` guards, silently allowing overselling under concurrent billing while reporting `0` stock.
+4. **Missing Batch-Level Deduction & Return Restoration:**
+   - `Batch` tracks `quantity`, `availableQuantity`, and `expiryDate`, but billing routes (`POST /api/sales`, `POST /api/invoices`) never decrement `Batch.quantity` / `availableQuantity` or assign FEFO batches.
+
+### Canonical Phase 2 Inventory Design (Assessment Only)
+1. **Single Atomic Inventory Ledger Service:** All stock additions (`GoodsReceipt` / `Receipt` / `SaleReturn` / `StockAdjustment`) and deductions (`Invoice` / `ShopErpOrder` fulfillment / expiry write-off) execute inside a MongoDB multi-document transaction (`session`).
+2. **Batch-First Quantity & Atomic Conditional Guards:**
+   - Require `Batch` lookup/creation on every accepted inward event (converting pack units via `normaliseQuantity`).
+   - Deduct specific `batchId` or FEFO-ordered active non-expired batches using atomic `findOneAndUpdate({ _id, availableQuantity: { $gte: need } }, { $inc: { availableQuantity: -need, quantity: -need } }, { session })`.
+   - Recompute/synchronize `Product.stockQuantity` transactionally from batch totals inside the same transaction.
+3. **Historical Reconciliation Prerequisite:** Do **not** alter `Product.stockQuantity` automatically. Before switching to strict stock validation in Phase 2, run `inspect-shop-erp-staging.mjs` to review `batchVsProductMismatches`, negative `Product` rows, and perform an owner-approved physical opening stock count / DayClose reconciliation baseline.
+
+---
+
+## 7. Safe Migration Execution Order, Reconciliation Checks & Rollback Strategy
+
+### Step-by-Step Execution Order (Pre-Phase 2 -> Phase 2)
+1. **Read-Only Audit (Phase 1.5 Prerequisite — Blocked until `STAGING_MONGODB_URI` exists):**
+   ```bash
+   STAGING_MONGODB_URI="mongodb+srv://<ro-user>:<pass>@<cluster>/aquagrow_staging?retryWrites=false" \
+     node server/scripts/inspect-shop-erp-staging.mjs --out staging-report.json
+   node server/scripts/dry-run-shop-erp-reconciliation.mjs \
+     --input staging-report.json --out dry-run-manifest.json
+   ```
+2. **Step 1 — Pre-Migration Backup & Checksums:** Export full JSON/`mongodump` snapshots of `shoporders`, `shoperporders`, `invoices`, `payments`, `ledgerentries`, `shopfarmers`, `shopculturecycles`, `products`, `batches`, and `stockmovements` with SHA-256 verification before any write step.
+3. **Step 2 — `ShopOrder` -> `ShopErpOrder` Separation:** Copy only unambiguously classified `SHOP_ERP_ORDER` docs into `shoperporders` preserving original `_id`; quarantine any `AMBIGUOUS` IDs for manual review. Confirm `mobileAquaShopCount + erpOrderToMoveCount + ambiguousCount === preShopOrdersCount`.
+4. **Step 3 — `ShopFarmer` Identity Review & Deduplication:** Resolve duplicate phone clusters (`duplicateFarmerPhones`) and link/review any invoices, cultures, orders, or harvest drafts currently referencing `users` IDs vs orphaned IDs.
+5. **Step 4 — Payment & Ledger Reconciliation Backfill:** Tag standalone recovery `Payment`s (`standalonePaymentsWithoutValidInvoiceCount`) with explicit `farmerId` and settlement allocations; backfill missing `LedgerEntry` records and review `creditBalanceDiscrepancyCount`.
+6. **Step 5 — Additive Integer Paise Backfill:** Add `*Paise` integer columns alongside verified rupee fields (`activeRupeeShapeCount`) after manually verifying any `mixedOrUnverifiedCount` documents.
+7. **Step 6 — Batch Inventory Baseline Reconciliation:** Resolve `negativeProducts`, `negativeBatches`, and `batchVsProductMismatches` via an owner-approved DayClose/physical stock adjustment baseline before enforcing transactional FEFO stock checks.
+
+### Reconciliation Gates Before Cutover
+- `reconciliationChecks.mustEqualZeroBeforeCutover.ambiguousOrdersRequiringManualTriage === 0`
+- `reconciliationChecks.mustEqualZeroBeforeCutover.mixedShapeInvoicesRequiringUnitCheck === 0`
+- `reconciliationChecks.mustEqualZeroBeforeCutover.negativeProducts === 0`
+- Sum of per-farmer invoice debits minus payments matches reconciled farmer outstanding balance within ₹0.00.
+
+### Rollback Strategy
+- Maintain application backward-compatible readers during additive Phase 2 rollout (rupee fields untouched until `*Paise` backfill completes).
+- If any migration step fails verification: stop writers, execute targeted collection restore from Step 1 snapshot (`mongorestore --drop` against `aquagrow_staging` collection backup or `$unset` additive fields / remove copied `_id` set from `shoperporders`), and re-run `inspect-shop-erp-staging.mjs` to verify pre-migration parity.

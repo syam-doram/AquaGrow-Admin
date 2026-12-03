@@ -21,23 +21,7 @@ import {
   Banknote, CreditCard, Smartphone, ChevronRight, AlertCircle,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { BASE_URL, getAdminToken } from '../services/aquagrowApi';
-
-// ─── API Helper ──────────────────────────────────────────────────────────────
-async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const token = getAdminToken();
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...opts,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(opts.headers || {}),
-    },
-  });
-  const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  if (!res.ok) throw new Error((json as any).error || `Request failed: ${res.status}`);
-  return json as T;
-}
+import { apiFetch } from '../services/aquagrowApi';
 
 // ─── Formatters ──────────────────────────────────────────────────────────────
 const fmtRs = (n?: number) =>
@@ -205,7 +189,7 @@ const ShopDashboard: React.FC = () => {
     try {
       const [sum, orders, pos, wa] = await Promise.all([
         apiFetch<SalesSummary>('/dashboard/summary'),
-        apiFetch<ShopOrder[]>('/shop-orders?status=pending&limit=5'),
+        apiFetch<ShopOrder[]>('/shop/erp-orders?status=pending&limit=5'),
         apiFetch<PurchaseOrder[]>('/purchase-orders?limit=5&sort=desc'),
         apiFetch<WhatsAppMessage[]>('/whatsapp/messages?status=failed&limit=5'),
       ]);

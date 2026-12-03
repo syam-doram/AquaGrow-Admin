@@ -17,7 +17,7 @@ import {
   Download, BarChart2, List, Calendar,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { BASE_URL, getAdminToken } from '../services/aquagrowApi';
+import { apiFetch, apiFetchBlob } from '../services/aquagrowApi';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -87,23 +87,6 @@ const MONTH_NAMES = [
 ];
 
 const DAY_HEADERS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
-
-// ─── API ─────────────────────────────────────────────────────────────────────
-
-async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const token = getAdminToken();
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...opts,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(opts.headers || {}),
-    },
-  });
-  const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  if (!res.ok) throw new Error((json as any).error || `Request failed: ${res.status}`);
-  return json as T;
-}
 
 // ─── Summary Card ─────────────────────────────────────────────────────────────
 
@@ -720,16 +703,10 @@ const SalesCalendar: React.FC = () => {
   const handleExport = async () => {
     setExporting(true);
     try {
-      const token = getAdminToken();
       const params = viewMode === 'range'
         ? `from=${fromDate}&to=${toDate}`
         : `from=${navYear}-${String(navMonth + 1).padStart(2, '0')}-01&to=${toISO(new Date(navYear, navMonth + 1, 0))}`;
-      const url = `${BASE_URL}/reports/sales?${params}`;
-      const res = await fetch(url, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!res.ok) throw new Error(`Export failed: ${res.status}`);
-      const blob = await res.blob();
+      const blob = await apiFetchBlob(`/reports/sales?${params}`);
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = `sales-${fromDate}-to-${toDate}.csv`;
