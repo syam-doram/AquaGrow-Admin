@@ -2,12 +2,15 @@
 
 ## 1. Staging Database Isolation Status & Safety Boundaries
 
-- **Isolation Check Result (Phase 1.5 Re-verified):** Local backend (`server/.env`) sets `MONGODB_URI` to database `aquagrow` (`ac-k6ux81i-shard-00-{00,01,02}.mongodb.net:27017`). `STAGING_MONGODB_URI` is **unset** in process environment, Windows User/System environment variables, and all `.env` files across `aquagrow-core-api`, `aquagrow-admin`, and `aquagrow-staff`.
-- **Phase 1.5 Hardening Applied:**
-  - Zero live queries or mutations were executed against `aquagrow` (production/shared database).
-  - Hardened [`server/scripts/inspect-shop-erp-staging.mjs`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/scripts/inspect-shop-erp-staging.mjs) to read **only** `STAGING_MONGODB_URI` (removed `MONGODB_URI` fallback and removed `--allow-read-only-aquagrow`), validate `/aquagrow_staging` **before** opening any connection (rejecting `aquagrow`, `*prod*`, and empty/unspecified DB names), connect with `readPreference: 'secondaryPreferred'` + `retryWrites: false`, and reject users holding production or write privileges via `connectionStatus`.
-  - Added [`server/scripts/dry-run-shop-erp-reconciliation.mjs`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/scripts/dry-run-shop-erp-reconciliation.mjs) to emit ordered migration steps, reconciliation gates, and rollback instructions from the read-only snapshot JSON.
-  - Verified directly that invoking `node scripts/inspect-shop-erp-staging.mjs` without `STAGING_MONGODB_URI` exits `1` cleanly (`Missing STAGING_MONGODB_URI`). Live counts in Section 3-6 remain **unexecuted pending isolated `STAGING_MONGODB_URI` for `aquagrow_staging`**.
+- **Isolation Check Result (`2026-12-03T08:28:32.985Z` Live Staging Inspection):**
+  - Confirmed [`aquagrow-core-api/server/.env`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/.env) sets **both** `MONGODB_URI` and `STAGING_MONGODB_URI` to `mongodb+srv://aquagrow_staging_user:<hidden>@aquagrow-cluster.k6ux81i.mongodb.net/aquagrow_staging` (`authSource=admin`).
+  - Executed `node scripts/inspect-shop-erp-staging.mjs` (`exit code 0`, with Windows loopback DNS SRV fallback `8.8.8.8`/`1.1.1.1`) against `aquagrow_staging`: authentication, privilege isolation, schema/index inspection, and replica-set transaction verification succeeded cleanly.
+  - **Atlas Permission Verification (`permissionVerification`):** `stagingDbScopedVerified: true` for `aquagrow_staging_user` holding `[{ "role": "readWrite", "db": "aquagrow_staging" }]` (`privilegeCount: 2`), with zero permissions on `aquagrow`, `test`, or cluster-admin namespaces.
+  - **Replica-Set Transaction Support (`transactionSupport`):** `atlas-136wk4-shard-0` primary (`maxWireVersion: 25`, `logicalSessionTimeoutMinutes: 30`, `multiDocumentTransactionsSupported: true`, `transactionSmokeResult: "SUPPORTED_READ_TX_ABORTED_OK"`).
+- **Script & Security Model Properties:**
+  - [`server/scripts/inspect-shop-erp-staging.mjs`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/scripts/inspect-shop-erp-staging.mjs) reads **only** `STAGING_MONGODB_URI` (auto-loading `.env` outside `NODE_ENV=test`), validates user `aquagrow_staging_user` and database `aquagrow_staging` **before** opening any connection (rejecting `aquagrow`, `test`, `*prod*`, and empty/unspecified DB names), connects with `readPreference: 'secondaryPreferred'` + `retryWrites: false`, and verifies `connectionStatus` privileges (`assertStagingUserIsolated()`).
+  - **Code-Enforced Non-Mutating Inspection:** Because `aquagrow_staging_user` holds `readWrite` permissions on `aquagrow_staging` for full ERP staging development/testing, non-mutating behavior during inspection (`find`, `countDocuments`, `listCollections`, `listIndexes`, and read-only session/status checks) is **enforced by application code in `inspect-shop-erp-staging.mjs`**, not by database-level read-only permissions.
+  - **Dry-Run Reconciliation Manifest:** [`dry-run-shop-erp-reconciliation.mjs`](file:///C:/Users/syamk/Downloads/Github%20repos/aquagrow-core-api/server/scripts/dry-run-shop-erp-reconciliation.mjs) executed at `2026-12-03T08:28:46.856Z` (`dryRunOnly: true`, `targetCount: 59` across `63` collections, `0` conflicts/blockers). All database records remain untouched.
 
 ---
 
@@ -58,12 +61,10 @@
 - Re-mounted `shopOrdersRoutes` to `['/api/shop/erp-orders', '/api/shop-orders', '/api/v1/shop/erp-orders']`; Mobile `shopOrders` retains `/api/shop/orders` and `/api/v1/shop/orders` with zero contract breakage.
 - Updated Admin frontend ([`FarmerOrders.tsx`](file:///c:/Users/syamk/Downloads/aquagrow-admin/src/pages/FarmerOrders.tsx), [`ShopDashboard.tsx`](file:///c:/Users/syamk/Downloads/aquagrow-admin/src/pages/ShopDashboard.tsx)) to call `/shop/erp-orders`.
 
-### Dry-Run Classification & Migration Procedure (Not Executed Yet)
-1. **Run Read-Only Staging Inspection:**
-   ```bash
-   STAGING_MONGODB_URI="<staging-uri-for-aquagrow_staging>" \
-     node server/scripts/inspect-shop-erp-staging.mjs --out staging-inspection.json
-   ```
+### Live `aquagrow_staging` Classification Result & Migration Procedure (Dry-Run Complete — No Writes Executed)
+1. **Live Staging Inspection Result (`2026-12-03T08:28:32.985Z`):**
+   - `shoporders`: **`0` docs** (`alreadyInShopErpOrders: 0`, `mobileAquaShopCount: 0`, `erpOrderToMoveCount: 0`, `ambiguousCount: 0`; `shoperporders` collection not yet created).
+   - **Legacy Index Finding:** `shoporders` still contains legacy non-sparse unique `orderId_1` (`unique: true, sparse: false`), plus `farmerId_1`, `farmerId_1_status_1`, and `orderDate_-1` created before Phase 1 model separation. Drop `orderId_1` on `shoporders` cleanly after snapshot before mobile AquaShop writes documents without `orderId`.
 2. **Classification Rules (`classifyShopOrderDoc`):**
    - `MOBILE_AQUASHOP`: `source === 'aqua_shop'`, `providerId`/`providerName`/`deliveryFee`/`subtotal`/`location.{lat,lng}` present, mobile `status` (`assigned|confirmed|shipped|delivered`), or `items[].qty`.
    - `SHOP_ERP_ORDER`: `orderNumber` (`ORD-*`), ERP `type` (`whatsapp|phone|walkin`), `approvedBy`/`approvedAt`/`invoiceId`, `items[].quantity`/`orderedQuantity`.
@@ -91,6 +92,7 @@
   - `server/routes/shopOrders.ts`, `purchaseOrders.ts`, `purchaseExpenses.ts`, `receipts.ts`, `suppliers.ts`, `shopFarmers.ts`, `ledger.ts`, `reports.ts`, `dashboard.ts`: **all rupee decimal (`₹`)**.
   - UI note: Both [`SalesManagement.tsx`](file:///c:/Users/syamk/Downloads/aquagrow-admin/src/pages/SalesManagement.tsx) and `SalesList.tsx` (`aquagrow-staff`) expect extra fields (`invoiceNumber`, `grandTotal`, `paymentMethod`, `paidAmount`) from `/sales/invoices`, which are not returned by `db.ts` `Invoice` today (Phase 2 alignment).
 - **Canonical Financial Recommendation (Phase 2):**
+  - **Live Staging Invoice Audit (`2026-12-03T08:28:32.985Z`):** `totalInvoices: 0`, `activeRupeeShapeCount: 0`, `mixedOrUnverifiedCount: 0`, `withDecimalFractionsCount: 0`, `allIntegerAmountsCount: 0`.
   - Adopt **integer paise (`amountPaise = Math.round(rupees * 100)`)** on all newly created financial records and calculations (e.g., `totalAmountPaise`, `unitPricePaise`, `paidAmountPaise`, `totalCreditPaise`) to eliminate IEEE-754 floating-point drift.
   - **Phase 1 Guardrail:** Existing rupee values in `invoices`, `payments`, `purchaseorders`, `shopfarmers.totalCredit`, `products`, and `batches` are **not modified** in Phase 1. Phase 2 migration must verify existing amounts via `inspectInvoiceShape()` before dual-writing `*Paise` columns and backfilling idempotently.
 
@@ -111,11 +113,11 @@
      - `Invoice.farmerId` is typed `String` (can hold either a `ShopFarmer._id` or a `User._id`).
      - `invoices.ts` creates `LedgerEntry` with a **random `new mongoose.Types.ObjectId()`** `cultureId` (line 186), disconnecting sales ledger rows from both `ShopCulture` and `ShopFarmer`.
      - `shopFarmers.ts` `POST /api/shop/farmers/:id/payments` creates standalone credit recovery `Payment` documents with **`invoiceId: invoice?._id || new mongoose.Types.ObjectId()`** when no `referenceInvoiceId` is provided (line 267). Because `GET /api/shop/farmers/:id/ledger` and `GET /api/ledger` only load `Payment` docs matching `invoiceId: { $in: invoiceIds }`, standalone recovery payments **disappear from ledger history** even though `ShopFarmer.totalCredit` is decremented!
-- **Phase 2 Reconciliation Plan (No Data Changes in Phase 1):**
-  1. Run `inspect-shop-erp-staging.mjs` against `aquagrow_staging` to quantify:
-     - `ShopFarmer` phone duplicates (`duplicateFarmerPhones`),
-     - `invoices.farmerId` and `shopculturecycles.farmerId` pointing to `users` vs `shopfarmers` vs orphaned,
-     - `payments` with nonexistent `invoiceId` (standalone recovery payments).
+- **Phase 2 Reconciliation Findings & Plan (Live `aquagrow_staging` Audited — Zero Data Modified):**
+  1. **Live Staging Counts (`inspect-shop-erp-staging.mjs` at `2026-12-03T08:28:32.985Z`):**
+     - `shopFarmersCount`: **`3`**, `mobileUsersCount`: **`1`**, `duplicateFarmerPhones`: **`0`**, `shopAndMobilePhoneOverlapCount`: **`0`**.
+     - `invoiceFarmerRefs`: `0` total (`0` orphaned, `0` matchedMobileUser); `cultureFarmerRefs`: `0` total (`0` orphaned); `erpOrderFarmerRefs`: `0` total (`0` orphaned); `harvestDraftFarmerRefs`: `0` total (`0` orphaned); `saleReturnFarmerRefs`: `0` total (`0` orphaned).
+     - `ledgerEntriesCount`: `0`; `nonCancelledInvoicesMissingLedgerCount`: `0`; `ledgerEntriesWithOrphanCultureIdCount`: `0`; `standalonePaymentsWithoutValidInvoiceCount`: `0`; `creditBalanceDiscrepancyCount`: `0`.
   2. Introduce canonical `ShopLedgerEntry` / extended `Payment` schema (`farmerId` indexed, `allocationType: 'invoice' | 'credit_recovery'`, FIFO/explicit invoice allocation) in Phase 2, keeping original balances untouched until audited and approved.
 
 ---
@@ -146,37 +148,34 @@
 4. **Missing Batch-Level Deduction & Return Restoration:**
    - `Batch` tracks `quantity`, `availableQuantity`, and `expiryDate`, but billing routes (`POST /api/sales`, `POST /api/invoices`) never decrement `Batch.quantity` / `availableQuantity` or assign FEFO batches.
 
-### Canonical Phase 2 Inventory Design (Assessment Only)
-1. **Single Atomic Inventory Ledger Service:** All stock additions (`GoodsReceipt` / `Receipt` / `SaleReturn` / `StockAdjustment`) and deductions (`Invoice` / `ShopErpOrder` fulfillment / expiry write-off) execute inside a MongoDB multi-document transaction (`session`).
-2. **Batch-First Quantity & Atomic Conditional Guards:**
-   - Require `Batch` lookup/creation on every accepted inward event (converting pack units via `normaliseQuantity`).
-   - Deduct specific `batchId` or FEFO-ordered active non-expired batches using atomic `findOneAndUpdate({ _id, availableQuantity: { $gte: need } }, { $inc: { availableQuantity: -need, quantity: -need } }, { session })`.
-   - Recompute/synchronize `Product.stockQuantity` transactionally from batch totals inside the same transaction.
-3. **Historical Reconciliation Prerequisite:** Do **not** alter `Product.stockQuantity` automatically. Before switching to strict stock validation in Phase 2, run `inspect-shop-erp-staging.mjs` to review `batchVsProductMismatches`, negative `Product` rows, and perform an owner-approved physical opening stock count / DayClose reconciliation baseline.
+### Live Staging Inventory Audit & Canonical Phase 2 Design (`2026-12-03T08:28:32.985Z`)
+- **Live Staging Inventory Metrics (`inventoryAudit`):** `products`: **`15` docs** (`1/15` carries `approvedSellingRate`; `15/15` carry `stockQuantity`, `batchTracking`, `expiryTracking`, `baseStockUnit`, `packSize`, `mrp`); `batches`: **`0` docs**; `stockmovements`: **`0` docs**; `negativeProducts`: **`0`**; `negativeBatches`: **`0`**; `batchVsProductMismatches`: **`0`**; `invoiceItemsMissingBatchId`: **`0`**; `invoiceItemsWithOrphanBatchId`: **`0`**.
+- **Phase 2 Inventory Architecture (To Implement After Approval):**
+  1. **Single Atomic Inventory Ledger Service:** All stock additions (`GoodsReceipt` / `Receipt` / `SaleReturn` / `StockAdjustment`) and deductions (`Invoice` / `ShopErpOrder` fulfillment / expiry write-off) execute inside a MongoDB multi-document transaction (`session`).
+  2. **Batch-First Quantity & Atomic Conditional Guards:**
+     - Require `Batch` lookup/creation on every accepted inward event (converting pack units via `normaliseQuantity`).
+     - Deduct specific `batchId` or FEFO-ordered active non-expired batches using atomic `findOneAndUpdate({ _id, availableQuantity: { $gte: need } }, { $inc: { availableQuantity: -need, quantity: -need } }, { session })`.
+     - Recompute/synchronize `Product.stockQuantity` transactionally from batch totals inside the same transaction.
+  3. **Opening Stock Baseline Prerequisite:** Even with `batchVsProductMismatches: 0` today, `15` `products` exist while `batches` is empty (`0` docs). Before enforcing strict transactional FEFO deduction in Phase 2, establish an owner-approved opening batch / DayClose physical count baseline for any stocked products.
 
 ---
 
 ## 7. Safe Migration Execution Order, Reconciliation Checks & Rollback Strategy
 
-### Step-by-Step Execution Order (Pre-Phase 2 -> Phase 2)
-1. **Read-Only Audit (Phase 1.5 Prerequisite — Blocked until `STAGING_MONGODB_URI` exists):**
-   ```bash
-   STAGING_MONGODB_URI="mongodb+srv://<ro-user>:<pass>@<cluster>/aquagrow_staging?retryWrites=false" \
-     node server/scripts/inspect-shop-erp-staging.mjs --out staging-report.json
-   node server/scripts/dry-run-shop-erp-reconciliation.mjs \
-     --input staging-report.json --out dry-run-manifest.json
-   ```
-2. **Step 1 — Pre-Migration Backup & Checksums:** Export full JSON/`mongodump` snapshots of `shoporders`, `shoperporders`, `invoices`, `payments`, `ledgerentries`, `shopfarmers`, `shopculturecycles`, `products`, `batches`, and `stockmovements` with SHA-256 verification before any write step.
-3. **Step 2 — `ShopOrder` -> `ShopErpOrder` Separation:** Copy only unambiguously classified `SHOP_ERP_ORDER` docs into `shoperporders` preserving original `_id`; quarantine any `AMBIGUOUS` IDs for manual review. Confirm `mobileAquaShopCount + erpOrderToMoveCount + ambiguousCount === preShopOrdersCount`.
-4. **Step 3 — `ShopFarmer` Identity Review & Deduplication:** Resolve duplicate phone clusters (`duplicateFarmerPhones`) and link/review any invoices, cultures, orders, or harvest drafts currently referencing `users` IDs vs orphaned IDs.
-5. **Step 4 — Payment & Ledger Reconciliation Backfill:** Tag standalone recovery `Payment`s (`standalonePaymentsWithoutValidInvoiceCount`) with explicit `farmerId` and settlement allocations; backfill missing `LedgerEntry` records and review `creditBalanceDiscrepancyCount`.
-6. **Step 5 — Additive Integer Paise Backfill:** Add `*Paise` integer columns alongside verified rupee fields (`activeRupeeShapeCount`) after manually verifying any `mixedOrUnverifiedCount` documents.
-7. **Step 6 — Batch Inventory Baseline Reconciliation:** Resolve `negativeProducts`, `negativeBatches`, and `batchVsProductMismatches` via an owner-approved DayClose/physical stock adjustment baseline before enforcing transactional FEFO stock checks.
+### Step-by-Step Execution Order (Phase 1.5 Verified -> Phase 2 Approved Only)
+1. **Non-Mutating Staging Audit & Dry-Run Manifest (COMPLETED `2026-12-03` — Zero Mutations):**
+   - Executed `node scripts/inspect-shop-erp-staging.mjs --out staging-report.json` (`exit code 0`, `63` collections, `59` total docs) and `node scripts/dry-run-shop-erp-reconciliation.mjs --input staging-report.json --out dry-run-manifest.json` (`exit code 0`, `dryRunOnly: true`).
+2. **Step 1 — Pre-Migration Backup & Checksums:** Export full JSON/`mongodump` snapshots of `shoporders`, `shoperporders`, `invoices`, `payments`, `ledgerentries`, `shopfarmers`, `shopculturecycles`, `products`, `batches`, and `stockmovements` (`targetCount: 59` total DB docs) with SHA-256 verification before any write step.
+3. **Step 2 — `ShopOrder` -> `ShopErpOrder` Separation & Index Hygiene:** Live dry-run found `plannedCount: 0` ERP orders to move and `quarantinedAmbiguousIds: 0` (`mobileAquaShopCount: 0`). Schedule controlled removal of the residual non-sparse unique `orderId_1` index on empty `shoporders` before mobile AquaShop inserts orders lacking `orderId`.
+4. **Step 3 — `ShopFarmer` Identity Review & Deduplication:** Live dry-run found `duplicatePhoneClusters: 0`, `invoiceFarmerOrphans: 0`, `invoiceFarmerMobileUserLinks: 0`, `cultureFarmerMobileUserLinks: 0` across `3` `shopfarmers` and `1` `users` doc.
+5. **Step 4 — Payment & Ledger Reconciliation Backfill:** Live dry-run found `standalonePaymentsToReconcile: 0`, `missingInvoiceLedgerRows: 0`, `syntheticOrphanCultureLedgerRows: 0`, `creditDiscrepanciesForReview: 0`.
+6. **Step 5 — Additive Integer Paise Backfill:** Live dry-run found `totalInvoices: 0`, `activeRupeeShapeCount: 0`, `mixedShapeRequiringManualCheck: 0`, giving a clean slate for Phase 2 additive `*Paise` columns.
+7. **Step 6 — Batch Inventory Baseline Reconciliation:** Live dry-run found `negativeProducts: 0`, `negativeBatches: 0`, `productBatchMismatches: 0`, `invoiceItemsMissingBatchId: 0`. Initialize owner-approved opening `Batch` baselines for any stocked items among the `15` existing `products` (`0` batches today) before enforcing FEFO deduction, and seed initial `shoproles` records (`0` docs today).
 
-### Reconciliation Gates Before Cutover
-- `reconciliationChecks.mustEqualZeroBeforeCutover.ambiguousOrdersRequiringManualTriage === 0`
-- `reconciliationChecks.mustEqualZeroBeforeCutover.mixedShapeInvoicesRequiringUnitCheck === 0`
-- `reconciliationChecks.mustEqualZeroBeforeCutover.negativeProducts === 0`
+### Reconciliation Gates Before Cutover (`dry-run-manifest.json` Observed = All Zero)
+- `reconciliationChecks.mustEqualZeroBeforeCutover.ambiguousOrdersRequiringManualTriage === 0` (`0`)
+- `reconciliationChecks.mustEqualZeroBeforeCutover.mixedShapeInvoicesRequiringUnitCheck === 0` (`0`)
+- `reconciliationChecks.mustEqualZeroBeforeCutover.negativeProducts === 0` (`0`)
 - Sum of per-farmer invoice debits minus payments matches reconciled farmer outstanding balance within ₹0.00.
 
 ### Rollback Strategy
