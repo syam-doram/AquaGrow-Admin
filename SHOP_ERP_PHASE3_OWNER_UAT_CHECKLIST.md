@@ -1,20 +1,40 @@
 # KAKATIYA AQUA NEEDS SHOP ERP — Phase 3 & 3B Owner UAT Checklist
 
+**Updated (IST):** 2026-12-04 15:31 IST  
 **Target Environment:** Staging (`aquagrow_staging`)  
-**Scope:** Complete verification of all `21` primary `/erp/*` modules (`+ 2` detail views) and controlled master-data entry workflow after staging deployment.
+**Current Gate Status:** **Awaiting Security Rotations + Manual Render/Vercel Staging Deploy Before External UAT**
 
 ---
 
-## 1. Security, Role Isolation & Preserved Legacy Views
+## 1. Environment Metadata & Access Reference
 
-- [ ] **Owner / Super Admin Login:** Sign in via staging Admin login (`POST /api/auth/login`), verify `Shop ERP` switcher & sidebar, confirm `40` permissions active.
-- [ ] **Financial Redaction (`inventory_admin` / `shop_manager`):** Sign in with non-financial role; confirm `0` spurious `403` errors on `/erp/dashboard`, `/erp/products`, `/erp/inventory`; confirm wholesale purchase rate, landed cost, supplier payable/ledger tabs, margin/profit KPIs, Expenses, and Payroll routes are hidden/blocked (`403` / Restricted Panel).
+| Item | Verified Value / Status |
+|---|---|
+| **Staging Backend API URL** | `https://aquagrow-core-api-staging.onrender.com/api` *(Currently serving pre-Phase-3B `main`; deploy `feat/shop-erp-phase3b` first)* |
+| **Staging Admin Website URL** | **PENDING VERCEL STAGING DEPLOY** — Record isolated Vercel staging URL here once `AquaGrow-Admin` `feat/shop-erp-phase3b` deploys |
+| **Backend Git Branch & SHA** | `feat/shop-erp-phase3b` — Commit `d12d010` (ready to push after security gate) |
+| **Admin Git Branch & Base SHA** | `feat/shop-erp-phase3b` — Commit `e2dfe7a` (+ `4` updated reports ready for commit) |
+| **Staging Database** | `aquagrow_staging` (`80` collections, `121` documents; `products: 15`, `shopfarmers: 3`, `shopexpensecategories: 8`, `shoproles: 13`) |
+| **Production Isolation** | Production DB (`aquagrow`), `test`, `main` branches, and `aquagrow-staff` untouched |
+
+### Secure Owner Login Procedure (Do Not Disclose or Store Passwords in Repo/Docs)
+1. Confirm credential rotations in [`SHOP_ERP_SECURITY_CHECKLIST.md`](file:///c:/Users/syamk/Downloads/aquagrow-admin/SHOP_ERP_SECURITY_CHECKLIST.md) and deploy `feat/shop-erp-phase3b` to Render staging + Vercel staging.
+2. Open `<staging-admin-url>/login` in a clean browser/incognito profile.
+3. Sign in with the Owner/Super Admin credentials provisioned in staging `adminusers` (`POST /api/auth/login`) or `staffusers` (`POST /api/staff/login`) retrieved directly from your secure password manager — never reuse legacy pre-Phase-1 seed credentials.
+4. Confirm JWT issuance (`40` permissions for `owner`/`super_admin`), verify Shop ERP navigation renders cleanly, and confirm `CPF-12` (`K -MAX`) discrepancy alert appears in Catalog Review without altering its values prematurely.
+
+---
+
+## 2. Security, Role Isolation & Preserved Legacy Views
+
+- [ ] **Owner / Super Admin Login:** Verify `40` permissions active and full Shop ERP + Admin Dashboard access.
+- [ ] **Financial Redaction (`inventory_admin` / `shop_manager`):** Confirm `0` spurious `403`s on `/erp/dashboard`, `/erp/products`, `/erp/inventory`; confirm wholesale purchase rates, landed costs, supplier payable/ledger tabs, margin/profit KPIs, Expenses, and Payroll routes are blocked/redacted.
 - [ ] **HR Admin Isolation (`hr_admin`):** Confirm Attendance (`attendance:view`, `attendance:manage`) and Staff directory (`staff:manage`) load cleanly, while `/erp/payroll` and `/erp/expenses` are blocked.
-- [ ] **Legacy Redirects & Preserved AquaGrow Portals:** Confirm `/shop-dashboard`, `/sales-calendar`, `/farmer-ledger`, `/wholesale-orders`, `/harvest-drafts` redirect to `/erp/*`; confirm farmer/IoT/subscription/provider platform routes (`/iot-devices`, `/providers`, `/subscriptions`, `/order-management`) remain intact.
+- [ ] **Legacy Redirects & Preserved AquaGrow Portals:** Confirm `/shop-dashboard`, `/sales-calendar`, `/farmer-ledger`, `/wholesale-orders`, `/harvest-drafts` redirect to `/erp/*`; confirm existing mobile/IoT/subscription/provider platform routes (`/iot-devices`, `/providers`, `/subscriptions`, `/order-management`) remain intact.
 
 ---
 
-## 2. Module-by-Module UI Acceptance Checklist (All 21 Views + 2 Detail Views)
+## 3. Module-by-Module UI Acceptance Checklist (All Requested Modules)
 
 | # | Route | Module | Owner Verification Check |
 |---|---|---|---|
@@ -22,39 +42,40 @@
 | 2 | `/erp/companies` | **Companies & Brands** | Create/edit company & brand master; confirm credit limit/bank fields hidden for non-financial roles. |
 | 3 | `/erp/suppliers` | **Suppliers & Payables** | View existing staging supplier; confirm payment/ledger tabs only shown to financial roles; verify supplier ledger & payment flow. |
 | 4 | `/erp/products` | **Products Catalog** | Verify all `15` staging products load (`stockQuantity: 0`), search/filter works, wholesale cost columns hidden from staff. |
-| 5 | `/erp/products/:id` | **Product Detail** | Open any product detail page (`/erp/products/:id`); inspect batches, movements, pricing, and GST classification fields. |
-| 6 | `/erp/products/review` | **Pricing & Tax Review** | Confirm `CPF-12` (`K -MAX`) is clearly flagged (`mrp: ₹900` vs `approvedSellingRate: ₹1,500`) and billing blocks invalid/unverified tax SKUs until Owner approves. |
-| 7 | `/erp/purchases` | **Wholesale Purchases, Shipments & GRN** | Create PO -> advance `6`-stage vehicle logistics (`awaiting_loading` -> `unloaded`) checking stock remains `0` -> accept GRN checking batch/stock increases -> record PO transport/labour expense -> allocate landed cost. |
-| 8 | `/erp/purchase-calendar` | **Purchase Order Calendar** | Inspect IST monthly/date-wise PO breakdown with order counts/amounts (amounts redacted for non-financial roles). |
+| 5 | `/erp/products/:id` | **Product Detail** | Open any product detail page; inspect batches, movements, pricing, and GST classification fields. |
+| 6 | `/erp/products/review` | **Pricing & Tax Review** | Confirm `CPF-12` (`K -MAX`) stays flagged (`mrp: ₹900` vs `approvedSellingRate: ₹1,500`) and billing blocks invalid/unverified tax SKUs until Owner approves. |
+| 7 | `/erp/purchases` | **Wholesale Purchases, Logistics & GRN** | Create PO -> advance `6`-stage vehicle logistics (`awaiting_loading` -> `unloaded`) confirming stock stays `0` -> accept GRN confirming batch/stock increases -> record PO transport/labour expense -> allocate landed cost. |
+| 8 | `/erp/purchase-calendar` | **Wholesale Purchase Calendar** | Inspect IST monthly/date-wise PO breakdown with order counts/amounts (amounts redacted for non-financial roles). |
 | 9 | `/erp/inventory` | **Inventory, Batches & FEFO** | Verify FEFO batch expiry order, own vs consignment split, movement audit log, and valuation tab gated to financial roles. |
 | 10 | `/erp/farmers` | **Shop Farmers Registry** | Inspect `3` staging farmers; search by name/code/phone; verify walk-in vs registered billing flags. |
-| 11 | `/erp/farmers/:id` | **Farmer Detail & Purchase History** | Open `/erp/farmers/:id`; filter purchase history by date range, `cultureId`, category (`Feed`/`Medicine`), or SKU; print Farmer Statement; verify credit approval/suspend controls gated to financial roles. |
+| 11 | `/erp/farmers/:id` | **Farmer Detail & Purchase History** | Filter purchase history by date range, `cultureId`, category (`Feed`/`Medicine`), or SKU; print Farmer Statement; verify credit approval/suspend controls gated to financial roles. |
 | 12 | `/erp/cultures` | **Culture Cycles** | Create and edit **pond-optional** culture cycle (start date + end date without mandatory pond selection); close culture and confirm new bills on closed culture are blocked. |
-| 13 | `/erp/sales` | **Sales & Billing** | Create walk-in cash bill & approved credit bill; test mixed payment; print GST thermal/A4 invoice; verify `Prepare WhatsApp Share` copies/previews text without external auto-send. |
-| 14 | `/erp/sales-calendar` | **Daily Sales Calendar** | Inspect IST date-wise Cash Sales, Credit Sales, Total Revenue, Net Sales, COGS/Profit (financial only), **separate Credit Recovery**, and printable calendar summary. |
+| 13 | `/erp/sales` | **Sales & Billing** | Create walk-in cash bill & approved credit bill; test mixed payment; print GST invoice; verify `Prepare WhatsApp Share` copies/previews text without external send. |
+| 14 | `/erp/sales-calendar` | **Daily Sales Calendar** | Inspect IST date-wise Cash Sales, Credit Sales, Total Revenue, Net Sales, COGS/Profit (financial only), **separate Credit Recovery**, and printable summary. |
 | 15 | `/erp/ledger` | **Credit Ledger & Recoveries** | Inspect farmer aging buckets, record credit recovery payment (verify recovery reduces debt without inflating Sales Revenue), and prepare reminder preview. |
-| 16 | `/erp/harvests` | **Harvest Settlements** | Convert harvest draft / create harvest proceeds settlement; test proceeds authorization lock, partial credit deduction retention, and printable settlement statement. |
+| 16 | `/erp/harvests` | **Harvest Settlements** | Convert harvest draft / create harvest settlement; test proceeds authorization lock, partial credit deduction retention, and printable statement. |
 | 17 | `/erp/returns-consignment` | **Returns & Consignment** | Record farmer sale return (`CN-*`) restoring batch stock & reversing credit; test supplier return (`SRET-*`) & consignment settlement gating. |
 | 18 | `/erp/dayclose` | **Day Close & Cash Reconciliation** | Inspect server preview (Cash Sales + Cash Recoveries - Cash Refunds - General Cash Expenses - Cash Salary Payouts), submit, approve, reject, and audited reopen. |
-| 19 | `/erp/expenses` | **General Shop Expenses** | Verify `8` seeded default categories (`shop_rent..miscellaneous`), create custom category, record & approve Shop Expense (`EXP-*`), test **Audited Reversal** and **Adjustment** (zero silent deletion), confirm DayClose cash sync. |
-| 20 | `/erp/attendance` | **Staff Attendance & Leave Sync** | Mark daily attendance (Present/Half-Day/Absent/Leave/Holiday), verify same-day duplicate guard, test audited attendance correction (`reason` required), approve leave request & verify attendance auto-sync + monthly IST matrix. |
-| 21 | `/erp/payroll` | **Staff Payroll & Salary Slips** | Configure salary policy (Calendar/Fixed 30/26 days, Proration, Paid Leave cap), issue salary advance (`ADV-*`), generate monthly payroll (`PAY-*`) with atomic advance recovery lock, record partial/full salary payment (`PAYREC-*`), and print Bilingual Salary Slip. |
+| 19 | `/erp/expenses` | **General Shop Expenses** | Verify `8` seeded default categories (`shop_rent..miscellaneous`), create custom category, record & approve Expense (`EXP-*`), test **Audited Reversal** and **Adjustment**, confirm DayClose cash sync. |
+| 20 | `/erp/attendance` | **Staff Attendance & Leave Sync** | Mark daily attendance (Present/Half-Day/Absent/Leave/Holiday), verify same-day duplicate guard, test audited correction (`reason` required), approve leave request & verify attendance auto-sync + monthly IST matrix. |
+| 21 | `/erp/payroll` | **Staff Payroll & Salary Slips** | Configure salary policy (Calendar/Fixed 30/26 days, Proration, Paid Leave cap), issue advance (`ADV-*`), generate monthly payroll (`PAY-*`) with atomic advance recovery lock, record partial/full payment (`PAYREC-*`), and print Bilingual Salary Slip. |
 | 22 | `/erp/staff` | **Staff, Roles & Audit Logs** | Inspect `2` staging staff & `13` canonical roles + custom role creation (`40` permissions); confirm non-owners cannot edit Owner or escalate privileges; inspect `Audit Logs`. |
-| 23 | `/erp/reports` | **ERP Reports & Operating Profit** | Verify Accrual vs Cash Flow Profit, **Markup % (`(Selling - Landed)/Landed × 100`)**, GST summary, Medicine vs Feed mix, CSV exports, and financial tab redaction. |
+| 23 | `/erp/reports` | **Financial & Operating Profit Reports** | Verify Accrual vs Cash Flow Profit, **Markup % (`(Selling - Landed)/Landed × 100`)**, GST summary, Medicine vs Feed mix, CSV exports, and financial tab redaction. |
 
 ---
 
-## 3. Controlled Post-Deploy Workflow: Real Product Pricing, HSN, GST & Opening Stock Entry
+## 4. Controlled Master Pricing & Opening Stock Entry Procedure (Owner Only)
 
-> **CRITICAL:** Do NOT run ad-hoc database scripts or guess prices. Staging intentionally still holds the `15` baseline products at `stockQuantity: 0` with flagged `CPF-12` (`mrp: 900`, `approvedSellingRate: 1500`) until Owner verification completes.
+> **CRITICAL:** Do **not** alter `CPF-12` or invent prices/stock prior to Owner UAT sign-off.
 
-Once staging UI verification passes:
+1. Resolve `CPF-12` (`K -MAX`, `mrp: 900`, `approvedSellingRate: 1500`) and review all `15` staging products under `/erp/products/review` using physical shop invoices/pack MRPs.
+2. Assign genuine **HSN Code**, **GST % (`0/5/12/18`)**, **GST Inclusive/Exclusive**, **MRP**, **Approved Selling Rate**, and **Purchase Rate** for each SKU (`taxClassificationStatus: 'taxable'` or `'exempt'`).
+3. Record verified opening stock batches via `/erp/purchases` / GRN or controlled opening-stock intake (`batchNumber`, `expiryDate`, genuine `purchaseRate`/`unitCost`, `ownershipType`), then verify Stock Valuation & `inspect-shop-erp-staging.mjs` (`inventoryAudit`: zero negative stock or mismatches).
 
-1. **Resolve Product Pricing & Tax Classification (`/erp/products/review` & `/erp/products`):**
-   - Review `CPF-12` (`K -MAX`): verify physical pack MRP vs approved selling rate (`₹900` vs `₹1,500`) and save corrected values via `/erp/products/review` (audited in `auditlogs`).
-   - For each of the `15` staging products, verify and enter genuine **HSN Code**, **GST % (`0/5/12/18`)**, **GST Inclusive/Exclusive flag**, **MRP**, **Approved Selling Rate**, and **Purchase Rate** (mark `taxClassificationStatus: 'taxable'` / `'exempt'`).
-2. **Enter Audited Genuine Opening Stock (`/erp/purchases` or Opening Batch Workflow):**
-   - For opening physical stock on hand at Kakatiya Aqua Needs: record verified opening batches (`batchNumber`, `expiryDate`, `quantity`, genuine `purchaseRate`/`unitCost`, `ownershipType: owned | consignment`) via the ERP Purchases / GRN inward or Opening Stock UI workflow with real opening dates.
-   - Re-verify `GET /api/shop-erp/reports` (Stock Valuation) and `inspect-shop-erp-staging.mjs` (`inventoryAudit`: zero mismatches between `products.stockQuantity` and `sum(batches.availableQuantity)`).
-3. **Final Staging Clean-State Sign-Off:**
-   - Re-run `capture-staging-snapshot.mjs` after genuine master & opening stock entry to establish the clean Owner UAT baseline snapshot before starting **Phase 4 (`aquagrow-staff` Staff Portal)**.
+---
+
+## 5. Remaining Defects / Deployment Blockers Observed
+
+1. **Deployment Gate Blockers:** Pending manual credential rotations (`SHOP_ERP_SECURITY_CHECKLIST.md`) and inaccessible Render/Vercel Dashboards (`SHOP_ERP_STAGING_DEPLOYMENT_RESULT.md`). Render staging (`https://aquagrow-core-api-staging.onrender.com`) currently returns `404` on `/api/shop-erp/*` until `feat/shop-erp-phase3b` is pushed and deployed.
+2. **`shop_admin` DB Role Count vs Code Default:** Staging DB `shoproles.shop_admin` holds `33` permissions (unchanged by the `8`-role Phase 3B migration list, and excluded from `FINANCIAL_AUTHORIZED_ROLES`), while `DEFAULT_ROLE_PERMISSIONS.shop_admin` in code lists `39` (excluding `roles:manage`). Owner should assign `owner`, `super_admin`, `finance_admin`, `operations_admin`, `inventory_admin`, `hr_admin`, `sales_admin`, or staff roles rather than legacy `shop_admin` until explicitly aligned.
+3. **Render Cold-Start Latency:** Live probe on `2026-12-04` timed out once on initial idle cold start (`>20s`) before warming cleanly and returning `200 OK` on `/api/health` and `/api/v1/ready`. Allow `30s+` warmup on first staging request after idle sleep.
