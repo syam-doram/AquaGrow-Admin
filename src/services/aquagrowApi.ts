@@ -86,7 +86,7 @@ export interface BackendUser {
   phoneNumber: string;
   email?: string;
   // `role` now carries the full admin variant directly from the backend
-  role: 'admin' | 'super_admin' | 'finance_admin' | 'operations_admin' | 'sales_admin'
+  role: 'owner' | 'admin' | 'super_admin' | 'shop_admin' | 'finance_admin' | 'operations_admin' | 'sales_admin'
   | 'support_admin' | 'inventory_admin' | 'technical_admin' | 'hr_admin'
   | 'farmer' | 'provider';
   adminRole?: string | null;  // @deprecated — kept for backwards compat reads

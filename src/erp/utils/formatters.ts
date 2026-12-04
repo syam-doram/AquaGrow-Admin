@@ -1,0 +1,208 @@
+/**
+ * Formatting helpers for Kakatiya Aqua Needs ERP:
+ * - Integer paise -> Rupees conversion without IEEE-754 drift
+ * - Indian rupee (₹) and en-IN number grouping
+ * - Strict DD-MM-YYYY date formatting anchored to Asia/Kolkata (IST)
+ * - HTTP error formatting (401, 403, 409, 422)
+ */
+
+const IST_TIMEZONE = 'Asia/Kolkata';
+
+export function paiseToRupees(paise?: number | null): number {
+  if (paise == null || !Number.isFinite(Number(paise))) return 0;
+  return Number(paise) / 100;
+}
+
+export function rupeesToPaise(rupees?: number | string | null): number {
+  if (rupees == null || rupees === '') return 0;
+  const n = typeof rupees === 'string' ? Number(rupees.trim()) : Number(rupees);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n * 100);
+}
+
+/**
+ * Formats an integer-paise field when preferred, falling back cleanly to rupee field.
+ */
+export function resolveAmountRupees(paiseValue?: number | null, rupeeFallback?: number | null): number {
+  if (paiseValue != null && Number.isFinite(Number(paiseValue))) {
+    return paiseToRupees(Number(paiseValue));
+  }
+  if (rupeeFallback != null && Number.isFinite(Number(rupeeFallback))) {
+    return Number(rupeeFallback);
+  }
+  return 0;
+}
+
+export function formatINR(
+  value?: number | null,
+  options: { isPaise?: boolean; decimals?: number; emptyLabel?: string } = {}
+): string {
+  const { isPaise = false, decimals = 2, emptyLabel = '—' } = options;
+  if (value == null || !Number.isFinite(Number(value))) return emptyLabel;
+  const rupees = isPaise ? paiseToRupees(Number(value)) : Number(value);
+  return `₹${rupees.toLocaleString('en-IN', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })}`;
+}
+
+export function formatINRFromPair(
+  paiseValue?: number | null,
+  rupeeFallback?: number | null,
+  decimals = 2
+): string {
+  if (paiseValue == null && rupeeFallback == null) return '—';
+  return formatINR(resolveAmountRupees(paiseValue, rupeeFallback), { decimals });
+}
+
+export function formatIndianNumber(value?: number | null, maxDecimals = 2): string {
+  if (value == null || !Number.isFinite(Number(value))) return '—';
+  return Number(value).toLocaleString('en-IN', { maximumFractionDigits: maxDecimals });
+}
+
+/**
+ * Formats dates strictly as DD-MM-YYYY in Asia/Kolkata business timezone.
+ */
+export function formatDateDMY(input?: string | Date | null, emptyLabel = '—'): string {
+  if (!input) return emptyLabel;
+  const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) return emptyLabel;
+
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: IST_TIMEZONE,
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).formatToParts(date);
+
+  const day = parts.find((p) => p.type === 'day')?.value ?? '';
+  const month = parts.find((p) => p.type === 'month')?.value ?? '';
+  const year = parts.find((p) => p.type === 'year')?.value ?? '';
+  if (!day || !month || !year) return emptyLabel;
+  return `${day}-${month}-${year}`;
+}
+
+/**
+ * Formats timestamp as DD-MM-YYYY HH:mm IST.
+ */
+export function formatDateTimeIST(input?: string | Date | null, emptyLabel = '—'): string {
+  if (!input) return emptyLabel;
+  const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) return emptyLabel;
+
+  const dmy = formatDateDMY(date, '');
+  const timeStr = new Intl.DateTimeFormat('en-IN', {
+    timeZone: IST_TIMEZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(date);
+
+  return `${dmy} ${timeStr} IST`;
+}
+
+/**
+ * Returns YYYY-MM-DD in Asia/Kolkata timezone for API query inputs.
+ */
+export function getIstDateKey(date: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: IST_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+
+  const y = parts.find((p) => p.type === 'year')?.value ?? '';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '';
+  const d = parts.find((p) => p.type === 'day')?.value ?? '';
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Maps backend HTTP errors (401, 403, 409, 422) into clear operational messages.
+ */
+export function formatErpError(err: unknown): string {
+  const anyErr = err as { status?: number; code?: string; message?: string } | null;
+  const status = anyErr?.status;
+  const msg = anyErr?.message || 'Unexpected error occurred.';
+
+  if (status === 401) {
+    return `Session expired or unauthorized (401): Please sign in again. (${msg})`;
+  }
+  if (status === 403) {
+    return `Access restricted (403): Your current role lacks permission or financial authorization for this action. (${msg})`;
+  }
+  if (status === 409) {
+    return `Conflict / Duplicate Protection (409): ${msg}`;
+  }
+  if (status === 422) {
+    return `Business Policy Validation (422): ${msg}`;
+  }
+  return msg;
+}
+
+export function generateIdempotencyKey(prefix = 'erp'): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `${prefix}-${Date.now()}-${rand}`;
+}
+
+export interface HarvestSettlementPreviewInput {
+  weightKg: number | string;
+  ratePerKg: number | string;
+  shopAuthorized: boolean;
+  commissionPercent: number | string;
+  expenses: Array<{ amount: number | string }>;
+  currentCreditRupees: number;
+  creditDeducted: number | string;
+}
+
+export function computeHarvestSettlementPreview(input: HarvestSettlementPreviewInput) {
+  const w = Math.max(0, Number(input.weightKg) || 0);
+  const r = Math.max(0, Number(input.ratePerKg) || 0);
+  const gross = Math.round(w * r * 100) / 100;
+  const commPct = input.shopAuthorized ? Math.max(0, Math.min(100, Number(input.commissionPercent) || 0)) : 0;
+  const commAmt = Math.round(((gross * commPct) / 100) * 100) / 100;
+  const expTotal = input.shopAuthorized
+    ? Math.round(input.expenses.reduce((s, e) => s + Math.max(0, Number(e.amount) || 0), 0) * 100) / 100
+    : 0;
+  const netAfterCharges = Math.max(0, Math.round((gross - commAmt - expTotal) * 100) / 100);
+  const maxDeductible = input.shopAuthorized ? Math.min(netAfterCharges, Math.max(0, input.currentCreditRupees)) : 0;
+  const reqDeduction = input.shopAuthorized ? Math.max(0, Number(input.creditDeducted) || 0) : 0;
+  const netPayable = Math.max(0, Math.round((netAfterCharges - reqDeduction) * 100) / 100);
+  const remainingDebt = Math.max(0, Math.round((Math.max(0, input.currentCreditRupees) - reqDeduction) * 100) / 100);
+  return {
+    gross,
+    commAmt,
+    expTotal,
+    netAfterCharges,
+    maxDeductible,
+    reqDeduction,
+    netPayable,
+    remainingDebt,
+    overMax: reqDeduction > maxDeductible + 0.005,
+    chargesExceedGross: commAmt + expTotal > gross + 0.005,
+  };
+}
+
+export interface DayCloseCashPreviewInput {
+  openingCash: number | string;
+  cashSalesRupees: number;
+  cashRecoveriesRupees: number;
+  cashRefundsRupees: number;
+  dailyExpenses: Array<{ amount: number | string; paidFromCash: boolean }>;
+  actualCashBalance: number | string;
+}
+
+export function computeDayCloseCashPreview(input: DayCloseCashPreviewInput) {
+  const open = Math.max(0, Number(input.openingCash) || 0);
+  const cashExpenses = input.dailyExpenses
+    .filter((e) => e.paidFromCash)
+    .reduce((s, e) => s + Math.max(0, Number(e.amount) || 0), 0);
+  const expected =
+    Math.round(
+      (open + input.cashSalesRupees + input.cashRecoveriesRupees - input.cashRefundsRupees - cashExpenses) * 100
+    ) / 100;
+  const actual = input.actualCashBalance === '' ? expected : Math.max(0, Number(input.actualCashBalance) || 0);
+  const variance = Math.round((actual - expected) * 100) / 100;
+  return { expected, actual, variance, cashExpenses };
+}

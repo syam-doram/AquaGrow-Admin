@@ -1,0 +1,342 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  computeDayCloseCashPreview,
+  computeHarvestSettlementPreview,
+  formatDateDMY,
+  formatDateTimeIST,
+  formatErpError,
+  formatIndianNumber,
+  formatINR,
+  formatINRFromPair,
+  getIstDateKey,
+  paiseToRupees,
+  resolveAmountRupees,
+  rupeesToPaise,
+} from '../src/erp/utils/formatters';
+import { translateErpLabel } from '../src/erp/i18n/erpLabels';
+import {
+  ALL_ERP_PERMISSIONS,
+  ERP_ROUTE_RULES,
+  canAccessErpRule,
+  hasErpPermission,
+  isFinancialRole,
+  isSuperAdminRole,
+  normalizeRoleKey,
+} from '../src/erp/rbac/erpPermissions';
+
+const ADMIN_SRC_DIR = path.resolve(process.cwd(), 'src');
+
+function collectTsFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...collectTsFiles(full));
+    else if (/\.(ts|tsx)$/.test(entry.name)) out.push(full);
+  }
+  return out;
+}
+
+test('INR paise/rupee arithmetic avoids floating-point drift and uses Indian grouping', () => {
+  assert.equal(paiseToRupees(12345678), 123456.78);
+  assert.equal(rupeesToPaise(199.99), 19999);
+  assert.equal(rupeesToPaise('1050.5'), 105050);
+  assert.equal(resolveAmountRupees(55000, 999), 550);
+  assert.equal(resolveAmountRupees(null, 425), 425);
+  assert.equal(formatINR(123456.78), '₹1,23,456.78');
+  assert.equal(formatINR(55000, { isPaise: true }), '₹550.00');
+  assert.equal(formatINRFromPair(null, null), '—');
+  assert.equal(formatIndianNumber(100000), '1,00,000');
+});
+
+test('Date formatting uses DD-MM-YYYY anchored to Asia/Kolkata (IST)', () => {
+  // 2026-12-03 20:00:00 UTC is 2026-12-04 01:30:00 IST
+  const utcLateNight = '2026-12-03T20:00:00.000Z';
+  assert.equal(formatDateDMY(utcLateNight), '04-12-2026');
+  assert.equal(getIstDateKey(new Date(utcLateNight)), '2026-12-04');
+  assert.match(formatDateTimeIST(utcLateNight), /^04-12-2026 .+ IST$/);
+  assert.equal(formatDateDMY('invalid-date'), '—');
+});
+
+test('HTTP 401, 403, 409, and 422 error mapping returns clear operational messages', () => {
+  assert.match(formatErpError({ status: 401, message: 'jwt expired' }), /401.*sign in/i);
+  assert.match(formatErpError({ status: 403, message: 'Forbidden' }), /403.*(financial|permission)/i);
+  assert.match(formatErpError({ status: 409, message: 'Duplicate PO' }), /Conflict.*409/i);
+  assert.match(formatErpError({ status: 422, message: 'Product selling rate unapproved' }), /Policy.*422/i);
+});
+
+test('Canonical RBAC permission matrix separates financial and non-financial roles', () => {
+  assert.equal(ALL_ERP_PERMISSIONS.length, 40);
+  assert.equal(normalizeRoleKey('admin'), 'super_admin');
+
+  // Financial roles
+  for (const r of ['owner', 'super_admin', 'admin', 'finance_admin', 'accountant']) {
+    assert.equal(isFinancialRole(r), true, `Expected ${r} to have financial access`);
+    assert.equal(hasErpPermission(r, 'finance:profit:view'), true);
+    assert.equal(hasErpPermission(r, 'purchases:rates:view'), true);
+    assert.equal(hasErpPermission(r, 'payroll:view'), true);
+  }
+
+  // Non-financial operational/shop roles
+  for (const r of ['shop_admin', 'inventory_admin', 'sales_admin', 'operations_admin', 'support_admin', 'hr_admin', 'technical_admin']) {
+    assert.equal(isFinancialRole(r), false, `Expected ${r} NOT to have financial access`);
+    assert.equal(hasErpPermission(r, 'finance:profit:view'), false);
+    assert.equal(hasErpPermission(r, 'purchases:rates:view'), false);
+    assert.equal(hasErpPermission(r, 'payroll:view'), false);
+  }
+
+  // Super-admin roles only can edit roles
+  assert.equal(isSuperAdminRole('owner'), true);
+  assert.equal(isSuperAdminRole('super_admin'), true);
+  assert.equal(isSuperAdminRole('shop_admin'), false);
+  assert.equal(hasErpPermission('shop_admin', 'roles:manage'), false);
+  assert.equal(hasErpPermission('owner', 'roles:manage'), true);
+});
+
+test('Navigation & route guards expose role-appropriate Shop ERP items and block unauthorized routes', () => {
+  const supportNav = ERP_ROUTE_RULES.filter((r) => canAccessErpRule('support_admin', r)).map((r) => r.path);
+  assert.ok(supportNav.includes('/erp/dashboard'));
+  assert.ok(supportNav.includes('/erp/farmers'));
+  assert.ok(!supportNav.includes('/erp/purchases'));
+  assert.ok(!supportNav.includes('/erp/reports'));
+  assert.ok(!supportNav.includes('/erp/ledger'));
+
+  const inventoryNav = ERP_ROUTE_RULES.filter((r) => canAccessErpRule('inventory_admin', r)).map((r) => r.path);
+  assert.ok(inventoryNav.includes('/erp/products'));
+  assert.ok(inventoryNav.includes('/erp/products/review'));
+  assert.ok(inventoryNav.includes('/erp/purchases'));
+  assert.ok(inventoryNav.includes('/erp/purchase-calendar'));
+  assert.ok(inventoryNav.includes('/erp/inventory'));
+  assert.ok(!inventoryNav.includes('/erp/ledger'));
+  assert.ok(!inventoryNav.includes('/erp/payroll'));
+  assert.ok(!inventoryNav.includes('/erp/expenses'));
+
+  const hrNav = ERP_ROUTE_RULES.filter((r) => canAccessErpRule('hr_admin', r)).map((r) => r.path);
+  assert.ok(hrNav.includes('/erp/attendance'));
+  assert.ok(hrNav.includes('/erp/staff'));
+  assert.ok(!hrNav.includes('/erp/payroll'));
+  assert.ok(!hrNav.includes('/erp/expenses'));
+
+  const financeNav = ERP_ROUTE_RULES.filter((r) => canAccessErpRule('finance_admin', r)).map((r) => r.path);
+  assert.ok(financeNav.includes('/erp/reports'));
+  assert.ok(financeNav.includes('/erp/ledger'));
+  assert.ok(financeNav.includes('/erp/dayclose'));
+  // finance_admin has audit:view so it can view the governance audit tab, while sales_admin cannot access /erp/staff
+  const salesNav = ERP_ROUTE_RULES.filter((r) => canAccessErpRule('sales_admin', r)).map((r) => r.path);
+  assert.ok(!salesNav.includes('/erp/staff'));
+  assert.ok(!salesNav.includes('/erp/purchases'));
+});
+
+test('Existing AquaGrow mobile, IoT, provider, and platform routes remain preserved separately from /erp/*', () => {
+  const appTsx = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'App.tsx'), 'utf8');
+  for (const mobileRoute of [
+    'path="/farm-intelligence"',
+    'path="/alerts"',
+    'path="/iot-devices"',
+    'path="/harvests"',
+    'path="/products"',
+    'path="/providers"',
+    'path="/subscriptions"',
+    'path="/rbac"',
+    'path="/shop-orders"',
+  ]) {
+    assert.ok(appTsx.includes(mobileRoute), `Missing preserved platform route: ${mobileRoute}`);
+  }
+  for (const erpRoute of [
+    'path="/erp/dashboard"',
+    'path="/erp/companies"',
+    'path="/erp/suppliers"',
+    'path="/erp/products"',
+    'path="/erp/products/review"',
+    'path="/erp/purchases"',
+    'path="/erp/purchase-calendar"',
+    'path="/erp/inventory"',
+    'path="/erp/farmers"',
+    'path="/erp/cultures"',
+    'path="/erp/sales"',
+    'path="/erp/sales-calendar"',
+    'path="/erp/ledger"',
+    'path="/erp/harvests"',
+    'path="/erp/returns-consignment"',
+    'path="/erp/dayclose"',
+    'path="/erp/expenses"',
+    'path="/erp/attendance"',
+    'path="/erp/payroll"',
+    'path="/erp/staff"',
+    'path="/erp/reports"',
+  ]) {
+    assert.ok(appTsx.includes(erpRoute), `Missing Phase 3 ERP route: ${erpRoute}`);
+  }
+});
+
+test('Frontend security & contract scan: no prod fallback URLs, no /api/ double prefix, no fabricated endpoints or real WhatsApp dispatch', () => {
+  const files = collectTsFiles(ADMIN_SRC_DIR);
+  for (const file of files) {
+    const content = fs.readFileSync(file, 'utf8');
+    const rel = path.relative(process.cwd(), file).replace(/\\/g, '/');
+
+    assert.equal(
+      /https?:\/\/aquagrow\.onrender\.com/i.test(content),
+      false,
+      `Found hardcoded production URL in ${rel}`
+    );
+    assert.equal(
+      /GEMINI_API_KEY/.test(content),
+      false,
+      `Found GEMINI_API_KEY reference in ${rel}`
+    );
+
+    if (rel.startsWith('src/erp/')) {
+      assert.equal(
+        /apiFetch\s*\(\s*['"`]\/api\//.test(content) || /erpMutate\s*\(\s*['"`]\/api\//.test(content),
+        false,
+        `Found forbidden /api/ prefix in apiFetch/erpMutate inside ${rel}`
+      );
+      assert.equal(
+        /\/whatsapp\/send|sendWhatsApp/i.test(content),
+        false,
+        `Found forbidden live WhatsApp send call in ${rel}`
+      );
+    }
+  }
+});
+
+test('Confidential financial redaction and workflow guards are wired across ERP pages', () => {
+  const erpDir = path.join(ADMIN_SRC_DIR, 'erp');
+  const productReview = fs.readFileSync(path.join(erpDir, 'pages/ErpProductReviewPage.tsx'), 'utf8');
+  assert.ok(productReview.includes('getProductAdminReview'), 'CPF-12 review page must load /products/admin-review');
+  assert.ok(productReview.includes('SELLING_RATE_EXCEEDS_MRP'), 'Product review page must highlight CPF-12 MRP discrepancy');
+  assert.equal(/purchaseRatePaise|landedCostPerUnitPaise/.test(productReview), false, 'Admin pricing review page must not render wholesale purchase rates');
+
+  const productDetail = fs.readFileSync(path.join(erpDir, 'pages/ErpProductDetailPage.tsx'), 'utf8');
+  assert.ok(productDetail.includes('isFinancial'), 'Product detail page must gate wholesale cost fields behind isFinancialRole');
+
+  const harvestPage = fs.readFileSync(path.join(erpDir, 'pages/ErpHarvestSettlementPage.tsx'), 'utf8');
+  assert.ok(harvestPage.includes('shopAuthorizedToHandleProceeds'));
+  assert.ok(harvestPage.includes('getHarvestSettlementStatement'));
+  assert.ok(harvestPage.includes('without double-counting'));
+
+  const dayClosePage = fs.readFileSync(path.join(erpDir, 'pages/ErpDayClosePage.tsx'), 'utf8');
+  assert.ok(dayClosePage.includes('applyStockAdjustment'));
+  assert.ok(dayClosePage.includes('getDayClosePreview'));
+
+  const staffPage = fs.readFileSync(path.join(erpDir, 'pages/ErpStaffPage.tsx'), 'utf8');
+  assert.ok(staffPage.includes('createShopRole'));
+  assert.ok(staffPage.includes('assignUserRole'));
+  assert.ok(staffPage.includes('/erp/expenses'));
+  assert.ok(staffPage.includes('/erp/attendance'));
+  assert.ok(staffPage.includes('/erp/payroll'));
+
+  const salesCalPage = fs.readFileSync(path.join(erpDir, 'pages/ErpSalesCalendarPage.tsx'), 'utf8');
+  assert.ok(salesCalPage.includes('getSalesCalendar'));
+  assert.ok(salesCalPage.includes('getSalesDaily'));
+
+  const purchCalPage = fs.readFileSync(path.join(erpDir, 'pages/ErpPurchaseCalendarPage.tsx'), 'utf8');
+  assert.ok(purchCalPage.includes('redactedFinancials'));
+
+  const expensesPage = fs.readFileSync(path.join(erpDir, 'pages/ErpExpensesPage.tsx'), 'utf8');
+  assert.ok(expensesPage.includes('reverseGeneralExpense'));
+  assert.ok(expensesPage.includes('isFinancial'));
+
+  const payrollPage = fs.readFileSync(path.join(erpDir, 'pages/ErpPayrollPage.tsx'), 'utf8');
+  assert.ok(payrollPage.includes('getPayrollSlip'));
+  assert.ok(payrollPage.includes('salaryPolicy'));
+  assert.ok(payrollPage.includes('ErpRestrictedPanel'));
+
+  const returnsPage = fs.readFileSync(path.join(erpDir, 'pages/ErpReturnsConsignmentPage.tsx'), 'utf8');
+  assert.ok(returnsPage.includes('getSaleReturnCreditNote'));
+  assert.ok(returnsPage.includes('Quarantine'));
+  assert.ok(returnsPage.includes('unsettledSoldQuantity'));
+
+  const farmerDetail = fs.readFileSync(path.join(erpDir, 'pages/ErpFarmerDetailPage.tsx'), 'utf8');
+  assert.ok(farmerDetail.includes('isFinancial'), 'Farmer detail must gate cheques/opening-balance/adjustments');
+
+  const purchasesPage = fs.readFileSync(path.join(erpDir, 'pages/ErpPurchasesPage.tsx'), 'utf8');
+  assert.ok(purchasesPage.includes('isFinancial'), 'Purchases page must gate wholesale supplier prices');
+
+  const reportsPage = fs.readFileSync(path.join(erpDir, 'pages/ErpReportsPage.tsx'), 'utf8');
+  assert.ok(reportsPage.includes('ErpRestrictedPanel'), 'Reports page must restrict financial profit/purchases tabs');
+});
+
+test('Harvest settlement preview honors proceeds authorization, caps deduction, and preserves unpaid debt', () => {
+  // Authorized partial recovery preserving unpaid debt
+  const partial = computeHarvestSettlementPreview({
+    weightKg: 1000,
+    ratePerKg: 280, // ₹2,80,000
+    shopAuthorized: true,
+    commissionPercent: 2, // ₹5,600
+    expenses: [{ amount: 4400 }],
+    currentCreditRupees: 350000,
+    creditDeducted: 270000,
+  });
+  assert.equal(partial.gross, 280000);
+  assert.equal(partial.commAmt, 5600);
+  assert.equal(partial.expTotal, 4400);
+  assert.equal(partial.netAfterCharges, 270000);
+  assert.equal(partial.maxDeductible, 270000);
+  assert.equal(partial.overMax, false);
+  assert.equal(partial.netPayable, 0);
+  assert.equal(partial.remainingDebt, 80000);
+
+  // Over-deduction beyond max(netAfterCharges, currentCredit) flagged immediately
+  const over = computeHarvestSettlementPreview({
+    weightKg: 500,
+    ratePerKg: 200,
+    shopAuthorized: true,
+    commissionPercent: 0,
+    expenses: [],
+    currentCreditRupees: 40000,
+    creditDeducted: 50000,
+  });
+  assert.equal(over.maxDeductible, 40000);
+  assert.equal(over.overMax, true);
+
+  // Unauthorized to handle proceeds zeros commission, expenses, and credit deduction cleanly
+  const unauth = computeHarvestSettlementPreview({
+    weightKg: 500,
+    ratePerKg: 200,
+    shopAuthorized: false,
+    commissionPercent: 5,
+    expenses: [{ amount: 2500 }],
+    currentCreditRupees: 40000,
+    creditDeducted: 20000,
+  });
+  assert.equal(unauth.commAmt, 0);
+  assert.equal(unauth.expTotal, 0);
+  assert.equal(unauth.reqDeduction, 0);
+  assert.equal(unauth.netPayable, 100000);
+  assert.equal(unauth.remainingDebt, 40000);
+});
+
+test('Day close cash reconciliation preview computes expected cash and variance accurately', () => {
+  const dc = computeDayCloseCashPreview({
+    openingCash: 5000,
+    cashSalesRupees: 24500,
+    cashRecoveriesRupees: 8000,
+    cashRefundsRupees: 1500,
+    dailyExpenses: [
+      { amount: 600, paidFromCash: true },
+      { amount: 1200, paidFromCash: false }, // paid via UPI/bank should not reduce drawer cash
+    ],
+    actualCashBalance: 35200,
+  });
+  // Expected = 5000 + 24500 + 8000 - 1500 - 600 = 35400
+  assert.equal(dc.cashExpenses, 600);
+  assert.equal(dc.expected, 35400);
+  assert.equal(dc.actual, 35200);
+  assert.equal(dc.variance, -200);
+});
+
+test('Bilingual EN / Telugu UI translation dictionary resolves both languages cleanly', () => {
+  assert.equal(translateErpLabel('en', 'brand.name'), 'KAKATIYA AQUA NEEDS');
+  assert.equal(translateErpLabel('te', 'brand.name'), 'కాకతీయ ఆక్వా నీడ్స్');
+  assert.equal(translateErpLabel('te', 'nav.dashboard'), 'షాప్ డాష్‌బోర్డ్');
+  assert.equal(translateErpLabel('te', 'nav.salesCalendar'), 'రోజువారీ అమ్మకాల క్యాలెండర్');
+  assert.equal(translateErpLabel('te', 'nav.purchaseCalendar'), 'కొనుగోలు క్యాలెండర్');
+  assert.equal(translateErpLabel('te', 'nav.expenses'), 'షాప్ సాధారణ ఖర్చులు');
+  assert.equal(translateErpLabel('te', 'nav.attendance'), 'సిబ్బంది హాజరు & సెలవులు');
+  assert.equal(translateErpLabel('te', 'nav.payroll'), 'జీతాల పట్టిక & అడ్వాన్సులు');
+  assert.notEqual(translateErpLabel('te', 'pay.policyActual'), translateErpLabel('en', 'pay.policyActual'));
+});

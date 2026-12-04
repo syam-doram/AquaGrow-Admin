@@ -348,27 +348,11 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
           ].filter(Boolean),
         }]
       : []),
-    // Shop ERP — visible to all logged-in admins (any role)
-    ...( !!user ? [{
-      label: 'Shop ERP', emoji: '🏪',
+    // Clearly separated Kakatiya Aqua Needs Shop ERP workspace entry
+    ...(!!user ? [{
+      label: 'Shop ERP Workspace', emoji: '🏪',
       items: [
-        { icon: LayoutDashboard, label: 'Shop Dashboard',    path: '/shop-dashboard',      accent: 'text-emerald-400' },
-        { icon: UserCheck,       label: 'Shop Staff',        path: '/shop-staff',          accent: 'text-zinc-400' },
-        { icon: Users,           label: 'Farmers',           path: '/farmer-register',     accent: 'text-cyan-400' },
-        { icon: Sprout,          label: 'Culture Cycles',    path: '/cultures',            accent: 'text-green-400' },
-        { icon: ReceiptText,     label: 'Sales & Billing',   path: '/sales',               accent: 'text-blue-400' },
-        { icon: CalendarDays,    label: 'Sales Calendar',    path: '/sales-calendar',      accent: 'text-indigo-400' },
-        { icon: ClipboardList,   label: 'Farmer Orders',     path: '/shop-orders',         accent: 'text-amber-400' },
-        { icon: Calculator,      label: 'Costing & Pricing', path: '/costing-pricing',     accent: 'text-lime-400' },
-        { icon: Boxes,           label: 'Stock Inward',      path: '/stock-inward-review', accent: 'text-orange-400' },
-        { icon: ShoppingBag,     label: 'Wholesale Orders',  path: '/wholesale-orders',    accent: 'text-blue-400' },
-        { icon: Building2,       label: 'Suppliers',         path: '/suppliers',           accent: 'text-sky-400' },
-        { icon: ReceiptText,     label: 'Daily Sales',       path: '/daily-sales',         accent: 'text-teal-400' },
-        { icon: ClipboardCheck,  label: 'Day Close',         path: '/dayclose-approval',   accent: 'text-teal-400' },
-        { icon: Wallet,          label: 'Farmer Ledger',     path: '/farmer-ledger',       accent: 'text-purple-400' },
-        { icon: Sprout,          label: 'Harvest Drafts',    path: '/harvest-drafts',      accent: 'text-lime-400' },
-        { icon: BarChart3,       label: 'Reports',           path: '/reports',             accent: 'text-violet-400' },
-        { icon: MessageSquare,   label: 'WhatsApp',          path: '/whatsapp',            accent: 'text-green-500' },
+        { icon: Building2, label: 'Kakatiya Aqua Needs ERP', path: '/erp/dashboard', accent: 'text-blue-400' },
       ],
     }] : []),
     {

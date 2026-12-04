@@ -1,0 +1,414 @@
+/**
+ * Typed Shop ERP API client built exclusively over `apiFetch` & `resolveApiBaseUrl` from aquagrowApi.ts.
+ * - Zero direct `/api/` prefix passed into apiFetch (prevents duplicate `/api/api/` URLs)
+ * - Zero production fallback URLs or secret bundling
+ * - Supports idempotency keys & structured pagination metadata
+ */
+import { ApiError, apiFetch, BASE_URL, buildApiUrl, getAdminToken } from '../../services/aquagrowApi';
+import { generateIdempotencyKey } from '../utils/formatters';
+
+function buildQs(params?: Record<string, string | number | boolean | undefined | null>): string {
+  if (!params) return '';
+  const search = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '') {
+      search.set(k, String(v));
+    }
+  }
+  const s = search.toString();
+  return s ? `?${s}` : '';
+}
+
+const DEFAULT_GET_CACHE_TTL_MS = 4000;
+const REFERENCE_GET_CACHE_TTL_MS = 10000;
+
+const inflightGets = new Map<string, Promise<any>>();
+const responseCache = new Map<string, { expiresAt: number; value: any }>();
+let cacheStats = { hits: 0, misses: 0, deduped: 0 };
+
+function tokenScopePrefix(): string {
+  try {
+    const t = getAdminToken() || 'anon';
+    return t.slice(-16);
+  } catch {
+    return 'anon';
+  }
+}
+
+export function clearErpApiCache(): void {
+  inflightGets.clear();
+  responseCache.clear();
+}
+
+export function getErpApiCacheStats() {
+  return { ...cacheStats, size: responseCache.size, inflight: inflightGets.size };
+}
+
+export function resetErpApiCacheStats(): void {
+  cacheStats = { hits: 0, misses: 0, deduped: 0 };
+}
+
+export async function erpGet<T>(path: string, ttlMs = DEFAULT_GET_CACHE_TTL_MS): Promise<T> {
+  const key = `${tokenScopePrefix()}:${path}`;
+  const now = Date.now();
+  const cached = responseCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    cacheStats.hits += 1;
+    return cached.value as T;
+  }
+  const existing = inflightGets.get(key);
+  if (existing) {
+    cacheStats.deduped += 1;
+    return existing as Promise<T>;
+  }
+  cacheStats.misses += 1;
+  const promise = apiFetch<T>(path)
+    .then((data) => {
+      responseCache.set(key, { expiresAt: Date.now() + ttlMs, value: data });
+      return data;
+    })
+    .finally(() => {
+      inflightGets.delete(key);
+    });
+  inflightGets.set(key, promise);
+  return promise;
+}
+
+async function erpMutate<T>(
+  path: string,
+  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  body?: Record<string, any>,
+  idempotencyKey?: string
+): Promise<T> {
+  const key = idempotencyKey || (method === 'POST' ? generateIdempotencyKey('erp') : undefined);
+  const payload = body && key && !body.idempotencyKey ? { ...body, idempotencyKey: key } : body;
+  try {
+    return await apiFetch<T>(path, {
+      method,
+      headers: key ? { 'Idempotency-Key': key } : undefined,
+      body: payload ? JSON.stringify(payload) : undefined,
+    });
+  } finally {
+    clearErpApiCache();
+  }
+}
+
+/** Downloads a CSV string locally using permission-filtered data already retrieved from API. */
+export function downloadCsvFromRows(filename: string, headers: string[], rows: Array<Array<string | number | null | undefined>>) {
+  const esc = (v: string | number | null | undefined) => {
+    const s = v == null ? '' : String(v);
+    if (/[,"\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  };
+  const csv = [headers.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Fetches paginated collection returning X-Total-Count when backend doesn't wrap { items, total }. */
+export async function fetchWithCount<T>(path: string): Promise<{ items: T; total: number }> {
+  const token = getAdminToken();
+  const res = await fetch(buildApiUrl(path, BASE_URL), {
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+    throw new ApiError(res.status, (err as any).error || (err as any).message || `Request failed: ${res.status}`);
+  }
+  const data = await res.json();
+  const hdrTotal = Number(res.headers.get('X-Total-Count'));
+  if (Array.isArray(data)) {
+    return { items: data as T, total: Number.isFinite(hdrTotal) && hdrTotal > 0 ? hdrTotal : data.length };
+  }
+  if (data && Array.isArray(data.items)) {
+    return { items: data as T, total: Number(data.total ?? data.items.length) };
+  }
+  return { items: data as T, total: Number.isFinite(hdrTotal) ? hdrTotal : 0 };
+}
+
+export const shopErpApi = {
+  // ── Dashboard ─────────────────────────────────────────────────────────────
+  getDashboardSummary: () => erpGet<any>('/shop/dashboard/summary', 3000),
+
+  // ── Company, Brands & Deals ───────────────────────────────────────────────
+  listCompanies: (params?: { q?: string; recordType?: string; isActive?: string; page?: number; limit?: number; paginate?: boolean }) =>
+    erpGet<any>(`/shop/company${buildQs(params)}`, REFERENCE_GET_CACHE_TTL_MS),
+  createCompany: (body: any, idempotencyKey?: string) => erpMutate<any>('/shop/company', 'POST', body, idempotencyKey),
+  updateCompany: (id: string, body: any) => erpMutate<any>(`/shop/company/${id}`, 'PUT', body),
+  deactivateCompany: (id: string) => erpMutate<any>(`/shop/company/${id}`, 'DELETE'),
+  getCompanyProducts: (id: string, params?: { isActive?: string }) => erpGet<any>(`/shop/company/${id}/products${buildQs(params)}`),
+  getCompanyPurchases: (id: string, params?: { from?: string; to?: string }) => erpGet<any>(`/shop/company/${id}/purchases${buildQs(params)}`),
+  linkCompanySuppliers: (id: string, supplierIds: string[]) => erpMutate<any>(`/shop/company/${id}/suppliers`, 'PUT', { supplierIds }),
+  listCompanyDeals: (params?: { status?: string; dealType?: string; companyId?: string; supplierId?: string }) =>
+    erpGet<any[]>(`/shop/company/deals${buildQs(params)}`, REFERENCE_GET_CACHE_TTL_MS),
+  createCompanyDeal: (body: any, idempotencyKey?: string) => erpMutate<any>('/shop/company/deals', 'POST', body, idempotencyKey),
+  updateCompanyDeal: (dealId: string, body: any) => erpMutate<any>(`/shop/company/deals/${dealId}`, 'PUT', body),
+
+  // ── Suppliers, Ledgers, Payments, Consignment & Supplier Returns ──────────
+  listSuppliers: (params?: { q?: string; supplierType?: string; companyId?: string; isActive?: string; page?: number; limit?: number; paginate?: boolean }) =>
+    erpGet<any>(`/suppliers${buildQs(params)}`, REFERENCE_GET_CACHE_TTL_MS),
+  getSupplier: (id: string) => erpGet<any>(`/suppliers/${id}`),
+  createSupplier: (body: any, idempotencyKey?: string) => erpMutate<any>('/suppliers', 'POST', body, idempotencyKey),
+  updateSupplier: (id: string, body: any) => erpMutate<any>(`/suppliers/${id}`, 'PUT', body),
+  getSupplierProducts: (id: string) => erpGet<any>(`/suppliers/${id}/products`),
+  getSupplierPurchases: (id: string, params?: { status?: string; from?: string; to?: string }) => erpGet<any[]>(`/suppliers/${id}/purchases${buildQs(params)}`),
+  getSupplierLedger: (id: string, params?: { from?: string; to?: string }) => erpGet<any>(`/suppliers/${id}/ledger${buildQs(params)}`),
+  recordSupplierPayment: (id: string, body: any, idempotencyKey?: string) =>
+    erpMutate<any>(`/suppliers/${id}/payments`, 'POST', body, idempotencyKey),
+  getConsignmentSummary: (params?: { supplierId?: string }) => erpGet<any>(`/suppliers/consignments/summary${buildQs(params)}`),
+  settleConsignment: (body: any, idempotencyKey?: string) =>
+    erpMutate<any>('/suppliers/consignments/settlements', 'POST', body, idempotencyKey),
+  listSupplierReturns: (params?: { supplierId?: string; status?: string }) => erpGet<any[]>(`/suppliers/returns${buildQs(params)}`),
+  createSupplierReturn: (body: any, idempotencyKey?: string) => erpMutate<any>('/suppliers/returns', 'POST', body, idempotencyKey),
+  approveSupplierReturn: (returnId: string, body: any) => erpMutate<any>(`/suppliers/returns/${returnId}/approve`, 'POST', body),
+
+  // ── Products & Readiness ──────────────────────────────────────────────────
+  listProducts: (params?: { q?: string; category?: string; companyId?: string; brandId?: string; billingEligible?: string; isActive?: string; page?: number; limit?: number; paginate?: boolean }) =>
+    erpGet<any>(`/products${buildQs(params)}`, REFERENCE_GET_CACHE_TTL_MS),
+  getProductAdminReview: () => erpGet<any>('/products/admin-review'),
+  getProduct: (id: string) => erpGet<any>(`/products/${id}`),
+  getProductBatches: (id: string) => erpGet<any[]>(`/products/${id}/batches`),
+  getProductMovements: (id: string) => erpGet<any[]>(`/products/${id}/movements`),
+  getProductDosageSheet: (id: string) => erpGet<any>(`/products/${id}/dosage-sheet`, REFERENCE_GET_CACHE_TTL_MS),
+  createProduct: (body: any, idempotencyKey?: string) => erpMutate<any>('/products', 'POST', body, idempotencyKey),
+  updateProduct: (id: string, body: any) => erpMutate<any>(`/products/${id}`, 'PUT', body),
+  updateProductSellingPrice: (id: string, body: any) => erpMutate<any>(`/products/${id}/selling-price`, 'PUT', body),
+
+  // ── Purchase Orders & Receipts ────────────────────────────────────────────
+  listPurchaseOrders: (params?: { status?: string; supplierId?: string; companyId?: string; purchaseType?: string; from?: string; to?: string }) =>
+    erpGet<any[]>(`/purchase-orders${buildQs(params)}`),
+  getPurchaseOrder: (id: string) => erpGet<any>(`/purchase-orders/${id}`),
+  getPurchaseOrderPrint: (id: string) => erpGet<any>(`/purchase-orders/${id}/print`),
+  createPurchaseOrder: (body: any, idempotencyKey?: string) => erpMutate<any>('/purchase-orders', 'POST', body, idempotencyKey),
+  updatePurchaseOrder: (id: string, body: any) => erpMutate<any>(`/purchase-orders/${id}`, 'PUT', body),
+  transitionPO: (id: string, action: 'approve' | 'order' | 'dispatch' | 'close', body?: any) =>
+    erpMutate<any>(`/purchase-orders/${id}/${action}`, 'POST', body || {}),
+  cancelPO: (id: string, reason?: string) => erpMutate<any>(`/purchase-orders/${id}`, 'DELETE', { reason }),
+  receivePurchaseOrder: (id: string, body: any, idempotencyKey?: string) =>
+    erpMutate<any>(`/purchase-orders/${id}/receive`, 'POST', body, idempotencyKey),
+  getPOExpenses: (id: string) => erpGet<any>(`/purchase-orders/${id}/expenses`),
+  addPOExpense: (id: string, body: any, idempotencyKey?: string) =>
+    erpMutate<any>(`/purchase-orders/${id}/expenses`, 'POST', body, idempotencyKey),
+  allocatePOExpenses: (id: string, body: any, idempotencyKey?: string) =>
+    erpMutate<any>(`/purchase-orders/${id}/expenses/allocate`, 'POST', body, idempotencyKey),
+  listPendingCostingReceipts: () => erpGet<any[]>('/receipts/pending-costing'),
+  submitReceiptCosting: (id: string, body: any) => erpMutate<any>(`/receipts/${id}/costing`, 'PUT', body),
+
+  // ── Inventory ─────────────────────────────────────────────────────────────
+  listInventoryBatches: (params?: { productId?: string; ownershipType?: string; status?: string; expiringWithinDays?: number; limit?: number }) =>
+    erpGet<any[]>(`/shop/inventory/batches${buildQs(params)}`),
+  addOpeningStock: (body: any, idempotencyKey?: string) => erpMutate<any>('/shop/inventory/opening-stock', 'POST', body, idempotencyKey),
+  createStockAdjustment: (body: any, idempotencyKey?: string) => erpMutate<any>('/shop/inventory/adjustments', 'POST', body, idempotencyKey),
+  listStockMovements: (params?: { productId?: string; batchId?: string; type?: string; reason?: string; from?: string; to?: string; page?: number; limit?: number; paginate?: boolean }) =>
+    erpGet<any>(`/shop/inventory/movements${buildQs(params)}`),
+  getInventoryAlerts: (days = 60) => erpGet<any>(`/shop/inventory/alerts${buildQs({ days })}`),
+  getDailyInventoryReport: (date?: string) => erpGet<any>(`/shop/inventory/daily-report${buildQs({ date })}`),
+  getInventoryByCompany: () => erpGet<any>('/shop/inventory/by-company'),
+  getInventoryValuation: () => erpGet<any>('/shop/inventory/valuation'),
+  reconcileInventory: () => erpGet<any>('/shop/inventory/reconcile'),
+
+  // ── Farmers & Cultures ────────────────────────────────────────────────────
+  listShopFarmers: (params?: { q?: string; creditStatus?: string; village?: string; hasOutstanding?: string; isActive?: string; page?: number; limit?: number; paginate?: boolean }) =>
+    erpGet<any>(`/shop/farmers${buildQs(params)}`, REFERENCE_GET_CACHE_TTL_MS),
+  getShopFarmer: (id: string) => erpGet<any>(`/shop/farmers/${id}`),
+  createShopFarmer: (body: any, idempotencyKey?: string) => erpMutate<any>('/shop/farmers', 'POST', body, idempotencyKey),
+  updateShopFarmer: (id: string, body: any) => erpMutate<any>(`/shop/farmers/${id}`, 'PUT', body),
+  approveFarmerCredit: (id: string, body: any) => erpMutate<any>(`/shop/farmers/${id}/credit-approval`, 'POST', body),
+  suspendFarmerCredit: (id: string, reason: string) => erpMutate<any>(`/shop/farmers/${id}/credit-suspend`, 'POST', { reason }),
+  reactivateFarmerCredit: (id: string, body?: any) => erpMutate<any>(`/shop/farmers/${id}/credit-reactivate`, 'POST', body || {}),
+  getFarmerCheques: (id: string) => erpGet<any>(`/shop/farmers/${id}/cheques`),
+  addFarmerCheque: (id: string, body: any) => erpMutate<any>(`/shop/farmers/${id}/cheques`, 'POST', body),
+  getFarmerAgreements: (id: string) => erpGet<any>(`/shop/farmers/${id}/agreements`),
+  addFarmerAgreement: (id: string, body: any) => erpMutate<any>(`/shop/farmers/${id}/agreements`, 'POST', body),
+  getFarmerPurchases: (id: string, cultureId?: string) => erpGet<any>(`/shop/farmers/${id}/purchases${buildQs({ cultureId })}`),
+  getFarmerLedger: (id: string, params?: { cultureId?: string; from?: string; to?: string }) =>
+    erpGet<any>(`/shop/farmers/${id}/ledger${buildQs(params)}`),
+  getFarmerStatement: (id: string, params?: { cultureId?: string; from?: string; to?: string }) =>
+    erpGet<any>(`/shop/farmers/${id}/statement${buildQs(params)}`),
+  recordFarmerOpeningBalance: (id: string, body: any, idempotencyKey?: string) =>
+    erpMutate<any>(`/shop/farmers/${id}/opening-balance`, 'POST', body, idempotencyKey),
+  recordFarmerAdjustment: (id: string, body: any, idempotencyKey?: string) =>
+    erpMutate<any>(`/shop/farmers/${id}/adjustments`, 'POST', body, idempotencyKey),
+  recordFarmerCreditRecovery: (id: string, body: any, idempotencyKey?: string) =>
+    erpMutate<any>(`/shop/farmers/${id}/payments`, 'POST', body, idempotencyKey),
+  getFarmerAuditHistory: (id: string) => erpGet<any>(`/shop/farmers/${id}/audit-history`),
+
+  listCultures: (params?: { farmerId?: string; status?: string; page?: number; limit?: number; paginate?: boolean }) =>
+    erpGet<any>(`/shop/cultures${buildQs(params)}`),
+  createCulture: (body: any, idempotencyKey?: string) => erpMutate<any>('/shop/cultures', 'POST', body, idempotencyKey),
+  updateCulture: (id: string, body: any) => erpMutate<any>(`/shop/cultures/${id}`, 'PUT', body),
+  completeCulture: (id: string, body?: any) => erpMutate<any>(`/shop/cultures/${id}/complete`, 'PUT', body || {}),
+  cancelCulture: (id: string, reason: string) => erpMutate<any>(`/shop/cultures/${id}/cancel`, 'PUT', { reason }),
+  getCultureSummary: (id: string) => erpGet<any>(`/shop/cultures/${id}/summary`),
+
+  // ── Sales, Billing, Returns & Ledger ──────────────────────────────────────
+  listSales: (params?: { farmerId?: string; cultureId?: string; status?: string; customerType?: string; paymentMode?: string; from?: string; to?: string; page?: number; limit?: number; paginate?: boolean }) =>
+    erpGet<any>(`/shop/sales${buildQs(params)}`),
+  getSale: (id: string) => erpGet<any>(`/shop/sales/${id}`),
+  getSalePrint: (id: string) => erpGet<any>(`/shop/sales/${id}/print`),
+  createSale: (body: any, idempotencyKey?: string) => erpMutate<any>('/shop/sales', 'POST', body, idempotencyKey),
+  acknowledgeSale: (id: string, body: any) => erpMutate<any>(`/shop/sales/${id}/acknowledge`, 'POST', body),
+  recordInvoicePayment: (id: string, body: any, idempotencyKey?: string) =>
+    erpMutate<any>(`/shop/sales/${id}/payments`, 'POST', body, idempotencyKey),
+  cancelSale: (id: string, reason?: string) => erpMutate<any>(`/shop/sales/${id}/cancel`, 'POST', { reason }),
+  listSaleReturns: (params?: { invoiceId?: string; farmerId?: string }) => erpGet<any[]>(`/shop/sales/returns${buildQs(params)}`),
+  createSaleReturn: (invoiceId: string, body: any, idempotencyKey?: string) =>
+    erpMutate<any>(`/shop/sales/${invoiceId}/returns`, 'POST', body, idempotencyKey),
+  getSaleReturnCreditNote: (returnId: string) => erpGet<any>(`/shop/sales/returns/${returnId}/credit-note`),
+  getOverdueLedger: (asOfDays?: number) => erpGet<any>(`/shop/ledger/overdue${buildQs({ asOfDays })}`),
+
+  // ── Harvest Drafts & Settlements ──────────────────────────────────────────
+  listHarvestDrafts: (params?: { status?: string; farmerId?: string; from?: string; to?: string }) =>
+    erpGet<any[]>(`/harvests${buildQs(params)}`),
+  listHarvestSettlements: (params?: { farmerId?: string; cultureId?: string; status?: string }) =>
+    erpGet<any[]>(`/harvests/settlements${buildQs(params)}`),
+  getHarvestSettlementStatement: (id: string) => erpGet<any>(`/harvests/settlements/${id}/statement`),
+  createHarvestSettlement: (body: any, idempotencyKey?: string) =>
+    erpMutate<any>('/harvests/settlements', 'POST', body, idempotencyKey),
+  approveHarvestSettlement: (id: string, body: any) => erpMutate<any>(`/harvests/settlements/${id}/approve`, 'PUT', body),
+
+  // ── Day Close ─────────────────────────────────────────────────────────────
+  getDayClosePreview: (date: string) => erpGet<any>(`/shop/dayclose/preview${buildQs({ date })}`, 1500),
+  listDayCloses: (params?: { isApproved?: boolean; from?: string; to?: string }) =>
+    erpGet<any[]>(`/shop/dayclose${buildQs(params)}`),
+  submitDayClose: (body: any, idempotencyKey?: string) => erpMutate<any>('/shop/dayclose', 'POST', body, idempotencyKey),
+  approveDayClose: (id: string, body?: { applyStockAdjustment?: boolean; ownerNotes?: string }) =>
+    erpMutate<any>(`/shop/dayclose/${id}/approve`, 'PUT', body || {}),
+  rejectDayClose: (id: string, ownerNotes?: string) => erpMutate<any>(`/shop/dayclose/${id}/reject`, 'PUT', { ownerNotes }),
+  reopenDayClose: (id: string, reason: string) => erpMutate<any>(`/shop/dayclose/${id}/reopen`, 'POST', { reason }),
+  reviewHarvestDraft: (id: string, body: { status?: string; reviewNotes?: string; cultureId?: string }) =>
+    erpMutate<any>(`/harvests/${id}/review`, 'PUT', body),
+
+  // ── Reports ───────────────────────────────────────────────────────────────
+  getReportSalesPeriods: (params?: { period?: string; from?: string; to?: string; page?: number; limit?: number; paginate?: boolean }) =>
+    erpGet<any>(`/shop/reports/sales-periods${buildQs(params)}`),
+  getReportProductSales: (params?: { groupBy?: string; from?: string; to?: string; company?: string; page?: number; limit?: number; paginate?: boolean }) =>
+    erpGet<any>(`/shop/reports/product-sales${buildQs(params)}`),
+  getReportPaymentMix: (params?: { from?: string; to?: string }) => erpGet<any>(`/shop/reports/payment-mix${buildQs(params)}`),
+  getReportFarmerCredit: (params?: { creditStatus?: string; onlyOutstanding?: string; page?: number; limit?: number; paginate?: boolean }) =>
+    erpGet<any>(`/shop/reports/farmer-credit${buildQs(params)}`),
+  getReportCultureOutstanding: (params?: { farmerId?: string; status?: string; page?: number; limit?: number; paginate?: boolean }) =>
+    erpGet<any>(`/shop/reports/culture-outstanding${buildQs(params)}`),
+  getReportCreditRecoveries: (params?: { from?: string; to?: string; farmerId?: string; page?: number; limit?: number; paginate?: boolean }) =>
+    erpGet<any>(`/shop/reports/credit-recoveries${buildQs(params)}`),
+  getReportPurchases: (params?: { from?: string; to?: string }) => erpGet<any>(`/shop/reports/purchases${buildQs(params)}`),
+  getReportStock: () => erpGet<any>('/shop/reports/stock'),
+  getReportReturns: (params?: { from?: string; to?: string; farmerId?: string; page?: number; limit?: number; paginate?: boolean }) =>
+    erpGet<any>(`/shop/reports/returns${buildQs(params)}`),
+  getReportHarvestSettlements: (params?: { from?: string; to?: string; farmerId?: string; status?: string; page?: number; limit?: number; paginate?: boolean }) =>
+    erpGet<any>(`/shop/reports/harvest-settlements${buildQs(params)}`),
+  getReportStaffPerformance: (params?: { from?: string; to?: string; page?: number; limit?: number; paginate?: boolean }) =>
+    erpGet<any>(`/shop/reports/staff-performance${buildQs(params)}`),
+  getReportProfit: (params?: { from?: string; to?: string }) => erpGet<any>(`/shop/reports/profit${buildQs(params)}`),
+  getReportProfitByProduct: (params?: { from?: string; to?: string; page?: number; limit?: number; paginate?: boolean }) =>
+    erpGet<any>(`/shop/reports/profit-by-product${buildQs(params)}`),
+  getReportExpenses: (params?: { from?: string; to?: string }) => erpGet<any>(`/shop/reports/expenses${buildQs(params)}`),
+
+  // ── Staff, Roles, Audit & Safe Non-Sending Messaging Prep ────────────────
+  listShopRoles: () => erpGet<any[]>('/shop/roles', REFERENCE_GET_CACHE_TTL_MS),
+  updateShopRole: (id: string, body: { name?: string; description?: string; permissions?: string[]; isActive?: boolean }) =>
+    erpMutate<any>(`/shop/roles/${id}`, 'PUT', body),
+  createShopRole: (body: { name: string; roleKey: string; description?: string; permissions: string[] }) =>
+    erpMutate<any>('/shop/roles', 'POST', body),
+  getShopRoleDetail: (idOrKey: string) =>
+    erpGet<any>(`/shop/roles/${encodeURIComponent(idOrKey)}`),
+  listAssignableRoleUsers: () =>
+    erpGet<{ users: any[] }>('/shop/roles/assignable-users'),
+  assignUserRole: (userId: string, role: string, userType?: 'staff' | 'admin') =>
+    erpMutate<any>(`/shop/roles/users/${userId}/roles`, 'PUT', { role, ...(userType ? { userType } : {}) }),
+  listAuditLogs: (params?: { action?: string; collection?: string; from?: string; to?: string; limit?: number }) =>
+    erpGet<any[]>(`/shop/audit-logs${buildQs(params)}`),
+  prepareInvoiceMessage: (invoiceId: string) => erpMutate<any>(`/shop/whatsapp/prepare/invoice/${invoiceId}`, 'POST', {}),
+  prepareThankYouMessage: (body: { farmerId?: string; invoiceId?: string; phoneNumber?: string; farmerName?: string; amountPaid?: number }) =>
+    erpMutate<any>('/shop/whatsapp/prepare/thank-you', 'POST', body),
+  prepareCreditReminderMessage: (farmerId: string) =>
+    erpMutate<any>('/shop/whatsapp/prepare/credit-reminder', 'POST', { farmerId }),
+
+  // ── Phase 3B: Calendars, Purchase Logistics, Farmer Statement, General Expenses, Attendance, Payroll, Operating Profit ──
+  getSalesCalendar: (params?: { month?: string; from?: string; to?: string }) =>
+    erpGet<any>(`/shop/sales/calendar${buildQs({ format: 'calendar', ...params })}`),
+  getSalesDaily: (dateKey: string) =>
+    erpGet<any>(`/shop/sales/daily/${encodeURIComponent(dateKey)}`),
+
+  getPurchaseCalendar: (month: string) =>
+    erpGet<any>(`/purchase-orders/calendar${buildQs({ month })}`),
+  getPurchaseDaily: (dateKey: string) =>
+    erpGet<any>(`/purchase-orders/daily/${encodeURIComponent(dateKey)}`),
+  getPurchaseLogistics: (poId: string) =>
+    erpGet<any>(`/purchase-orders/${poId}/logistics`),
+  savePurchaseLogistics: (poId: string, body: Record<string, any>, isUpdate = false) =>
+    erpMutate<any>(`/purchase-orders/${poId}/logistics`, isUpdate ? 'PUT' : 'POST', body),
+
+  getFarmerPurchaseHistory: (
+    farmerId: string,
+    params?: { from?: string; to?: string; cultureId?: string; category?: string; q?: string; limit?: number }
+  ) => erpGet<any>(`/shop/farmers/${farmerId}/purchases${buildQs(params)}`),
+  getFarmerPurchaseStatement: (
+    farmerId: string,
+    params?: { from?: string; to?: string; cultureId?: string; category?: string; q?: string }
+  ) => erpGet<any>(`/shop/farmers/${farmerId}/purchases/statement${buildQs(params)}`),
+
+  listExpenseCategories: () =>
+    erpGet<{ categories: any[] }>('/shop/expenses/categories'),
+  createExpenseCategory: (body: { key?: string; label: string; description?: string }) =>
+    erpMutate<{ category: any }>('/shop/expenses/categories', 'POST', body),
+  listGeneralExpenses: (params?: { from?: string; to?: string; month?: string; categoryKey?: string; approvalStatus?: string; paymentMethod?: string; search?: string; page?: number; limit?: number }) =>
+    erpGet<any>(`/shop/expenses${buildQs(params)}`),
+  getGeneralExpenseSummary: (params?: { from?: string; to?: string; month?: string; categoryKey?: string }) =>
+    erpGet<any>(`/shop/expenses/reports/summary${buildQs(params)}`),
+  getGeneralExpenseStatement: (params?: { from?: string; to?: string; categoryKey?: string }) =>
+    erpGet<any>(`/shop/expenses/reports/statement${buildQs(params)}`),
+  createGeneralExpense: (body: Record<string, any>, idempotencyKey?: string) =>
+    erpMutate<any>('/shop/expenses', 'POST', idempotencyKey ? { ...body, idempotencyKey } : body),
+  approveGeneralExpense: (id: string, notes?: string) =>
+    erpMutate<any>(`/shop/expenses/${id}/approve`, 'PUT', { notes }),
+  rejectGeneralExpense: (id: string, reason: string) =>
+    erpMutate<any>(`/shop/expenses/${id}/reject`, 'PUT', { reason }),
+  reverseGeneralExpense: (id: string, body: { reason: string; replacement?: Record<string, any> }) =>
+    erpMutate<any>(`/shop/expenses/${id}/reverse`, 'POST', body),
+
+  getAttendanceSummary: (params?: { month?: string; staffId?: string }) =>
+    erpGet<any>(`/shop/attendance/summary${buildQs(params)}`),
+  listAttendanceRecords: (params?: { month?: string; dateKey?: string; from?: string; to?: string; staffId?: string; status?: string; page?: number; limit?: number }) =>
+    erpGet<any>(`/shop/attendance${buildQs(params)}`),
+  markAttendance: (body: Record<string, any>) =>
+    erpMutate<any>('/shop/attendance', 'POST', body),
+  correctAttendance: (id: string, body: Record<string, any>) =>
+    erpMutate<any>(`/shop/attendance/${id}/correct`, 'PUT', body),
+  listLeaveRequests: (params?: { staffId?: string; status?: string; month?: string }) =>
+    erpGet<{ leaves: any[] }>(`/shop/attendance/leaves${buildQs(params)}`),
+  createLeaveRequest: (body: Record<string, any>) =>
+    erpMutate<any>('/shop/attendance/leaves', 'POST', body),
+  reviewLeaveRequest: (id: string, body: { approve: boolean; reviewNotes?: string }) =>
+    erpMutate<any>(`/shop/attendance/leaves/${id}/review`, 'PUT', body),
+
+  listSalaryProfiles: () =>
+    erpGet<{ policies: string[]; profiles: any[]; staffUsers: any[] }>('/shop/payroll/profiles'),
+  saveSalaryProfile: (body: Record<string, any>) =>
+    erpMutate<any>('/shop/payroll/profiles', 'POST', body),
+  listSalaryAdvances: (params?: { staffId?: string; status?: string; month?: string }) =>
+    erpGet<{ advances: any[] }>(`/shop/payroll/advances${buildQs(params)}`),
+  recordSalaryAdvance: (body: Record<string, any>, idempotencyKey?: string) =>
+    erpMutate<any>('/shop/payroll/advances', 'POST', idempotencyKey ? { ...body, idempotencyKey } : body),
+  listPayrollRecords: (params?: { month?: string; staffId?: string; status?: string }) =>
+    erpGet<any>(`/shop/payroll${buildQs(params)}`),
+  generatePayroll: (body: Record<string, any>, idempotencyKey?: string) =>
+    erpMutate<any>('/shop/payroll/generate', 'POST', idempotencyKey ? { ...body, idempotencyKey } : body),
+  approvePayroll: (id: string) =>
+    erpMutate<any>(`/shop/payroll/${id}/approve`, 'PUT', {}),
+  recordPayrollPayment: (id: string, body: Record<string, any>, idempotencyKey?: string) =>
+    erpMutate<any>(`/shop/payroll/${id}/payments`, 'POST', idempotencyKey ? { ...body, idempotencyKey } : body),
+  getPayrollSlip: (id: string) =>
+    erpGet<any>(`/shop/payroll/${id}/slip`),
+
+  getReportOperatingProfit: (params?: { month?: string; from?: string; to?: string }) =>
+    erpGet<any>(`/shop/reports/operating-profit${buildQs(params)}`),
+};
