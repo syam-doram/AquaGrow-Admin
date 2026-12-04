@@ -31,25 +31,38 @@ import SettingsPage from './pages/Settings';
 import RBACManagement from './pages/RBACManagement';
 import FarmIntelligence from './pages/FarmIntelligence';
 
-// ── NEW: AquaGrow ERP Pages ───────────────────────────────────────────────────
-import ShopStaffManagement from './pages/ShopStaffManagement';
-import StockCostingPricing from './pages/StockCostingPricing';
-import DailySales from './pages/DailySales';
-import StockInwardReview from './pages/StockInwardReview';
-import DayCloseApproval from './pages/DayCloseApproval';
-import FarmerLedger from './pages/FarmerLedger';
-import HarvestDraftReview from './pages/HarvestDraftReview';
-import FarmerManagement from './pages/FarmerManagement';
-import WholesaleOrders from './pages/WholesaleOrders';
-// ── Phase 2 ERP Pages ─────────────────────────────────────────────────────────
-import SalesManagement from './pages/SalesManagement';
-import SalesCalendar from './pages/SalesCalendar';
-import SupplierManagement from './pages/SupplierManagement';
-import CultureManagement from './pages/CultureManagement';
-import ShopDashboard from './pages/ShopDashboard';
-import ReportsPage from './pages/ReportsPage';
+// ── Legacy / Transition Shop Pages Kept for Compatibility ─────────────────────
 import WhatsAppManagement from './pages/WhatsAppManagement';
 import FarmerOrders from './pages/FarmerOrders';
+
+// ── Phase 3: Kakatiya Aqua Needs Shop ERP Workspace (/erp/*) ────────────────
+import { ErpI18nProvider } from './erp/i18n/erpLabels';
+import { ErpLayout } from './erp/layouts/ErpLayout';
+import { ErpRestrictedPanel } from './erp/components/ErpUi';
+import { canAccessErpRule, type ErpNavRule } from './erp/rbac/erpPermissions';
+import { ErpDashboardPage } from './erp/pages/ErpDashboardPage';
+import { ErpCompaniesPage } from './erp/pages/ErpCompaniesPage';
+import { ErpSuppliersPage } from './erp/pages/ErpSuppliersPage';
+import { ErpProductsPage } from './erp/pages/ErpProductsPage';
+import { ErpProductDetailPage } from './erp/pages/ErpProductDetailPage';
+import { ErpProductReviewPage } from './erp/pages/ErpProductReviewPage';
+import { ErpPurchasesPage } from './erp/pages/ErpPurchasesPage';
+import { ErpInventoryPage } from './erp/pages/ErpInventoryPage';
+import { ErpFarmersPage } from './erp/pages/ErpFarmersPage';
+import { ErpFarmerDetailPage } from './erp/pages/ErpFarmerDetailPage';
+import { ErpCulturesPage } from './erp/pages/ErpCulturesPage';
+import { ErpSalesBillingPage } from './erp/pages/ErpSalesBillingPage';
+import { ErpSalesCalendarPage } from './erp/pages/ErpSalesCalendarPage';
+import { ErpPurchaseCalendarPage } from './erp/pages/ErpPurchaseCalendarPage';
+import { ErpExpensesPage } from './erp/pages/ErpExpensesPage';
+import { ErpAttendancePage } from './erp/pages/ErpAttendancePage';
+import { ErpPayrollPage } from './erp/pages/ErpPayrollPage';
+import { ErpCreditLedgerPage } from './erp/pages/ErpCreditLedgerPage';
+import { ErpHarvestSettlementPage } from './erp/pages/ErpHarvestSettlementPage';
+import { ErpReturnsConsignmentPage } from './erp/pages/ErpReturnsConsignmentPage';
+import { ErpDayClosePage } from './erp/pages/ErpDayClosePage';
+import { ErpStaffPage } from './erp/pages/ErpStaffPage';
+import { ErpReportsPage } from './erp/pages/ErpReportsPage';
 
 // ─── Route Guards ─────────────────────────────────────────────────────────────
 const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
@@ -90,9 +103,35 @@ const PlaceholderPage = ({ title }: { title: string }) => (
 
 // ─── All owner/admin roles that should see ERP pages ─────────────────────────
 const ERP_ROLES: AdminRole[] = [
-  'super_admin', 'finance_admin', 'operations_admin',
+  'owner', 'super_admin', 'shop_admin', 'finance_admin', 'operations_admin',
   'sales_admin', 'inventory_admin', 'hr_admin',
 ];
+
+const ErpRoute = ({
+  children,
+  rule,
+}: {
+  children: React.ReactNode;
+  rule: Pick<ErpNavRule, 'requiredPermissions' | 'requireAny' | 'requireFinancial' | 'requireSuperAdmin'>;
+}) => {
+  const { user } = useAuth();
+  if (!user) return <Navigate to="/login" replace />;
+  const allowed = canAccessErpRule(user.role, rule, user.backendRole);
+  return (
+    <ErpI18nProvider>
+      <ErpLayout>
+        {allowed ? (
+          children
+        ) : (
+          <ErpRestrictedPanel
+            title="Permission Required for This ERP Section"
+            description="Your current Admin role does not include the required Shop ERP permission for this module."
+          />
+        )}
+      </ErpLayout>
+    </ErpI18nProvider>
+  );
+};
 
 const App = () => {
   return (
@@ -110,39 +149,50 @@ const App = () => {
         <Route path="/settings"
           element={<ProtectedRoute><Layout><SettingsPage /></Layout></ProtectedRoute>} />
 
-        {/* ── AquaGrow ERP — Owner / Admin pages ──────────────── */}
-        <Route path="/shop-staff"
-          element={<RoleRoute roles={ERP_ROLES}><Layout><ShopStaffManagement /></Layout></RoleRoute>} />
-        <Route path="/costing-pricing"
-          element={<RoleRoute roles={ERP_ROLES}><Layout><StockCostingPricing /></Layout></RoleRoute>} />
-        <Route path="/daily-sales"
-          element={<RoleRoute roles={ERP_ROLES}><Layout><DailySales /></Layout></RoleRoute>} />
-        <Route path="/stock-inward-review"
-          element={<RoleRoute roles={ERP_ROLES}><Layout><StockInwardReview /></Layout></RoleRoute>} />
-        <Route path="/dayclose-approval"
-          element={<RoleRoute roles={ERP_ROLES}><Layout><DayCloseApproval /></Layout></RoleRoute>} />
-        <Route path="/farmer-ledger"
-          element={<RoleRoute roles={ERP_ROLES}><Layout><FarmerLedger /></Layout></RoleRoute>} />
-        <Route path="/harvest-drafts"
-          element={<RoleRoute roles={ERP_ROLES}><Layout><HarvestDraftReview /></Layout></RoleRoute>} />
-        <Route path="/farmer-register"
-          element={<RoleRoute roles={ERP_ROLES}><Layout><FarmerManagement /></Layout></RoleRoute>} />
-        <Route path="/wholesale-orders"
-          element={<RoleRoute roles={ERP_ROLES}><Layout><WholesaleOrders /></Layout></RoleRoute>} />
+        {/* ── KAKATIYA AQUA NEEDS — Phase 3 Shop ERP Workspace (/erp/*) ───────── */}
+        <Route path="/erp" element={<Navigate to="/erp/dashboard" replace />} />
+        <Route path="/erp/dashboard" element={<ErpRoute rule={{ requiredPermissions: [] }}><ErpDashboardPage /></ErpRoute>} />
+        <Route path="/erp/companies" element={<ErpRoute rule={{ requiredPermissions: ['products:view'] }}><ErpCompaniesPage /></ErpRoute>} />
+        <Route path="/erp/suppliers" element={<ErpRoute rule={{ requiredPermissions: ['purchases:view'] }}><ErpSuppliersPage /></ErpRoute>} />
+        <Route path="/erp/products" element={<ErpRoute rule={{ requiredPermissions: ['products:view'] }}><ErpProductsPage /></ErpRoute>} />
+        <Route path="/erp/products/review" element={<ErpRoute rule={{ requiredPermissions: ['products:view'] }}><ErpProductReviewPage /></ErpRoute>} />
+        <Route path="/erp/products/:id" element={<ErpRoute rule={{ requiredPermissions: ['products:view'] }}><ErpProductDetailPage /></ErpRoute>} />
+        <Route path="/erp/purchases" element={<ErpRoute rule={{ requiredPermissions: ['purchases:view'] }}><ErpPurchasesPage /></ErpRoute>} />
+        <Route path="/erp/purchase-calendar" element={<ErpRoute rule={{ requiredPermissions: ['purchases:view'] }}><ErpPurchaseCalendarPage /></ErpRoute>} />
+        <Route path="/erp/inventory" element={<ErpRoute rule={{ requiredPermissions: ['products:view'] }}><ErpInventoryPage /></ErpRoute>} />
+        <Route path="/erp/farmers" element={<ErpRoute rule={{ requiredPermissions: ['farmers:view'] }}><ErpFarmersPage /></ErpRoute>} />
+        <Route path="/erp/farmers/:id" element={<ErpRoute rule={{ requiredPermissions: ['farmers:view'] }}><ErpFarmerDetailPage /></ErpRoute>} />
+        <Route path="/erp/cultures" element={<ErpRoute rule={{ requiredPermissions: ['cultures:manage'] }}><ErpCulturesPage /></ErpRoute>} />
+        <Route path="/erp/sales" element={<ErpRoute rule={{ requiredPermissions: ['sales:view'] }}><ErpSalesBillingPage /></ErpRoute>} />
+        <Route path="/erp/sales-calendar" element={<ErpRoute rule={{ requiredPermissions: ['sales:view'] }}><ErpSalesCalendarPage /></ErpRoute>} />
+        <Route path="/erp/ledger" element={<ErpRoute rule={{ requiredPermissions: ['finance:ledger:view'] }}><ErpCreditLedgerPage /></ErpRoute>} />
+        <Route path="/erp/harvests" element={<ErpRoute rule={{ requiredPermissions: ['harvests:review', 'harvests:submit'], requireAny: true }}><ErpHarvestSettlementPage /></ErpRoute>} />
+        <Route path="/erp/returns-consignment" element={<ErpRoute rule={{ requiredPermissions: ['sales:view', 'purchases:view'], requireAny: true }}><ErpReturnsConsignmentPage /></ErpRoute>} />
+        <Route path="/erp/dayclose" element={<ErpRoute rule={{ requiredPermissions: ['dayclose:approve', 'dayclose:submit'], requireAny: true }}><ErpDayClosePage /></ErpRoute>} />
+        <Route path="/erp/expenses" element={<ErpRoute rule={{ requiredPermissions: ['finance:expenses:manage', 'finance:reports:view'], requireAny: true, requireFinancial: true }}><ErpExpensesPage /></ErpRoute>} />
+        <Route path="/erp/attendance" element={<ErpRoute rule={{ requiredPermissions: ['attendance:view'] }}><ErpAttendancePage /></ErpRoute>} />
+        <Route path="/erp/payroll" element={<ErpRoute rule={{ requiredPermissions: ['payroll:view'], requireFinancial: true }}><ErpPayrollPage /></ErpRoute>} />
+        <Route path="/erp/staff" element={<ErpRoute rule={{ requiredPermissions: ['staff:manage', 'audit:view'], requireAny: true }}><ErpStaffPage /></ErpRoute>} />
+        <Route path="/erp/reports" element={<ErpRoute rule={{ requiredPermissions: ['finance:reports:view', 'purchases:rates:view', 'finance:profit:view'], requireAny: true }}><ErpReportsPage /></ErpRoute>} />
 
-        {/* ── Phase 2 ERP Pages ─────────────────────────────────── */}
-        <Route path="/shop-dashboard"
-          element={<RoleRoute roles={ERP_ROLES}><Layout><ShopDashboard /></Layout></RoleRoute>} />
-        <Route path="/sales"
-          element={<RoleRoute roles={ERP_ROLES}><Layout><SalesManagement /></Layout></RoleRoute>} />
-        <Route path="/sales-calendar"
-          element={<RoleRoute roles={ERP_ROLES}><Layout><SalesCalendar /></Layout></RoleRoute>} />
-        <Route path="/suppliers"
-          element={<RoleRoute roles={ERP_ROLES}><Layout><SupplierManagement /></Layout></RoleRoute>} />
-        <Route path="/cultures"
-          element={<RoleRoute roles={ERP_ROLES}><Layout><CultureManagement /></Layout></RoleRoute>} />
-        <Route path="/reports"
-          element={<RoleRoute roles={ERP_ROLES}><Layout><ReportsPage /></Layout></RoleRoute>} />
+        {/* ── Legacy Shop ERP URL Redirects (Preserve Bookmarks) ──────────────── */}
+        <Route path="/shop-dashboard" element={<Navigate to="/erp/dashboard" replace />} />
+        <Route path="/shop-staff" element={<Navigate to="/erp/staff" replace />} />
+        <Route path="/costing-pricing" element={<Navigate to="/erp/products/review" replace />} />
+        <Route path="/daily-sales" element={<Navigate to="/erp/sales" replace />} />
+        <Route path="/stock-inward-review" element={<Navigate to="/erp/purchases" replace />} />
+        <Route path="/dayclose-approval" element={<Navigate to="/erp/dayclose" replace />} />
+        <Route path="/farmer-ledger" element={<Navigate to="/erp/ledger" replace />} />
+        <Route path="/harvest-drafts" element={<Navigate to="/erp/harvests" replace />} />
+        <Route path="/farmer-register" element={<Navigate to="/erp/farmers" replace />} />
+        <Route path="/wholesale-orders" element={<Navigate to="/erp/purchases" replace />} />
+        <Route path="/sales" element={<Navigate to="/erp/sales" replace />} />
+        <Route path="/sales-calendar" element={<Navigate to="/erp/sales-calendar" replace />} />
+        <Route path="/suppliers" element={<Navigate to="/erp/suppliers" replace />} />
+        <Route path="/cultures" element={<Navigate to="/erp/cultures" replace />} />
+        <Route path="/reports" element={<Navigate to="/erp/reports" replace />} />
+
+        {/* ── Existing Shop Order & WhatsApp Legacy Tools ────────────────────── */}
         <Route path="/whatsapp"
           element={<RoleRoute roles={ERP_ROLES}><Layout><WhatsAppManagement /></Layout></RoleRoute>} />
         <Route path="/shop-orders"

@@ -3,7 +3,9 @@ import { adminLogin as apiLogin, fetchAdminMe, clearAdminToken, getAdminToken, s
 
 // ─── Admin sub-role type (stored in adminRole field on backend user) ──────────
 export type AdminRole =
+  | 'owner'
   | 'super_admin'
+  | 'shop_admin'
   | 'finance_admin'
   | 'operations_admin'
   | 'sales_admin'
@@ -123,7 +125,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(null);
   }, []);
 
-  const isSuperAdmin = user?.role === 'super_admin' || (user?.backendRole as string) === 'admin';
+  const isSuperAdmin =
+    user?.role === 'super_admin' ||
+    user?.role === 'owner' ||
+    (user?.backendRole as string) === 'admin';
   const hasRole = (...roles: AdminRole[]) => !!user && roles.includes(user.role);
 
   return (

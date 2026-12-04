@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  BASE_URL, getAdminToken,
+  apiFetch,
   fetchShopFarmers, createShopFarmer, updateShopFarmer, deleteShopFarmer,
   ShopFarmerRecord,
 } from '../services/aquagrowApi';
@@ -46,21 +46,6 @@ interface ShopFarmerForm {
 const EMPTY_SHOP_FORM: ShopFarmerForm = { name: '', phoneNumber: '', email: '', address: '', village: '', district: '', notes: '' };
 
 // ─── API helpers ──────────────────────────────────────────────────────────────
-async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = getAdminToken();
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(options.headers || {}),
-    },
-  });
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((json as any).error || `HTTP ${res.status}`);
-  return json as T;
-}
-
 const fetchAppFarmers = (q?: string): Promise<AppFarmer[]> =>
   apiFetch(`/farmers${q ? `?q=${encodeURIComponent(q)}` : '?limit=200'}`);
 const registerAppFarmer = (data: Partial<AppFarmerForm>): Promise<AppFarmer> =>

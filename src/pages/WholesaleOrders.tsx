@@ -7,22 +7,24 @@
  *
  * Endpoints:
  *   GET    /api/purchase-orders          → list all POs
- *   POST   /api/purchase-orders          → create new PO
+ *   POST   /api/purchase-orders          → create new PO (requires supplierId, orderedQty, rate)
  *   PUT    /api/purchase-orders/:id      → update / change status
  *   DELETE /api/purchase-orders/:id      → cancel PO
+ *   GET    /api/suppliers                → list active suppliers
+ *   POST   /api/suppliers                → create new supplier inline
  *
  * All amounts plain ₹.
  * ─────────────────────────────────────────────────────────────────────────────
  */
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   ShoppingBag, Plus, Search, RefreshCw, AlertTriangle, CheckCircle2,
   Clock, X, Edit2, Trash2, ChevronDown, Package, Loader2, Send,
   Truck, XCircle, Eye, IndianRupee, CalendarDays, Phone, MapPin,
-  FileText, ArrowRight,
+  FileText, ArrowRight, Building2,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { BASE_URL, getAdminToken } from '../services/aquagrowApi';
+import { apiFetch } from '../services/aquagrowApi';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type POStatus = 'draft' | 'sent' | 'partially_received' | 'received' | 'cancelled';
@@ -30,31 +32,56 @@ type POStatus = 'draft' | 'sent' | 'partially_received' | 'received' | 'cancelle
 interface Product {
   _id: string;
   name: string;
-  code: string;
+  code?: string;
+  unit?: string;
   baseStockUnit: string;
   packSize?: number;
   category?: string;
 }
 
+interface Supplier {
+  _id: string;
+  name: string;
+  phoneNumber?: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  gstin?: string;
+  isActive?: boolean;
+}
+
 interface POItem {
-  productId: string;
-  productName: string;
-  quantity: number;
-  unit: string;
-  packSize?: number;
-  expectedRate?: number;
+  _id?: string;
+  productId: string | { _id: string; name?: string };
+  productName?: string;
+  brandName?: string;
+  orderedQty?: number;   // backend field (baseStockUnit)
+  quantity?: number;     // legacy alias fallback
   receivedQty?: number;
+  rate?: number;         // backend field (₹ per baseStockUnit)
+  expectedRate?: number; // legacy alias fallback
+  gstPercent?: number;
+  discountPercent?: number;
+  totalAmount?: number;
+  unit?: string;
+  packSize?: number;
 }
 
 interface PurchaseOrder {
   _id: string;
-  orderNumber: string;
-  supplier: string;
+  poNumber?: string;
+  orderNumber?: string;
+  supplierId?: Partial<Supplier> | string;
+  supplierName?: string;
+  supplier?: string;
   supplierPhone?: string;
   supplierAddress?: string;
   status: POStatus;
+  paymentStatus?: string;
   items: POItem[];
+  orderDate?: string;
   expectedDeliveryDate?: string;
+  receivedDate?: string;
   notes?: string;
   totalExpectedAmount: number;
   createdAt: string;
@@ -62,21 +89,31 @@ interface PurchaseOrder {
   receivedAt?: string;
 }
 
-// ─── API ─────────────────────────────────────────────────────────────────────
-async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const token = getAdminToken();
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...opts,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(opts.headers || {}),
-    },
-  });
-  const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  if (!res.ok) throw new Error((json as any).error || `Request failed: ${res.status}`);
-  return json as T;
-}
+// ─── PO / Supplier field helpers (handles populated backend & legacy shapes) ────
+const getSupplierPhoneText = (s?: Partial<Supplier> | null) => s?.phoneNumber || s?.phone || '';
+
+const getPoNumber = (po: PurchaseOrder) => po.poNumber || po.orderNumber || '—';
+
+const getSupplierIdStr = (po?: PurchaseOrder | null) => {
+  if (!po?.supplierId) return '';
+  return typeof po.supplierId === 'object' ? (po.supplierId._id ?? '') : String(po.supplierId);
+};
+
+const getSupplierName = (po: PurchaseOrder) =>
+  po.supplierName ||
+  (typeof po.supplierId === 'object' && po.supplierId ? po.supplierId.name : '') ||
+  po.supplier ||
+  'Unknown Supplier';
+
+const getSupplierPhone = (po: PurchaseOrder) =>
+  (typeof po.supplierId === 'object' && po.supplierId ? getSupplierPhoneText(po.supplierId) : '') ||
+  po.supplierPhone ||
+  '';
+
+const getSupplierAddress = (po: PurchaseOrder) =>
+  (typeof po.supplierId === 'object' && po.supplierId ? po.supplierId.address : '') ||
+  po.supplierAddress ||
+  '';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const STATUS_META: Record<POStatus, { label: string; color: string; icon: React.ReactNode }> = {
@@ -104,61 +141,132 @@ const StatusBadge = ({ status }: { status: POStatus }) => {
 const Spinner = () => <Loader2 size={15} className="animate-spin" />;
 
 // ─── Create / Edit PO Modal ───────────────────────────────────────────────────
+interface POFormItem {
+  productId: string;
+  productName: string;
+  unit: string;
+  packSize: number;
+  quantity: string;
+  expectedRate: string;
+}
+
 interface POFormState {
+  supplierId: string;
   supplier: string;
   supplierPhone: string;
   supplierAddress: string;
   expectedDeliveryDate: string;
   notes: string;
-  items: {
-    productId: string;
-    productName: string;
-    unit: string;
-    packSize: number;
-    quantity: string;
-    expectedRate: string;
-  }[];
+  items: POFormItem[];
 }
+
+const calcLineTotal = (it: Pick<POFormItem, 'quantity' | 'expectedRate' | 'packSize'>) => {
+  const qty = parseFloat(it.quantity) || 0;
+  const rate = parseFloat(it.expectedRate) || 0;
+  const baseQty = it.packSize > 0 ? qty * it.packSize : qty;
+  return rate * baseQty;
+};
 
 const POModal = ({
   mode,
   po,
   products,
+  suppliers,
+  onSupplierCreated,
   onClose,
   onSaved,
 }: {
   mode: 'create' | 'edit';
   po: PurchaseOrder | null;
   products: Product[];
+  suppliers: Supplier[];
+  onSupplierCreated: (s: Supplier) => void;
   onClose: () => void;
   onSaved: () => void;
 }) => {
   const isEdit = mode === 'edit';
-  const [form, setForm] = useState<POFormState>({
-    supplier:             po?.supplier ?? '',
-    supplierPhone:        po?.supplierPhone ?? '',
-    supplierAddress:      po?.supplierAddress ?? '',
+  const [form, setForm] = useState<POFormState>(() => ({
+    supplierId:           po ? getSupplierIdStr(po) : '',
+    supplier:             po ? getSupplierName(po) : '',
+    supplierPhone:        po ? getSupplierPhone(po) : '',
+    supplierAddress:      po ? getSupplierAddress(po) : '',
     expectedDeliveryDate: po?.expectedDeliveryDate ? po.expectedDeliveryDate.slice(0, 10) : '',
     notes:                po?.notes ?? '',
-    items: po?.items.map(it => ({
-      productId:   it.productId,
-      productName: it.productName,
-      unit:        it.unit,
-      packSize:    it.packSize ?? 0,
-      quantity:    String(it.quantity),
-      expectedRate: String(it.expectedRate ?? ''),
-    })) ?? [],
-  });
+    items: (po?.items ?? []).map(it => {
+      const pid = typeof it.productId === 'object' && it.productId ? it.productId._id : String(it.productId);
+      const prod = products.find(p => p._id === pid);
+      const packSize = prod?.packSize ?? it.packSize ?? 0;
+      const unit = prod?.baseStockUnit || prod?.unit || it.unit || 'unit';
+      const orderedBaseQty = it.orderedQty ?? it.quantity ?? 0;
+      const displayQty = packSize > 0 && it.orderedQty != null
+        ? Number((orderedBaseQty / packSize).toFixed(4))
+        : orderedBaseQty;
+      return {
+        productId:    pid,
+        productName:  it.productName || prod?.name || 'Product',
+        unit,
+        packSize,
+        quantity:     displayQty ? String(displayQty) : '',
+        expectedRate: it.rate != null ? String(it.rate) : (it.expectedRate != null ? String(it.expectedRate) : ''),
+      };
+    }),
+  }));
 
+  const [showSupplierDrop, setShowSupplierDrop] = useState(false);
   const [productSearch, setProductSearch] = useState('');
   const [showProductDrop, setShowProductDrop] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const supplierRef = useRef<HTMLDivElement>(null);
+  const productRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (supplierRef.current && !supplierRef.current.contains(e.target as Node)) setShowSupplierDrop(false);
+      if (productRef.current && !productRef.current.contains(e.target as Node)) setShowProductDrop(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  const filteredSuppliers = suppliers.filter(s => {
+    const q = form.supplier.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      s.name.toLowerCase().includes(q) ||
+      getSupplierPhoneText(s).toLowerCase().includes(q) ||
+      (s.address ?? '').toLowerCase().includes(q)
+    );
+  });
+
+  const exactSupplierMatch = form.supplier.trim()
+    ? suppliers.find(s =>
+        s.name.trim().toLowerCase() === form.supplier.trim().toLowerCase() &&
+        (!form.supplierPhone.trim() || !getSupplierPhoneText(s) || getSupplierPhoneText(s) === form.supplierPhone.trim())
+      )
+    : undefined;
+
+  const pickSupplier = (s: Supplier) => {
+    setForm(f => ({
+      ...f,
+      supplierId:      s._id,
+      supplier:        s.name,
+      supplierPhone:   getSupplierPhoneText(s),
+      supplierAddress: s.address ?? '',
+    }));
+    setShowSupplierDrop(false);
+  };
+
+  const clearSupplierSelection = () => {
+    setForm(f => ({ ...f, supplierId: '', supplier: '', supplierPhone: '', supplierAddress: '' }));
+    setShowSupplierDrop(true);
+  };
+
   const filteredProds = products.filter(p =>
     !productSearch ||
     p.name.toLowerCase().includes(productSearch.toLowerCase()) ||
-    p.code.toLowerCase().includes(productSearch.toLowerCase())
+    (p.code ?? '').toLowerCase().includes(productSearch.toLowerCase())
   );
 
   const addProduct = (p: Product) => {
@@ -168,11 +276,11 @@ const POModal = ({
     setForm(f => ({
       ...f,
       items: [...f.items, {
-        productId:   p._id,
-        productName: p.name,
-        unit:        p.baseStockUnit,
-        packSize:    p.packSize ?? 0,
-        quantity:    '',
+        productId:    p._id,
+        productName:  p.name,
+        unit:         p.baseStockUnit || p.unit || 'unit',
+        packSize:     p.packSize ?? 0,
+        quantity:     '',
         expectedRate: '',
       }],
     }));
@@ -186,40 +294,63 @@ const POModal = ({
   const removeItem = (idx: number) =>
     setForm(f => ({ ...f, items: f.items.filter((_, i) => i !== idx) }));
 
-  const totalExpected = form.items.reduce(
-    (s, it) => s + (parseFloat(it.expectedRate) || 0) * (parseFloat(it.quantity) || 0),
-    0
-  );
+  const totalExpected = form.items.reduce((s, it) => s + calcLineTotal(it), 0);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.supplier.trim()) return setError('Supplier name is required');
-    if (!form.items.length)   return setError('Add at least one product');
-    for (const it of form.items) {
-      if (!parseFloat(it.quantity) || parseFloat(it.quantity) <= 0)
-        return setError(`Enter quantity for ${it.productName}`);
+    if (!isEdit && !form.items.length) return setError('Add at least one product');
+    if (!isEdit) {
+      for (const it of form.items) {
+        if (!parseFloat(it.quantity) || parseFloat(it.quantity) <= 0)
+          return setError(`Enter quantity for ${it.productName}`);
+      }
     }
     setError(null);
     setLoading(true);
     try {
-      const payload = {
-        supplier:             form.supplier.trim(),
-        supplierPhone:        form.supplierPhone.trim(),
-        supplierAddress:      form.supplierAddress.trim(),
-        expectedDeliveryDate: form.expectedDeliveryDate || undefined,
-        notes:                form.notes.trim(),
-        items: form.items.map(it => ({
-          productId:   it.productId,
-          productName: it.productName,
-          unit:        it.unit,
-          packSize:    it.packSize || undefined,
-          quantity:    parseFloat(it.quantity),
-          expectedRate: parseFloat(it.expectedRate) || undefined,
-        })),
-      };
       if (isEdit && po) {
-        await apiFetch(`/purchase-orders/${po._id}`, { method: 'PUT', body: JSON.stringify(payload) });
+        await apiFetch(`/purchase-orders/${po._id}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            expectedDeliveryDate: form.expectedDeliveryDate || undefined,
+            notes:                form.notes.trim(),
+          }),
+        });
       } else {
+        let resolvedSupplierId = form.supplierId;
+        if (!resolvedSupplierId) {
+          if (exactSupplierMatch) {
+            resolvedSupplierId = exactSupplierMatch._id;
+          } else {
+            const created = await apiFetch<Supplier>('/suppliers', {
+              method: 'POST',
+              body: JSON.stringify({
+                name:        form.supplier.trim(),
+                phoneNumber: form.supplierPhone.trim() || undefined,
+                address:     form.supplierAddress.trim() || undefined,
+              }),
+            });
+            resolvedSupplierId = created._id;
+            onSupplierCreated(created);
+          }
+        }
+
+        const payload = {
+          supplierId:           resolvedSupplierId,
+          expectedDeliveryDate: form.expectedDeliveryDate || undefined,
+          notes:                form.notes.trim() || undefined,
+          items: form.items.map(it => {
+            const qty = parseFloat(it.quantity) || 0;
+            const orderedQty = it.packSize > 0 ? qty * it.packSize : qty;
+            return {
+              productId:   it.productId,
+              productName: it.productName,
+              orderedQty,
+              rate:        parseFloat(it.expectedRate) || 0,
+            };
+          }),
+        };
         await apiFetch('/purchase-orders', { method: 'POST', body: JSON.stringify(payload) });
       }
       onSaved();
@@ -231,7 +362,7 @@ const POModal = ({
     }
   };
 
-  const iCls = 'w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-zinc-100 outline-none focus:border-emerald-500/60 transition-all placeholder:text-zinc-600';
+  const iCls = 'w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-zinc-100 outline-none focus:border-emerald-500/60 transition-all placeholder:text-zinc-600 disabled:opacity-60';
   const lCls = 'block text-[10px] text-zinc-500 uppercase font-bold mb-1.5 tracking-wider';
 
   return (
@@ -247,7 +378,7 @@ const POModal = ({
           onClick={e => e.stopPropagation()}
         >
           {/* Header */}
-          <div className="p-6 border-b border-white/5 flex items-center justify-between sticky top-0 bg-zinc-900">
+          <div className="p-6 border-b border-white/5 flex items-center justify-between sticky top-0 z-30 bg-zinc-900">
             <div className="flex items-center gap-3">
               <div className="w-9 h-9 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center">
                 <ShoppingBag size={16} className="text-blue-400" />
@@ -267,19 +398,97 @@ const POModal = ({
               </div>
             )}
 
+            {isEdit && (
+              <div className="px-4 py-2.5 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-300 text-xs">
+                Expected delivery date and notes can be updated here. Cancel and recreate the PO to change supplier or products.
+              </div>
+            )}
+
             {/* Supplier info */}
             <div>
-              <p className="text-[10px] text-zinc-500 uppercase font-bold tracking-wider mb-3">Supplier Details</p>
+              <div className="flex items-center justify-between mb-3">
+                <p className="text-[10px] text-zinc-500 uppercase font-bold tracking-wider">Supplier Details</p>
+                {!isEdit && form.supplierId && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                    <CheckCircle2 size={10} /> Existing Supplier Selected
+                  </span>
+                )}
+                {!isEdit && !form.supplierId && form.supplier.trim() && (
+                  exactSupplierMatch ? (
+                    <button type="button" onClick={() => pickSupplier(exactSupplierMatch)}
+                      className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30 hover:bg-blue-500/25 transition">
+                      Match found: Link "{exactSupplierMatch.name}"
+                    </button>
+                  ) : (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                      New supplier — will be registered automatically
+                    </span>
+                  )
+                )}
+              </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div className="md:col-span-2">
-                  <label className={lCls}>Supplier / Wholesaler Name *</label>
-                  <input type="text" value={form.supplier}
-                    onChange={e => setForm(f => ({ ...f, supplier: e.target.value }))}
-                    placeholder="e.g. CP Foods Distributors" className={iCls} required />
+                <div className="md:col-span-2 relative" ref={supplierRef}>
+                  <label className={lCls}>Supplier / Wholesaler *</label>
+                  <div className="relative">
+                    <Building2 size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={form.supplier}
+                      disabled={isEdit}
+                      onFocus={() => !isEdit && setShowSupplierDrop(true)}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setForm(f => ({ ...f, supplier: val, supplierId: '' }));
+                        setShowSupplierDrop(true);
+                      }}
+                      placeholder="Select saved supplier or type new supplier name…"
+                      className={`${iCls} pl-9 pr-9`}
+                      required
+                    />
+                    {!isEdit && form.supplier && (
+                      <button
+                        type="button"
+                        onClick={clearSupplierSelection}
+                        title="Clear supplier"
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+                      >
+                        <X size={14} />
+                      </button>
+                    )}
+                  </div>
+                  {!isEdit && showSupplierDrop && (filteredSuppliers.length > 0 || form.supplier.trim()) && (
+                    <div className="absolute z-20 w-full mt-1 bg-zinc-800 border border-white/10 rounded-xl shadow-xl max-h-52 overflow-y-auto">
+                      {filteredSuppliers.slice(0, 15).map(s => (
+                        <button
+                          key={s._id}
+                          type="button"
+                          onClick={() => pickSupplier(s)}
+                          className={`w-full text-left px-4 py-2.5 hover:bg-white/8 text-sm flex justify-between items-center gap-2 ${
+                            form.supplierId === s._id ? 'bg-emerald-500/10' : ''
+                          }`}
+                        >
+                          <span className="text-white font-medium truncate">{s.name}</span>
+                          <span className="text-zinc-400 text-xs shrink-0">
+                            {[getSupplierPhoneText(s), s.address].filter(Boolean).join(' · ') || 'Saved supplier'}
+                          </span>
+                        </button>
+                      ))}
+                      {form.supplier.trim() && !exactSupplierMatch && (
+                        <button
+                          type="button"
+                          onClick={() => setShowSupplierDrop(false)}
+                          className="w-full text-left px-4 py-2.5 border-t border-white/10 bg-blue-500/10 hover:bg-blue-500/20 text-xs font-bold text-blue-300 flex items-center gap-2"
+                        >
+                          <Plus size={13} /> Use new supplier "{form.supplier.trim()}" (saved on submit)
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className={lCls}>Supplier Phone</label>
                   <input type="tel" value={form.supplierPhone}
+                    disabled={isEdit || !!form.supplierId}
                     onChange={e => setForm(f => ({ ...f, supplierPhone: e.target.value }))}
                     placeholder="10-digit number" className={iCls} />
                 </div>
@@ -292,6 +501,7 @@ const POModal = ({
                 <div className="md:col-span-2">
                   <label className={lCls}>Supplier Address</label>
                   <input type="text" value={form.supplierAddress}
+                    disabled={isEdit || !!form.supplierId}
                     onChange={e => setForm(f => ({ ...f, supplierAddress: e.target.value }))}
                     placeholder="City / area (optional)" className={iCls} />
                 </div>
@@ -303,27 +513,29 @@ const POModal = ({
               <p className="text-[10px] text-zinc-500 uppercase font-bold tracking-wider mb-3">Products to Order *</p>
 
               {/* Product search */}
-              <div className="relative mb-3">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
-                <input
-                  value={productSearch}
-                  onChange={e => { setProductSearch(e.target.value); setShowProductDrop(true); }}
-                  onFocus={() => setShowProductDrop(true)}
-                  placeholder="Search product to add…"
-                  className="w-full bg-white/5 border border-white/10 rounded-xl pl-9 pr-3 py-2.5 text-sm text-zinc-100 outline-none focus:border-blue-500/60 transition placeholder:text-zinc-600"
-                />
-                {showProductDrop && filteredProds.length > 0 && (
-                  <div className="absolute z-20 w-full mt-1 bg-zinc-800 border border-white/10 rounded-xl shadow-xl max-h-48 overflow-y-auto">
-                    {filteredProds.slice(0, 15).map(p => (
-                      <button key={p._id} type="button" onClick={() => addProduct(p)}
-                        className="w-full text-left px-4 py-2.5 hover:bg-white/8 text-sm flex justify-between items-center gap-2">
-                        <span className="text-white font-medium">{p.name}</span>
-                        <span className="text-zinc-500 text-xs shrink-0">{p.code} · {p.baseStockUnit}{p.packSize ? ` · ${p.packSize}${p.baseStockUnit}/bag` : ''}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+              {!isEdit && (
+                <div className="relative mb-3" ref={productRef}>
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
+                  <input
+                    value={productSearch}
+                    onChange={e => { setProductSearch(e.target.value); setShowProductDrop(true); }}
+                    onFocus={() => setShowProductDrop(true)}
+                    placeholder="Search product to add…"
+                    className="w-full bg-white/5 border border-white/10 rounded-xl pl-9 pr-3 py-2.5 text-sm text-zinc-100 outline-none focus:border-blue-500/60 transition placeholder:text-zinc-600"
+                  />
+                  {showProductDrop && filteredProds.length > 0 && (
+                    <div className="absolute z-20 w-full mt-1 bg-zinc-800 border border-white/10 rounded-xl shadow-xl max-h-48 overflow-y-auto">
+                      {filteredProds.slice(0, 15).map(p => (
+                        <button key={p._id} type="button" onClick={() => addProduct(p)}
+                          className="w-full text-left px-4 py-2.5 hover:bg-white/8 text-sm flex justify-between items-center gap-2">
+                          <span className="text-white font-medium">{p.name}</span>
+                          <span className="text-zinc-500 text-xs shrink-0">{p.code} · {p.baseStockUnit}{p.packSize ? ` · ${p.packSize}${p.baseStockUnit}/bag` : ''}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Items list */}
               {form.items.length === 0 && (
@@ -339,44 +551,42 @@ const POModal = ({
                         <p className="text-sm font-semibold text-white">{item.productName}</p>
                         <p className="text-[10px] text-zinc-500">{item.unit}{item.packSize > 0 ? ` · ${item.packSize}${item.unit}/bag` : ''}</p>
                       </div>
-                      <button type="button" onClick={() => removeItem(idx)} className="p-1 text-zinc-600 hover:text-red-400 transition">
-                        <Trash2 size={14} />
-                      </button>
+                      {!isEdit && (
+                        <button type="button" onClick={() => removeItem(idx)} className="p-1 text-zinc-600 hover:text-red-400 transition">
+                          <Trash2 size={14} />
+                        </button>
+                      )}
                     </div>
                     <div className="grid grid-cols-3 gap-2">
                       <div>
                         <label className="block text-[10px] text-zinc-500 mb-1">
                           Qty ({item.packSize > 0 ? 'bags' : item.unit}) *
                         </label>
-                        <input type="number" min="0.01" step={item.packSize > 0 ? '1' : 'any'}
+                        <input type="number" min="0.01" step="any"
+                          disabled={isEdit}
                           value={item.quantity}
                           onChange={e => updateItem(idx, 'quantity', e.target.value)}
                           placeholder="0"
-                          className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-sm text-white outline-none focus:border-emerald-500/60 transition" />
+                          className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-sm text-white outline-none focus:border-emerald-500/60 transition disabled:opacity-60" />
                         {item.packSize > 0 && parseFloat(item.quantity) > 0 && (
-                          <p className="text-[10px] text-zinc-600 mt-0.5">{(parseFloat(item.quantity) * item.packSize).toLocaleString('en-IN')} {item.unit} total</p>
+                          <p className="text-[10px] text-zinc-500 mt-0.5">{Number((parseFloat(item.quantity) * item.packSize).toFixed(3)).toLocaleString('en-IN')} {item.unit} total</p>
                         )}
                       </div>
                       <div>
                         <label className="block text-[10px] text-zinc-500 mb-1">
                           Expected Rate (₹/{item.unit})
                         </label>
-                        <input type="number" min="0" step="0.01"
+                        <input type="number" min="0" step="any"
+                          disabled={isEdit}
                           value={item.expectedRate}
                           onChange={e => updateItem(idx, 'expectedRate', e.target.value)}
                           placeholder="0.00"
-                          className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-sm text-white outline-none focus:border-emerald-500/60 transition" />
+                          className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-sm text-white outline-none focus:border-emerald-500/60 transition disabled:opacity-60" />
                       </div>
                       <div className="flex flex-col justify-end">
                         <label className="block text-[10px] text-zinc-500 mb-1">Line Total</label>
                         <p className="text-sm font-bold text-white py-1.5">
-                          {parseFloat(item.expectedRate) > 0 && parseFloat(item.quantity) > 0
-                            ? fmtRs((parseFloat(item.expectedRate)) * (
-                                item.packSize > 0
-                                  ? parseFloat(item.quantity) * item.packSize
-                                  : parseFloat(item.quantity)
-                              ))
-                            : '—'}
+                          {calcLineTotal(item) > 0 ? fmtRs(calcLineTotal(item)) : '—'}
                         </p>
                       </div>
                     </div>
@@ -419,12 +629,14 @@ const POModal = ({
 // ─── Detail / View Modal ──────────────────────────────────────────────────────
 const PODetailModal = ({
   po,
+  products,
   onClose,
   onStatusChange,
   onEdit,
   onCancel,
 }: {
   po: PurchaseOrder;
+  products: Product[];
   onClose: () => void;
   onStatusChange: (id: string, status: POStatus) => Promise<void>;
   onEdit: () => void;
@@ -439,11 +651,14 @@ const PODetailModal = ({
   };
 
   const cancelOrder = async () => {
-    if (!confirm(`Cancel order ${po.orderNumber}? This cannot be undone.`)) return;
+    if (!confirm(`Cancel order ${getPoNumber(po)}? This cannot be undone.`)) return;
     setUpdating(true);
     try { await onCancel(po._id); onClose(); }
     finally { setUpdating(false); }
   };
+
+  const supplierPhone = getSupplierPhone(po);
+  const supplierAddress = getSupplierAddress(po);
 
   return (
     <AnimatePresence>
@@ -459,10 +674,10 @@ const PODetailModal = ({
         >
           <div className="p-5 border-b border-white/5 flex items-center justify-between sticky top-0 bg-zinc-900">
             <div>
-              <h3 className="font-display font-bold">{po.orderNumber}</h3>
+              <h3 className="font-display font-bold">{getPoNumber(po)}</h3>
               <div className="flex items-center gap-2 mt-1">
                 <StatusBadge status={po.status} />
-                <span className="text-xs text-zinc-500">{fmtDate(po.createdAt)}</span>
+                <span className="text-xs text-zinc-500">{fmtDate(po.orderDate || po.createdAt)}</span>
               </div>
             </div>
             <button onClick={onClose} className="p-2 rounded-xl hover:bg-white/5 text-zinc-400"><X size={16} /></button>
@@ -472,12 +687,12 @@ const PODetailModal = ({
             {/* Supplier */}
             <div className="p-4 rounded-xl bg-white/3 border border-white/8 space-y-2">
               <p className="text-[10px] text-zinc-500 uppercase font-bold tracking-wider">Supplier</p>
-              <p className="text-sm font-bold text-zinc-100">{po.supplier}</p>
-              {po.supplierPhone && (
-                <p className="text-xs text-zinc-400 flex items-center gap-1.5"><Phone size={11} /> {po.supplierPhone}</p>
+              <p className="text-sm font-bold text-zinc-100">{getSupplierName(po)}</p>
+              {supplierPhone && (
+                <p className="text-xs text-zinc-400 flex items-center gap-1.5"><Phone size={11} /> {supplierPhone}</p>
               )}
-              {po.supplierAddress && (
-                <p className="text-xs text-zinc-400 flex items-center gap-1.5"><MapPin size={11} /> {po.supplierAddress}</p>
+              {supplierAddress && (
+                <p className="text-xs text-zinc-400 flex items-center gap-1.5"><MapPin size={11} /> {supplierAddress}</p>
               )}
               {po.expectedDeliveryDate && (
                 <p className="text-xs text-zinc-400 flex items-center gap-1.5"><CalendarDays size={11} /> Expected: {fmtDate(po.expectedDeliveryDate)}</p>
@@ -488,24 +703,34 @@ const PODetailModal = ({
             <div>
               <p className="text-[10px] text-zinc-500 uppercase font-bold tracking-wider mb-2">Items Ordered</p>
               <div className="space-y-2">
-                {po.items.map((it, idx) => (
-                  <div key={idx} className="p-3 rounded-xl bg-white/3 border border-white/5 text-xs">
-                    <div className="flex justify-between items-start">
-                      <div>
-                        <p className="font-bold text-zinc-100">{it.productName}</p>
-                        <p className="text-zinc-500 mt-0.5">
-                          {it.quantity} {it.packSize && it.packSize > 0 ? `bags (${it.quantity * it.packSize} ${it.unit})` : it.unit}
-                          {it.expectedRate ? ` · ${fmtRs(it.expectedRate)}/${it.unit}` : ''}
-                        </p>
+                {(po.items ?? []).map((it, idx) => {
+                  const pid = typeof it.productId === 'object' && it.productId ? it.productId._id : String(it.productId);
+                  const prod = products.find(p => p._id === pid);
+                  const unit = prod?.baseStockUnit || prod?.unit || it.unit || 'unit';
+                  const packSize = prod?.packSize ?? it.packSize ?? 0;
+                  const baseQty = it.orderedQty ?? (it.quantity != null ? (packSize > 0 ? it.quantity * packSize : it.quantity) : 0);
+                  const rate = it.rate ?? it.expectedRate;
+                  const lineTotal = it.totalAmount ?? (rate != null ? rate * baseQty : undefined);
+
+                  return (
+                    <div key={it._id ?? idx} className="p-3 rounded-xl bg-white/3 border border-white/5 text-xs">
+                      <div className="flex justify-between items-start">
+                        <div>
+                          <p className="font-bold text-zinc-100">{it.productName || prod?.name || 'Product'}</p>
+                          <p className="text-zinc-500 mt-0.5">
+                            {packSize > 0
+                              ? `${Number((baseQty / packSize).toFixed(2))} bags (${baseQty} ${unit})`
+                              : `${baseQty} ${unit}`}
+                            {rate ? ` · ${fmtRs(rate)}/${unit}` : ''}
+                          </p>
+                        </div>
+                        {lineTotal != null && lineTotal > 0 && (
+                          <p className="font-bold text-zinc-200">{fmtRs(lineTotal)}</p>
+                        )}
                       </div>
-                      {it.expectedRate && (
-                        <p className="font-bold text-zinc-200">
-                          {fmtRs(it.expectedRate * (it.packSize && it.packSize > 0 ? it.quantity * it.packSize : it.quantity))}
-                        </p>
-                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
               {po.totalExpectedAmount > 0 && (
                 <div className="flex justify-between items-center px-1 pt-2 border-t border-white/8 mt-2">
@@ -559,6 +784,7 @@ const PODetailModal = ({
 const WholesaleOrders: React.FC = () => {
   const [orders, setOrders]       = useState<PurchaseOrder[]>([]);
   const [products, setProducts]   = useState<Product[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [loading, setLoading]     = useState(true);
   const [error, setError]         = useState<string | null>(null);
   const [search, setSearch]       = useState('');
@@ -577,12 +803,14 @@ const WholesaleOrders: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const [ords, prods] = await Promise.all([
+      const [ords, prods, supps] = await Promise.all([
         apiFetch<PurchaseOrder[]>('/purchase-orders'),
         apiFetch<Product[]>('/products'),
+        apiFetch<Supplier[]>('/suppliers').catch(() => [] as Supplier[]),
       ]);
-      setOrders(ords);
-      setProducts(prods);
+      setOrders(Array.isArray(ords) ? ords : []);
+      setProducts(Array.isArray(prods) ? prods : []);
+      setSuppliers(Array.isArray(supps) ? supps : []);
     } catch (err: any) {
       setError(err.message ?? 'Failed to load');
     } finally {
@@ -605,9 +833,10 @@ const WholesaleOrders: React.FC = () => {
   };
 
   const filtered = orders.filter(o => {
-    const matchSearch = !search ||
-      o.orderNumber.toLowerCase().includes(search.toLowerCase()) ||
-      o.supplier.toLowerCase().includes(search.toLowerCase());
+    const q = search.toLowerCase();
+    const matchSearch = !q ||
+      getPoNumber(o).toLowerCase().includes(q) ||
+      getSupplierName(o).toLowerCase().includes(q);
     const matchStatus = statusFilter === 'all' || o.status === statusFilter;
     return matchSearch && matchStatus;
   });
@@ -759,12 +988,12 @@ const WholesaleOrders: React.FC = () => {
 
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <p className="text-sm font-bold text-zinc-100">{o.orderNumber}</p>
+                    <p className="text-sm font-bold text-zinc-100">{getPoNumber(o)}</p>
                     <StatusBadge status={o.status} />
                   </div>
                   <div className="flex items-center gap-3 mt-0.5 flex-wrap">
-                    <span className="text-[10px] text-zinc-500">{o.supplier}</span>
-                    <span className="text-[10px] text-zinc-600">{o.items.length} product{o.items.length !== 1 ? 's' : ''}</span>
+                    <span className="text-[10px] text-zinc-500">{getSupplierName(o)}</span>
+                    <span className="text-[10px] text-zinc-600">{o.items?.length ?? 0} product{(o.items?.length ?? 0) !== 1 ? 's' : ''}</span>
                     {o.expectedDeliveryDate && (
                       <span className="text-[10px] text-zinc-600 flex items-center gap-1">
                         <CalendarDays size={9} /> {fmtDate(o.expectedDeliveryDate)}
@@ -777,7 +1006,7 @@ const WholesaleOrders: React.FC = () => {
                   {o.totalExpectedAmount > 0 && (
                     <p className="text-sm font-bold text-zinc-200">{fmtRs(o.totalExpectedAmount)}</p>
                   )}
-                  <p className="text-[10px] text-zinc-600">{fmtDate(o.createdAt)}</p>
+                  <p className="text-[10px] text-zinc-600">{fmtDate(o.orderDate || o.createdAt)}</p>
                 </div>
 
                 <Eye size={13} className="text-zinc-600 shrink-0" />
@@ -799,6 +1028,8 @@ const WholesaleOrders: React.FC = () => {
           mode={editPO ? 'edit' : 'create'}
           po={editPO}
           products={products}
+          suppliers={suppliers}
+          onSupplierCreated={s => setSuppliers(prev => [...prev, s])}
           onClose={() => { setShowModal(false); setEditPO(null); }}
           onSaved={() => { load(); showToast(editPO ? 'Order updated' : 'Purchase order created'); }}
         />
@@ -806,6 +1037,7 @@ const WholesaleOrders: React.FC = () => {
       {viewPO && (
         <PODetailModal
           po={viewPO}
+          products={products}
           onClose={() => setViewPO(null)}
           onStatusChange={handleStatusChange}
           onEdit={() => { setEditPO(viewPO); setViewPO(null); setShowModal(true); }}

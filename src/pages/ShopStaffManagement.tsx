@@ -19,7 +19,7 @@ import {
   RefreshCw, ChevronDown, Loader2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { BASE_URL, getAdminToken } from '../services/aquagrowApi';
+import { apiFetch } from '../services/aquagrowApi';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type StaffRole = 'stock_staff' | 'billing_staff' | 'shop_manager' | 'owner';
@@ -56,21 +56,6 @@ interface UpdateStaffForm {
 }
 
 // ─── API helpers ──────────────────────────────────────────────────────────────
-async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = getAdminToken();
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(options.headers || {}),
-    },
-  });
-  const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  if (!res.ok) throw new Error((json as any).error || `Request failed: ${res.status}`);
-  return json as T;
-}
-
 const fetchStaff = () => apiFetch<StaffMember[]>('/staff');
 const createStaff = (d: CreateStaffForm) => apiFetch<StaffMember>('/staff', { method: 'POST', body: JSON.stringify(d) });
 const updateStaff = (id: string, d: UpdateStaffForm) => apiFetch<StaffMember>(`/staff/${id}`, { method: 'PUT', body: JSON.stringify(d) });

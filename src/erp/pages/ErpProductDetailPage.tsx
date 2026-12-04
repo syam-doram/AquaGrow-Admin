@@ -1,0 +1,212 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { ArrowLeft, Printer } from 'lucide-react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { useAuth } from '../../context/AuthContext';
+import { shopErpApi } from '../services/shopErpApi';
+import { isFinancialRole } from '../rbac/erpPermissions';
+import { formatDateDMY, formatErpError, formatINRFromPair } from '../utils/formatters';
+import {
+  ErpErrorBanner,
+  ErpLoadingState,
+  ErpModal,
+  ErpPageHeader,
+  ErpPrintLetterhead,
+  ErpStatusBadge,
+} from '../components/ErpUi';
+
+export const ErpProductDetailPage: React.FC = () => {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  const isFinancial = isFinancialRole(user?.role, user?.backendRole);
+
+  const [product, setProduct] = useState<any>(null);
+  const [batches, setBatches] = useState<any[]>([]);
+  const [movements, setMovements] = useState<any[]>([]);
+  const [dosageSheet, setDosageSheet] = useState<any>(null);
+  const [dosageOpen, setDosageOpen] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    if (!id) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const [p, b, m] = await Promise.all([
+        shopErpApi.getProduct(id),
+        shopErpApi.getProductBatches(id),
+        shopErpApi.getProductMovements(id),
+      ]);
+      setProduct(p);
+      setBatches(Array.isArray(b) ? b : []);
+      setMovements(Array.isArray(m) ? m : []);
+    } catch (err) {
+      setError(formatErpError(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const openDosage = async () => {
+    if (!id) return;
+    try {
+      const sheet = await shopErpApi.getProductDosageSheet(id);
+      setDosageSheet(sheet);
+      setDosageOpen(true);
+    } catch (err) {
+      setError(formatErpError(err));
+    }
+  };
+
+  if (loading) return <ErpLoadingState />;
+  if (error || !product) return <ErpErrorBanner message={error || 'Product not found'} onRetry={load} />;
+
+  return (
+    <div className="space-y-5">
+      <ErpPageHeader
+        title={`${product.code} — ${product.name}`}
+        subtitle={`${product.company || 'Unassigned'} · ${product.category}${product.subcategory ? ` / ${product.subcategory}` : ''}`}
+        badge={product.billingEligible ? 'BILLING ELIGIBLE' : 'REVIEW REQUIRED'}
+        breadcrumbs={[{ label: 'Shop ERP' }, { label: 'Products' }, { label: product.code }]}
+        actions={
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => navigate('/erp/products')} className="erp-btn-secondary text-xs">
+              <ArrowLeft size={14} /> Back
+            </button>
+            <button type="button" onClick={openDosage} className="erp-btn-primary text-xs">
+              <Printer size={14} /> Printable Dosage Sheet
+            </button>
+          </div>
+        }
+      />
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <div className="erp-card p-5 space-y-3">
+          <h3 className="text-xs font-bold uppercase text-slate-500">Specifications & Pricing</h3>
+          <dl className="grid grid-cols-2 gap-y-2 text-xs">
+            <dt className="text-slate-500">Pack Size:</dt>
+            <dd className="font-bold">{product.packSize || 1} {product.unit || product.baseStockUnit}</dd>
+            <dt className="text-slate-500">Stock on Hand:</dt>
+            <dd className="font-bold">{product.stockQuantity ?? 0} {product.baseStockUnit}</dd>
+            <dt className="text-slate-500">MRP:</dt>
+            <dd className="font-bold">{formatINRFromPair(product.mrpPaise, product.mrp)}</dd>
+            <dt className="text-slate-500">Approved Selling Rate:</dt>
+            <dd className="font-bold text-blue-800">{formatINRFromPair(product.approvedSellingRatePaise, product.approvedSellingRate)}</dd>
+            <dt className="text-slate-500">GST / HSN:</dt>
+            <dd className="font-semibold">{product.gstRate ?? 0}% · {product.hsnCode || 'Missing HSN'}</dd>
+            <dt className="text-slate-500">Tax Verified:</dt>
+            <dd><ErpStatusBadge status={product.taxVerified ? 'verified' : product.taxClassificationStatus || 'unverified'} /></dd>
+            <dt className="text-slate-500">Returnable:</dt>
+            <dd><ErpStatusBadge status={product.isReturnable !== false} label={product.isReturnable !== false ? 'RETURNABLE' : 'NON-RETURNABLE'} /></dd>
+            {isFinancial && (
+              <>
+                <dt className="text-slate-500">Purchase Rate:</dt>
+                <dd className="font-bold">{formatINRFromPair(product.purchaseRatePaise, product.purchaseRate)}</dd>
+                <dt className="text-slate-500">Gross Profit / Unit:</dt>
+                <dd className="font-bold text-emerald-700">{formatINRFromPair(product.grossProfitPaise)}</dd>
+                <dt className="text-slate-500">Margin vs Markup:</dt>
+                <dd className="font-semibold">{product.profitMarginPercent ?? 0}% margin / {product.markupPercent ?? 0}% markup</dd>
+              </>
+            )}
+          </dl>
+          {Array.isArray(product.adminReviewFlags) && product.adminReviewFlags.length > 0 && (
+            <div className="p-2.5 rounded bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              <strong>Readiness Flags:</strong> {product.adminReviewFlags.join(', ')}
+            </div>
+          )}
+        </div>
+
+        <div className="erp-card p-5 lg:col-span-2 space-y-4">
+          <h3 className="text-xs font-bold uppercase text-slate-500">Active & Historical Batches ({batches.length})</h3>
+          <div className="overflow-x-auto border border-slate-200 rounded-lg">
+            <table className="w-full text-left erp-table">
+              <thead>
+                <tr>
+                  <th>Batch #</th>
+                  <th>Ownership</th>
+                  <th>Available / Total</th>
+                  <th>Expiry Date</th>
+                  {isFinancial && <th className="text-right">Landed Cost</th>}
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {batches.length === 0 ? (
+                  <tr><td colSpan={isFinancial ? 6 : 5} className="text-center text-slate-500 py-4">No batches received yet.</td></tr>
+                ) : (
+                  batches.map((b) => (
+                    <tr key={b._id}>
+                      <td className="font-mono font-bold">{b.batchNumber}</td>
+                      <td><ErpStatusBadge status={b.ownershipType || 'owned'} /></td>
+                      <td>{b.availableQuantity ?? b.quantity} / {b.quantity} {product.baseStockUnit}</td>
+                      <td>{formatDateDMY(b.expiryDate)}</td>
+                      {isFinancial && <td className="text-right font-semibold">{formatINRFromPair(b.landedCostPaise ?? b.unitCostPaise)}</td>}
+                      <td><ErpStatusBadge status={b.status} /></td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <h3 className="text-xs font-bold uppercase text-slate-500 pt-2">Stock Movements ({movements.length})</h3>
+          <div className="overflow-x-auto border border-slate-200 rounded-lg max-h-60">
+            <table className="w-full text-left erp-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Type / Reason</th>
+                  <th className="text-right">Qty</th>
+                  <th className="text-right">Balance After</th>
+                  <th>Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                {movements.length === 0 ? (
+                  <tr><td colSpan={5} className="text-center text-slate-500 py-4">No stock movements recorded yet.</td></tr>
+                ) : (
+                  movements.map((m) => (
+                    <tr key={m._id}>
+                      <td>{formatDateDMY(m.createdAt)}</td>
+                      <td><ErpStatusBadge status={m.type} /> <span className="text-[11px] text-slate-500">{m.reason}</span></td>
+                      <td className="text-right font-bold">{m.quantity}</td>
+                      <td className="text-right">{m.balanceAfter ?? '—'}</td>
+                      <td className="text-xs text-slate-600">{m.notes || '—'}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <ErpModal open={dosageOpen} onClose={() => setDosageOpen(false)} title="Product Usage & Dosage Sheet" size="lg">
+        {dosageSheet && (
+          <ErpPrintLetterhead documentTitle="PRODUCT DOSAGE SHEET" documentNumber={dosageSheet.code} generatedAt={dosageSheet.generatedAt}>
+            <div className="space-y-3 text-sm">
+              <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 p-3 rounded border border-slate-200">
+                <p><strong>Product:</strong> {dosageSheet.name}</p>
+                <p><strong>Company:</strong> {dosageSheet.company}</p>
+                <p><strong>Category:</strong> {dosageSheet.category}</p>
+                <p><strong>Pack / Unit:</strong> {dosageSheet.packSize || 1} {dosageSheet.baseStockUnit}</p>
+              </div>
+              <div className="space-y-2 text-xs border border-slate-200 rounded p-4">
+                <p><strong>Purpose:</strong> {dosageSheet.usageInstructions?.purpose || 'As recommended by aquaculture specialist'}</p>
+                <p><strong>Dosage:</strong> {dosageSheet.usageInstructions?.dosage || 'Follow standard feeding/pond chart'}</p>
+                <p><strong>Timing:</strong> {dosageSheet.usageInstructions?.timing || '—'}</p>
+                <p><strong>Application Method:</strong> {dosageSheet.usageInstructions?.applicationMethod || '—'}</p>
+                <p><strong>Precautions:</strong> {dosageSheet.usageInstructions?.precautions || 'Store in cool dry place away from direct sunlight.'}</p>
+              </div>
+            </div>
+          </ErpPrintLetterhead>
+        )}
+      </ErpModal>
+    </div>
+  );
+};

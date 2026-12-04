@@ -27,7 +27,7 @@ import {
   ClipboardList, Banknote,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { BASE_URL, getAdminToken } from '../services/aquagrowApi';
+import { apiFetch } from '../services/aquagrowApi';
 
 // â”€â”€â”€ Helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 const fmtRs = (n?: number) =>
@@ -42,23 +42,6 @@ function uuid(): string {
   });
 }
 
-// â”€â”€â”€ API â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const token = getAdminToken();
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...opts,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(opts.headers || {}),
-    },
-  });
-  const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  if (!res.ok) throw new Error((json as any).error || `Request failed: ${res.status}`);
-  return json as T;
-}
-
-// â”€â”€â”€ Types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 type InvoiceStatus = 'draft' | 'finalized' | 'paid' | 'cancelled';
 type PaymentMethod = 'Cash' | 'UPI' | 'Credit' | 'Mixed';
 
@@ -265,7 +248,7 @@ const BillDetailModal = ({
     if (!amt || amt <= 0) return setErr('Enter a valid amount');
     setSubmitting(true); setErr(null);
     try {
-      await apiFetch(`/api/sales/invoices/${invoice._id}/payment`, {
+      await apiFetch(`/sales/invoices/${invoice._id}/payment`, {
         method: 'POST',
         body: JSON.stringify({ amount: amt, method: payForm.method, ref: payForm.ref.trim() || undefined }),
       });
@@ -282,7 +265,7 @@ const BillDetailModal = ({
   const handleCancel = async () => {
     setSubmitting(true); setErr(null);
     try {
-      await apiFetch(`/api/sales/invoices/${invoice._id}/cancel`, { method: 'POST' });
+      await apiFetch(`/sales/invoices/${invoice._id}/cancel`, { method: 'POST' });
       onRefresh();
       onClose();
     } catch (e: any) {
@@ -543,7 +526,7 @@ const BillsTab = ({
       if (dateFrom) params.set('from', dateFrom);
       if (dateTo) params.set('to', dateTo);
       if (statusFilter !== 'all') params.set('status', statusFilter);
-      const data = await apiFetch<Invoice[]>(`/api/sales/invoices?${params}`);
+      const data = await apiFetch<Invoice[]>(`/sales/invoices?${params}`);
       setInvoices(data);
     } catch (e: any) {
       setError(e.message ?? 'Failed to load invoices');

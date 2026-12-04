@@ -25,7 +25,7 @@ import {
   ArrowRight, CheckCheck, Trash2,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { BASE_URL, getAdminToken } from '../services/aquagrowApi';
+import { apiFetch } from '../services/aquagrowApi';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 const fmtRs = (n?: number) =>
@@ -33,22 +33,6 @@ const fmtRs = (n?: number) =>
 const fmtDate = (s?: string) =>
   s ? new Date(s).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
 const todayISO = () => new Date().toISOString().slice(0, 10);
-
-// ─── Inline apiFetch ──────────────────────────────────────────────────────────
-async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const token = getAdminToken();
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...opts,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(opts.headers || {}),
-    },
-  });
-  const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  if (!res.ok) throw new Error((json as any).error || `Request failed: ${res.status}`);
-  return json as T;
-}
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type OrderStatus = 'pending' | 'confirmed' | 'partially_delivered' | 'delivered' | 'cancelled';
@@ -295,7 +279,7 @@ const CreateOrderModal = ({
           method: form.advanceMethod,
         };
       }
-      await apiFetch('/shop-orders', { method: 'POST', body: JSON.stringify(payload) });
+      await apiFetch('/shop/erp-orders', { method: 'POST', body: JSON.stringify(payload) });
       onSaved();
       onClose();
     } catch (err: unknown) {
@@ -547,7 +531,7 @@ const DeliveryModal = ({
     setError(null);
     setLoading(true);
     try {
-      await apiFetch(`/shop-orders/${order._id}/deliver`, {
+      await apiFetch(`/shop/erp-orders/${order._id}/deliver`, {
         method: 'POST',
         body: JSON.stringify({
           deliveryDate,
@@ -677,7 +661,7 @@ const AddPaymentModal = ({
     setError(null);
     setLoading(true);
     try {
-      await apiFetch(`/shop-orders/${order._id}/payment`, {
+      await apiFetch(`/shop/erp-orders/${order._id}/payment`, {
         method: 'POST',
         body: JSON.stringify({
           amount: parseFloat(amount),
@@ -790,7 +774,7 @@ const OrderDetailModal = ({
   // Reload order detail after mutations
   const reloadOrder = useCallback(async () => {
     try {
-      const updated = await apiFetch<ShopOrder>(`/shop-orders/${order._id}`);
+      const updated = await apiFetch<ShopOrder>(`/shop/erp-orders/${order._id}`);
       setLocalOrder(updated);
       onRefresh();
     } catch { /* silent */ }
@@ -800,7 +784,7 @@ const OrderDetailModal = ({
     if (status === 'cancelled' && !confirm(`Cancel order ${localOrder.orderNumber}? This cannot be undone.`)) return;
     setUpdating(true);
     try {
-      await apiFetch(`/shop-orders/${localOrder._id}`, {
+      await apiFetch(`/shop/erp-orders/${localOrder._id}`, {
         method: 'PUT',
         body: JSON.stringify({ status }),
       });
@@ -1093,7 +1077,7 @@ const FarmerOrders: React.FC = () => {
       if (statusFilter !== 'all') qs.set('status', statusFilter);
       if (dateFrom) qs.set('from', dateFrom);
       if (dateTo) qs.set('to', dateTo);
-      const res = await apiFetch<ShopOrder[]>(`/shop-orders${qs.toString() ? '?' + qs.toString() : ''}`);
+      const res = await apiFetch<ShopOrder[]>(`/shop/erp-orders${qs.toString() ? '?' + qs.toString() : ''}`);
       setOrders(res);
     } catch (err: unknown) {
       setError((err as Error).message ?? 'Failed to load orders');
