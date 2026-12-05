@@ -64,7 +64,7 @@ export const ErpSalesBillingPage: React.FC = () => {
     paidBank: '',
     ackChecked: true,
     ackRef: '',
-    items: [{ productId: '', quantity: '1', discountPercent: '0' }],
+    items: [{ productId: '', unit: '', quantity: '1', discountPercent: '0' }],
   });
 
   // Additional Payment Modal
@@ -151,11 +151,15 @@ export const ErpSalesBillingPage: React.FC = () => {
     try {
       const items = saleForm.items
         .filter((i) => i.productId && Number(i.quantity) > 0)
-        .map((i) => ({
-          productId: i.productId,
-          quantity: Number(i.quantity),
-          ...(canOverrideDisc && Number(i.discountPercent) > 0 ? { discountPercent: Number(i.discountPercent) } : {}),
-        }));
+        .map((i) => {
+          const matchedProd = products.find((p) => p._id === i.productId);
+          return {
+            productId: i.productId,
+            unit: i.unit || matchedProd?.packageType || matchedProd?.baseStockUnit || undefined,
+            quantity: Number(i.quantity),
+            ...(canOverrideDisc && Number(i.discountPercent) > 0 ? { discountPercent: Number(i.discountPercent) } : {}),
+          };
+        });
 
       let paymentPayload: any;
       if (saleForm.paymentMethod === 'Credit') {
@@ -273,7 +277,7 @@ export const ErpSalesBillingPage: React.FC = () => {
                   paidBank: '',
                   ackChecked: true,
                   ackRef: '',
-                  items: [{ productId: eligibleProducts[0]?._id || products[0]?._id || '', quantity: '1', discountPercent: '0' }],
+                  items: [{ productId: eligibleProducts[0]?._id || products[0]?._id || '', unit: (eligibleProducts[0] || products[0])?.packageType || 'Bag', quantity: '1', discountPercent: '0' }],
                 });
                 setCreateOpen(true);
               }}
@@ -531,19 +535,32 @@ export const ErpSalesBillingPage: React.FC = () => {
               <span className="text-xs font-bold uppercase text-slate-700">Line Items (Billing-Eligible Products: {eligibleProducts.length})</span>
               <button
                 type="button"
-                onClick={() => setSaleForm((p) => ({ ...p, items: [...p.items, { productId: eligibleProducts[0]?._id || '', quantity: '1', discountPercent: '0' }] }))}
+                onClick={() => setSaleForm((p) => ({ ...p, items: [...p.items, { productId: eligibleProducts[0]?._id || '', unit: eligibleProducts[0]?.packageType || 'Bag', quantity: '1', discountPercent: '0' }] }))}
                 className="text-xs font-bold text-blue-700 hover:underline cursor-pointer"
               >
                 + Add Product
               </button>
             </div>
-            {saleForm.items.map((line, idx) => (
-              <div key={idx} className="grid grid-cols-1 sm:grid-cols-4 gap-2 bg-white p-2 rounded border border-slate-200">
+            {saleForm.items.map((line, idx) => {
+              const selProd = products.find((pr) => pr._id === line.productId);
+              const pkgUnit = selProd?.packageType || 'Bag';
+              const baseL = String(selProd?.baseStockUnit || '').toLowerCase();
+              const unitList = selProd?.allowLooseSale
+                ? ['kg', 'g'].includes(baseL)
+                  ? Array.from(new Set([pkgUnit, 'kg', 'g']))
+                  : ['l', 'ml'].includes(baseL)
+                    ? Array.from(new Set([pkgUnit, 'L', 'ml']))
+                    : Array.from(new Set([pkgUnit, selProd.baseStockUnit].filter(Boolean)))
+                : [pkgUnit];
+              return (
+              <div key={idx} className="grid grid-cols-1 sm:grid-cols-5 gap-2 bg-white p-2 rounded border border-slate-200">
                 <select
                   value={line.productId}
                   onChange={(e) => {
+                    const np = products.find((pr) => pr._id === e.target.value);
                     const next = [...saleForm.items];
                     next[idx].productId = e.target.value;
+                    next[idx].unit = np?.packageType || 'Bag';
                     setSaleForm({ ...saleForm, items: next });
                   }}
                   className="erp-input text-xs sm:col-span-2"
@@ -551,14 +568,25 @@ export const ErpSalesBillingPage: React.FC = () => {
                   <option value="">-- Select Product --</option>
                   {products.map((p) => (
                     <option key={p._id} value={p._id} disabled={!p.billingEligible}>
-                      {p.code} — {p.name} ({p.billingEligible ? `₹${p.approvedSellingRate}, Stock ${p.stockQuantity}` : 'BLOCKED'})
+                      {p.code} — {p.name} ({p.billingEligible ? `${formatINRFromPair(p.sellingRatePerPackagePaise ?? p.approvedSellingRatePaise, p.approvedSellingRate)}/${p.packageType || 'Pkg'}, Stock ${p.stockQuantity} ${p.baseStockUnit}` : 'BLOCKED'})
                     </option>
                   ))}
                 </select>
+                <select
+                  value={line.unit || pkgUnit}
+                  onChange={(e) => {
+                    const next = [...saleForm.items];
+                    next[idx].unit = e.target.value;
+                    setSaleForm({ ...saleForm, items: next });
+                  }}
+                  className="erp-input text-xs"
+                >
+                  {unitList.map((u) => <option key={u} value={u}>{u}</option>)}
+                </select>
                 <input
                   type="number"
-                  min="0.01"
-                  step="0.01"
+                  min={selProd?.allowLooseSale ? '0.01' : '1'}
+                  step={selProd?.allowLooseSale ? 'any' : '1'}
                   value={line.quantity}
                   onChange={(e) => {
                     const next = [...saleForm.items];
@@ -585,7 +613,8 @@ export const ErpSalesBillingPage: React.FC = () => {
                   />
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">

@@ -64,6 +64,8 @@ export const ErpProductsPage: React.FC = () => {
     mrp: '',
     approvedSellingRate: '',
     sellingDiscountPercent: '0',
+    gstInclusive: true,
+    pricingBasis: 'per_package',
     purchaseRate: '',
     rateTaxBasis: 'inclusive',
     discountPercentage: '0',
@@ -157,6 +159,8 @@ export const ErpProductsPage: React.FC = () => {
       mrp: p.mrp != null ? String(p.mrp) : '',
       approvedSellingRate: p.approvedSellingRate != null ? String(p.approvedSellingRate) : '',
       sellingDiscountPercent: String(p.sellingDiscountPercent ?? 0),
+      gstInclusive: p.gstInclusive !== false,
+      pricingBasis: p.pricingBasis || 'per_package',
       purchaseRate: p.purchaseRate != null ? String(p.purchaseRate) : '',
       rateTaxBasis: p.rateTaxBasis || 'inclusive',
       discountPercentage: String(p.discountPercentage ?? 0),
@@ -205,6 +209,8 @@ export const ErpProductsPage: React.FC = () => {
         mrp: form.mrp !== '' ? Number(form.mrp) : undefined,
         approvedSellingRate: form.approvedSellingRate !== '' ? Number(form.approvedSellingRate) : undefined,
         sellingDiscountPercent: Number(form.sellingDiscountPercent || 0),
+        gstInclusive: Boolean(form.gstInclusive),
+        pricingBasis: form.pricingBasis || 'per_package',
         gstRate: Number(form.gstRate || 0),
         hsnCode: form.hsnCode.trim() || undefined,
         taxClassificationStatus: form.taxClassificationStatus,
@@ -322,10 +328,8 @@ export const ErpProductsPage: React.FC = () => {
                   </thead>
                   <tbody>
                     {products.map((p) => {
-                      const exceedsMrp =
-                        (p.approvedSellingRatePaise ?? (p.approvedSellingRate != null ? Math.round(p.approvedSellingRate * 100) : 0)) >
-                        (p.mrpPaise ?? (p.mrp != null ? Math.round(p.mrp * 100) : 0)) &&
-                        Boolean(p.mrp);
+                      const exceedsMrp = Array.isArray(p.adminReviewFlags) && p.adminReviewFlags.includes('SELLING_RATE_EXCEEDS_MRP');
+                      const pkgName = p.packageType || 'Bag';
                       return (
                         <tr key={p._id} className={exceedsMrp ? 'bg-rose-50/70' : ''}>
                           <td>
@@ -344,25 +348,35 @@ export const ErpProductsPage: React.FC = () => {
                           <td className="text-xs">
                             <p className="font-bold">{p.stockQuantity ?? 0} {p.baseStockUnit}</p>
                             <p className="text-[11px] text-slate-500">
-                              <span className="font-semibold text-blue-900">{p.packageType || 'Bag'}</span> · {p.packSize || 1} {p.unit || p.baseStockUnit}
+                              <span className="font-semibold text-blue-900">{pkgName}</span> · {p.packSize || 1} {p.unit || p.baseStockUnit}
                               {p.allowLooseSale ? ' · Loose OK' : ''}
                             </p>
                           </td>
-                          <td className="text-right font-semibold">{formatINRFromPair(p.mrpPaise, p.mrp)}</td>
+                          <td className="text-right font-semibold">
+                            {formatINRFromPair(p.mrpPerPackagePaise ?? p.mrpPaise, p.mrp)}
+                            <p className="text-[10px] font-normal text-slate-500">/ {pkgName}</p>
+                          </td>
                           <td className="text-right">
                             <span className={`font-bold ${exceedsMrp ? 'text-rose-700' : 'text-blue-900'}`}>
                               {p.approvedSellingRate != null || p.approvedSellingRatePaise != null
-                                ? formatINRFromPair(p.approvedSellingRatePaise, p.approvedSellingRate)
+                                ? formatINRFromPair(p.sellingRatePerPackagePaise ?? p.approvedSellingRatePaise, p.approvedSellingRate)
                                 : 'Unset'}
                             </span>
-                            {p.sellingDiscountPercent ? <p className="text-[10px] text-slate-500">Disc {p.sellingDiscountPercent}%</p> : null}
+                            <p className="text-[10px] text-slate-500">
+                              / {pkgName} ({p.gstInclusive !== false ? 'Incl.' : 'Excl.'})
+                              {p.sellingDiscountPercent ? ` · Disc ${p.sellingDiscountPercent}%` : ''}
+                            </p>
                           </td>
                           {isFinancial && (
                             <td className="text-right text-xs">
-                              <p>{p.purchaseRate != null || p.purchaseRatePaise != null ? formatINRFromPair(p.purchaseRatePaise, p.purchaseRate) : 'Unset'}</p>
+                              <p>
+                                {p.purchaseRate != null || p.purchaseRatePaise != null
+                                  ? `${formatINRFromPair(p.purchaseRatePerPackagePaise ?? p.purchaseRatePaise, p.purchaseRate)} / ${pkgName}`
+                                  : 'Unset'}
+                              </p>
                               {p.grossProfitPaise != null && (
-                                <p className="text-[10px] text-emerald-700 font-semibold">
-                                  GP {formatINRFromPair(p.grossProfitPaise)} ({p.profitMarginPercent}% margin / {p.markupPercent}% markup)
+                                <p className={`text-[10px] font-semibold ${p.grossProfitPaise < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                  GP {formatINRFromPair(p.grossProfitPaise)} ({p.profitMarginPercent}% margin)
                                 </p>
                               )}
                             </td>
@@ -509,12 +523,19 @@ export const ErpProductsPage: React.FC = () => {
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div>
-                <label className="text-xs font-bold text-slate-700">MRP (₹)</label>
+                <label className="text-xs font-bold text-slate-700">MRP / {form.packageType || 'Package'} (₹)</label>
                 <input type="number" step="0.01" min="0" value={form.mrp} onChange={(e) => setForm({ ...form, mrp: e.target.value })} className="erp-input mt-1" />
               </div>
               <div>
-                <label className="text-xs font-bold text-slate-700">Approved Selling Rate (₹)</label>
+                <label className="text-xs font-bold text-slate-700">Selling Rate / {form.packageType || 'Package'} (₹)</label>
                 <input type="number" step="0.01" min="0" value={form.approvedSellingRate} onChange={(e) => setForm({ ...form, approvedSellingRate: e.target.value })} className="erp-input mt-1" />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-slate-700">Selling Tax Basis</label>
+                <select value={form.gstInclusive ? 'inclusive' : 'exclusive'} onChange={(e) => setForm({ ...form, gstInclusive: e.target.value === 'inclusive' })} className="erp-input mt-1">
+                  <option value="inclusive">GST Inclusive</option>
+                  <option value="exclusive">GST Exclusive</option>
+                </select>
               </div>
               <div>
                 <label className="text-xs font-bold text-slate-700">Farmer Selling Disc %</label>
@@ -528,7 +549,7 @@ export const ErpProductsPage: React.FC = () => {
               {isFinancial && (
                 <>
                   <div>
-                    <label className="text-xs font-bold text-blue-900">Purchase Rate (₹)</label>
+                    <label className="text-xs font-bold text-blue-900">Purchase Rate / {form.packageType || 'Package'} (₹)</label>
                     <input type="number" step="0.01" min="0" value={form.purchaseRate} onChange={(e) => setForm({ ...form, purchaseRate: e.target.value })} className="erp-input mt-1" />
                   </div>
                   <div>

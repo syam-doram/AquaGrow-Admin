@@ -129,9 +129,11 @@ export const ErpWholesaleAnalysisPage: React.FC = () => {
       `wholesale-purchase-analysis-${from}-to-${to}.csv`,
       [
         'PO Number',
-        'PO Date',
+        'Order Date',
+        'Received Date',
+        'Invoice Number',
         'Supplier',
-        'Company',
+        'Brand / Company',
         'Category',
         'Code',
         'Product',
@@ -139,6 +141,7 @@ export const ErpWholesaleAnalysisPage: React.FC = () => {
         'Ordered Pkgs',
         'Received Pkgs',
         'Pending Pkgs',
+        'Sold Pkgs',
         'Agreed Rate/Pkg (INR)',
         'Actual Rate/Pkg (INR)',
         'Expected Line Total (INR)',
@@ -147,17 +150,22 @@ export const ErpWholesaleAnalysisPage: React.FC = () => {
         'Recon Status',
         'Batch Numbers',
         'Nearest Expiry',
+        'Landed Cost/Pkg (INR)',
         'Landed Cost/Unit (INR)',
-        'MRP/Unit (INR)',
-        'Selling Rate/Unit (INR)',
-        'Projected Gross Profit (INR)',
-        'Gross Margin %',
+        'MRP/Pkg (INR)',
+        'Selling Rate/Pkg (INR)',
+        'Expected Profit (INR)',
+        'Realized Profit (INR)',
+        'Expected Margin %',
+        'Realized Margin %',
       ],
       report.items.map((r: any) => [
         r.poNumber,
         formatDateDMY(r.poDate),
+        r.receivedDate ? formatDateDMY(r.receivedDate) : '',
+        r.invoiceNumber || '',
         r.supplierName,
-        r.companyName,
+        r.brandName || r.companyName || '',
         r.category,
         r.productCode || '',
         r.productName,
@@ -165,6 +173,7 @@ export const ErpWholesaleAnalysisPage: React.FC = () => {
         r.orderedPackages,
         r.actualReceivedPackages,
         r.pendingPackages,
+        r.soldPackages ?? 0,
         resolveAmountRupees(r.agreedRatePerPackagePaise).toFixed(2),
         r.actualRatePerPackagePaise != null ? resolveAmountRupees(r.actualRatePerPackagePaise).toFixed(2) : '',
         resolveAmountRupees(r.expectedOrderLineTotalPaise).toFixed(2),
@@ -173,11 +182,14 @@ export const ErpWholesaleAnalysisPage: React.FC = () => {
         r.reconciliationStatus,
         (r.batchNumbers || []).join(' | '),
         r.nearestExpiryDate ? formatDateDMY(r.nearestExpiryDate) : '',
+        resolveAmountRupees(r.landedCostPerPackagePaise).toFixed(2),
         resolveAmountRupees(r.landedCostPerUnitPaise).toFixed(2),
-        resolveAmountRupees(r.mrpPaise).toFixed(2),
-        resolveAmountRupees(r.approvedSellingRatePaise).toFixed(2),
-        resolveAmountRupees(r.projectedGrossProfitPaise).toFixed(2),
-        r.grossMarginPercent,
+        resolveAmountRupees(r.mrpPerPackagePaise ?? r.mrpPaise).toFixed(2),
+        resolveAmountRupees(r.sellingRatePerPackagePaise ?? r.approvedSellingRatePaise).toFixed(2),
+        resolveAmountRupees(r.expectedProfitPaise ?? r.projectedGrossProfitPaise).toFixed(2),
+        resolveAmountRupees(r.realizedProfitPaise ?? 0).toFixed(2),
+        r.grossMarginPercent ?? 0,
+        r.realizedMarginPercent ?? 0,
       ])
     );
   };
@@ -244,7 +256,7 @@ export const ErpWholesaleAnalysisPage: React.FC = () => {
         <ErpEmptyState title="No Wholesale Purchase Records" description="Create a Purchase Order or adjust the date filters." />
       ) : (
         <ErpPrintLetterhead documentTitle="CONFIDENTIAL WHOLESALE PURCHASE & MARGIN ANALYSIS" generatedAt={new Date().toISOString()}>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 text-xs">
             <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
               <p className="text-slate-500 flex items-center gap-1"><Lock size={11} /> Ordered vs Recd Pkgs</p>
               <p className="font-bold text-sm text-slate-900">
@@ -267,9 +279,15 @@ export const ErpWholesaleAnalysisPage: React.FC = () => {
               </p>
             </div>
             <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200">
-              <p className="text-slate-600 flex items-center gap-1"><BarChart3 size={11} /> Projected Gross Profit</p>
+              <p className="text-slate-600 flex items-center gap-1"><BarChart3 size={11} /> Expected Profit</p>
               <p className="font-bold text-sm text-emerald-800">
-                {formatINRFromPair(s.totalProjectedGrossProfitPaise)} ({s.weightedAvgMarginPercent ?? 0}% Margin)
+                {formatINRFromPair(s.totalExpectedProfitPaise ?? s.totalProjectedGrossProfitPaise)} ({s.weightedAvgMarginPercent ?? 0}%)
+              </p>
+            </div>
+            <div className="p-3 rounded-lg bg-teal-50 border border-teal-200">
+              <p className="text-slate-600 flex items-center gap-1"><BarChart3 size={11} /> Realized Profit</p>
+              <p className="font-bold text-sm text-teal-900">
+                {formatINRFromPair(s.totalRealizedProfitPaise ?? 0)} ({s.overallRealizedMarginPercent ?? 0}%)
               </p>
             </div>
           </div>
@@ -278,16 +296,17 @@ export const ErpWholesaleAnalysisPage: React.FC = () => {
             <table className="w-full text-left erp-table text-xs">
               <thead>
                 <tr>
-                  <th>PO # / Supplier / Brand</th>
+                  <th>PO # / Inv # / Dates</th>
+                  <th>Supplier &amp; Brand</th>
                   <th>Product &amp; Pack</th>
-                  <th className="text-right">Ord / Rec / Pend</th>
-                  <th className="text-right">Agreed vs Inv Rate/Pkg</th>
+                  <th className="text-right">Ord / Rec / Pend (Sold)</th>
+                  <th className="text-right">Purchase Rate / Pkg</th>
                   <th className="text-right">PO vs Inv Total (Diff)</th>
                   <th>Recon</th>
                   <th>Batch / Expiry</th>
                   <th className="text-right">Landed Cost</th>
-                  <th className="text-right">MRP / Sell Rate</th>
-                  <th className="text-right">Gross Profit &amp; Margin</th>
+                  <th className="text-right">MRP / Sell / Pkg</th>
+                  <th className="text-right">Expected vs Realized Profit</th>
                 </tr>
               </thead>
               <tbody>
@@ -295,8 +314,14 @@ export const ErpWholesaleAnalysisPage: React.FC = () => {
                   <tr key={`${r.poId}-${r.productId}-${idx}`}>
                     <td>
                       <p className="font-mono font-bold text-blue-900">{r.poNumber}</p>
-                      <p className="text-[11px] font-semibold text-slate-700">{r.supplierName}</p>
-                      <p className="text-[10px] text-slate-500">{r.companyName || '—'} · {formatDateDMY(r.poDate)}</p>
+                      <p className="text-[11px] font-mono text-slate-700">{r.invoiceNumber || 'No Inv'}</p>
+                      <p className="text-[10px] text-slate-500">
+                        Ord {formatDateDMY(r.poDate)} · Rec {r.receivedDate ? formatDateDMY(r.receivedDate) : 'Pending'}
+                      </p>
+                    </td>
+                    <td>
+                      <p className="font-semibold text-slate-800">{r.supplierName}</p>
+                      <p className="text-[11px] text-slate-500">{r.brandName || r.companyName || '—'}</p>
                     </td>
                     <td>
                       <p className="font-bold text-slate-900">
@@ -314,14 +339,15 @@ export const ErpWholesaleAnalysisPage: React.FC = () => {
                       <span className={r.pendingPackages > 0 ? 'text-amber-700 font-bold' : 'text-slate-500'}>
                         {r.pendingPackages}
                       </span>
+                      <div className="text-[10px] text-teal-700 font-semibold">Sold {r.soldPackages ?? 0} {r.packageType}</div>
                       {r.inReviewPackages > 0 && (
                         <div className="text-[10px] text-blue-700">{r.inReviewPackages} in review</div>
                       )}
                     </td>
                     <td className="text-right font-mono">
-                      <div>{formatINRFromPair(r.agreedRatePerPackagePaise)}</div>
+                      <div>PO {formatINRFromPair(r.agreedRatePerPackagePaise)}</div>
                       <div className="font-bold">
-                        {r.actualRatePerPackagePaise != null ? formatINRFromPair(r.actualRatePerPackagePaise) : '—'}
+                        Inv {r.actualRatePerPackagePaise != null ? formatINRFromPair(r.actualRatePerPackagePaise) : '—'}
                       </div>
                       {r.rateVariancePerPackagePaise != null && r.rateVariancePerPackagePaise !== 0 && (
                         <div className="text-[10px] text-amber-800">
@@ -354,17 +380,18 @@ export const ErpWholesaleAnalysisPage: React.FC = () => {
                       </div>
                     </td>
                     <td className="text-right font-mono">
-                      <div>{formatINRFromPair(r.landedCostPerUnitPaise)} / {r.baseStockUnit}</div>
-                      <div className="text-[10px] text-slate-500">{formatINRFromPair(r.landedCostPerPackagePaise)} / {r.packageType}</div>
+                      <div className="font-bold">{formatINRFromPair(r.landedCostPerPackagePaise)} / {r.packageType}</div>
+                      <div className="text-[10px] text-slate-500">{formatINRFromPair(r.landedCostPerUnitPaise)} / {r.baseStockUnit}</div>
                     </td>
                     <td className="text-right font-mono">
-                      <div>MRP {formatINRFromPair(r.mrpPaise)}</div>
-                      <div className="font-bold text-blue-900">Sell {formatINRFromPair(r.approvedSellingRatePaise)}</div>
+                      <div>MRP {formatINRFromPair(r.mrpPerPackagePaise ?? r.mrpPaise)}</div>
+                      <div className="font-bold text-blue-900">Sell {formatINRFromPair(r.sellingRatePerPackagePaise ?? r.approvedSellingRatePaise)}</div>
                     </td>
                     <td className="text-right font-mono">
-                      <div className="font-bold text-emerald-700">{formatINRFromPair(r.projectedGrossProfitPaise)}</div>
-                      <div className="text-[11px] font-semibold">
-                        {r.grossMarginPercent}% Margin · {r.markupPercent}% Markup
+                      <div className="font-bold text-emerald-700">Exp {formatINRFromPair(r.expectedProfitPaise ?? r.projectedGrossProfitPaise)}</div>
+                      <div className="font-bold text-teal-800">Real {formatINRFromPair(r.realizedProfitPaise ?? 0)}</div>
+                      <div className="text-[10px] font-semibold text-slate-600">
+                        {r.grossMarginPercent ?? 0}% Exp · {r.realizedMarginPercent ?? 0}% Real
                       </div>
                     </td>
                   </tr>

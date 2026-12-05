@@ -345,15 +345,24 @@ export const SupplierInvoiceReconcilePanel: React.FC<Props> = ({
                       <strong className="font-mono">{detail.poNumber}</strong> · Invoice Date:{' '}
                       {formatDateDMY(detail.invoiceDate)} · Received: {formatDateDMY(detail.receivedDate)}
                     </p>
-                    {detail.attachmentUrl && (
-                      <a
-                        href={detail.attachmentUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-xs text-blue-700 font-semibold hover:underline mt-1"
-                      >
-                        <ExternalLink size={12} /> {detail.attachmentName || 'View Attached Invoice PDF / Photo'}
-                      </a>
+                    {isFinancial &&
+                      detail.attachmentUrl &&
+                      /^(https?:\/\/|data:(application\/pdf|image\/(jpeg|jpg|png|webp));base64,)/i.test(
+                        String(detail.attachmentUrl).trim()
+                      ) && (
+                        <a
+                          href={detail.attachmentUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs text-blue-700 font-semibold hover:underline mt-1"
+                        >
+                          <ExternalLink size={12} /> {detail.attachmentName || 'View Attached Invoice PDF / Photo'}
+                        </a>
+                      )}
+                    {!isFinancial && detail.hasAttachment && (
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        Attachment on file ({detail.attachmentName || 'Confidential supplier bill'}) — Financial Admin access required
+                      </p>
                     )}
                     {detail.grnNumber && (
                       <p className="text-xs text-emerald-700 font-bold mt-1">

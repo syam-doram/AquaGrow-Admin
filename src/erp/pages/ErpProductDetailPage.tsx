@@ -89,14 +89,19 @@ export const ErpProductDetailPage: React.FC = () => {
         <div className="erp-card p-5 space-y-3">
           <h3 className="text-xs font-bold uppercase text-slate-500">Specifications & Pricing</h3>
           <dl className="grid grid-cols-2 gap-y-2 text-xs">
-            <dt className="text-slate-500">Pack Size:</dt>
-            <dd className="font-bold">{product.packSize || 1} {product.unit || product.baseStockUnit}</dd>
+            <dt className="text-slate-500">Package &amp; Size:</dt>
+            <dd className="font-bold">{product.packageType || 'Bag'} · {product.packSize || 1} {product.unit || product.baseStockUnit}</dd>
+            <dt className="text-slate-500">Loose Sale Allowed:</dt>
+            <dd className="font-semibold">{product.allowLooseSale ? 'Yes (kg / g / L / ml)' : 'No (Sealed Packages Only)'}</dd>
             <dt className="text-slate-500">Stock on Hand:</dt>
             <dd className="font-bold">{product.stockQuantity ?? 0} {product.baseStockUnit}</dd>
-            <dt className="text-slate-500">MRP:</dt>
-            <dd className="font-bold">{formatINRFromPair(product.mrpPaise, product.mrp)}</dd>
-            <dt className="text-slate-500">Approved Selling Rate:</dt>
-            <dd className="font-bold text-blue-800">{formatINRFromPair(product.approvedSellingRatePaise, product.approvedSellingRate)}</dd>
+            <dt className="text-slate-500">MRP / {product.packageType || 'Pkg'}:</dt>
+            <dd className="font-bold">{formatINRFromPair(product.mrpPerPackagePaise ?? product.mrpPaise, product.mrp)}</dd>
+            <dt className="text-slate-500">Selling Rate / {product.packageType || 'Pkg'}:</dt>
+            <dd className="font-bold text-blue-800">
+              {formatINRFromPair(product.sellingRatePerPackagePaise ?? product.approvedSellingRatePaise, product.approvedSellingRate)}
+              <span className="text-[10px] font-normal text-slate-500 ml-1">({product.gstInclusive !== false ? 'GST Incl.' : 'GST Excl.'})</span>
+            </dd>
             <dt className="text-slate-500">GST / HSN:</dt>
             <dd className="font-semibold">{product.gstRate ?? 0}% · {product.hsnCode || 'Missing HSN'}</dd>
             <dt className="text-slate-500">Tax Verified:</dt>
@@ -105,10 +110,10 @@ export const ErpProductDetailPage: React.FC = () => {
             <dd><ErpStatusBadge status={product.isReturnable !== false} label={product.isReturnable !== false ? 'RETURNABLE' : 'NON-RETURNABLE'} /></dd>
             {isFinancial && (
               <>
-                <dt className="text-slate-500">Purchase Rate:</dt>
-                <dd className="font-bold">{formatINRFromPair(product.purchaseRatePaise, product.purchaseRate)}</dd>
-                <dt className="text-slate-500">Gross Profit / Unit:</dt>
-                <dd className="font-bold text-emerald-700">{formatINRFromPair(product.grossProfitPaise)}</dd>
+                <dt className="text-slate-500">Purchase Rate / {product.packageType || 'Pkg'}:</dt>
+                <dd className="font-bold">{formatINRFromPair(product.purchaseRatePerPackagePaise ?? product.purchaseRatePaise, product.purchaseRate)}</dd>
+                <dt className="text-slate-500">Gross Profit / {product.packageType || 'Pkg'}:</dt>
+                <dd className={`font-bold ${(product.grossProfitPaise ?? 0) < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>{formatINRFromPair(product.grossProfitPaise)}</dd>
                 <dt className="text-slate-500">Margin vs Markup:</dt>
                 <dd className="font-semibold">{product.profitMarginPercent ?? 0}% margin / {product.markupPercent ?? 0}% markup</dd>
               </>

@@ -217,8 +217,13 @@ export const ErpInventoryPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  const firstP = products[0];
                   setOpenKey(generateIdempotencyKey('openstock'));
-                  setOsForm((p) => ({ ...p, productId: products[0]?._id || '' }));
+                  setOsForm((p) => ({
+                    ...p,
+                    productId: firstP?._id || '',
+                    unit: firstP?.packageType || firstP?.baseStockUnit || 'Bag',
+                  }));
                   setOpenModal(true);
                 }}
                 className="erp-btn-primary text-xs"
@@ -321,18 +326,47 @@ export const ErpInventoryPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {batches.map((b) => (
-                    <tr key={b._id}>
-                      <td className="font-semibold text-xs">{b.productId?.name || 'Product'}</td>
-                      <td className="font-mono font-bold text-xs">{b.batchNumber}</td>
-                      <td><ErpStatusBadge status={b.ownershipType || 'owned'} /></td>
-                      <td className="text-right font-bold">{b.availableQuantity ?? b.quantity} {b.productId?.baseStockUnit || ''}</td>
-                      <td className="text-right text-xs">{b.damagedQuantity || 0} / {b.returnedQuantity || 0}</td>
-                      <td>{formatDateDMY(b.expiryDate)}</td>
-                      {isFinancial && <td className="text-right">{formatINRFromPair(b.landedCostPaise ?? b.unitCostPaise)}</td>}
-                      <td><ErpStatusBadge status={b.status} /></td>
-                    </tr>
-                  ))}
+                  {batches.map((b) => {
+                    const p = b.productId || {};
+                    const availBase = Number(b.availableQuantity ?? b.quantity ?? 0);
+                    const unitCostBase = b.landedCostPaise ?? b.unitCostPaise ?? 0;
+                    const factor =
+                      Number(p.packSize || 1) > 0 && p.unit && p.baseStockUnit
+                        ? (p.unit.toLowerCase() === 'g' && p.baseStockUnit.toLowerCase() === 'kg') ||
+                          (p.unit.toLowerCase() === 'ml' && p.baseStockUnit.toLowerCase() === 'l')
+                          ? Number(p.packSize) * 0.001
+                          : (p.unit.toLowerCase() === 'kg' && p.baseStockUnit.toLowerCase() === 'g') ||
+                            (p.unit.toLowerCase() === 'l' && p.baseStockUnit.toLowerCase() === 'ml')
+                            ? Number(p.packSize) * 1000
+                            : ['kg', 'g', 'l', 'ml'].includes(String(p.baseStockUnit).toLowerCase())
+                              ? Number(p.packSize)
+                              : 1
+                        : 1;
+                    const pkgsAvail = factor > 0 ? Math.round((availBase / factor) * 100) / 100 : availBase;
+                    return (
+                      <tr key={b._id}>
+                        <td className="font-semibold text-xs">
+                          {p.name || 'Product'}
+                          {p.packageType && <div className="text-[10px] text-slate-500">{p.packageType} · {p.packSize || 1} {p.unit || p.baseStockUnit}</div>}
+                        </td>
+                        <td className="font-mono font-bold text-xs">{b.batchNumber}</td>
+                        <td><ErpStatusBadge status={b.ownershipType || 'owned'} /></td>
+                        <td className="text-right font-bold">
+                          {p.packageType ? `${pkgsAvail} ${p.packageType}` : `${availBase} ${p.baseStockUnit || ''}`}
+                          <div className="text-[10px] font-normal text-slate-500">{availBase} {p.baseStockUnit || ''}</div>
+                        </td>
+                        <td className="text-right text-xs">{b.damagedQuantity || 0} / {b.returnedQuantity || 0}</td>
+                        <td>{formatDateDMY(b.expiryDate)}</td>
+                        {isFinancial && (
+                          <td className="text-right">
+                            <div>{formatINRFromPair(Math.round(unitCostBase * factor))} / {p.packageType || 'Pkg'}</div>
+                            <div className="text-[10px] text-slate-500">{formatINRFromPair(unitCostBase)} / {p.baseStockUnit || 'unit'}</div>
+                          </td>
+                        )}
+                        <td><ErpStatusBadge status={b.status} /></td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -493,8 +527,15 @@ export const ErpInventoryPage: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="text-xs font-bold text-slate-700">Product *</label>
-              <select value={osForm.productId} onChange={(e) => setOsForm({ ...osForm, productId: e.target.value })} className="erp-input mt-1">
-                {products.map((p) => <option key={p._id} value={p._id}>{p.code} — {p.name} ({p.baseStockUnit})</option>)}
+              <select
+                value={osForm.productId}
+                onChange={(e) => {
+                  const selP = products.find((p) => p._id === e.target.value);
+                  setOsForm({ ...osForm, productId: e.target.value, unit: selP?.packageType || selP?.baseStockUnit || 'Bag' });
+                }}
+                className="erp-input mt-1"
+              >
+                {products.map((p) => <option key={p._id} value={p._id}>{p.code} — {p.name} ({p.packageType || 'Bag'} · {p.packSize || 1} {p.unit || p.baseStockUnit})</option>)}
               </select>
             </div>
             <div>
@@ -502,8 +543,22 @@ export const ErpInventoryPage: React.FC = () => {
               <input value={osForm.batchNumber} onChange={(e) => setOsForm({ ...osForm, batchNumber: e.target.value })} className="erp-input mt-1 font-mono" />
             </div>
             <div>
-              <label className="text-xs font-bold text-slate-700">Quantity *</label>
-              <input type="number" min="0.01" step="0.01" value={osForm.quantity} onChange={(e) => setOsForm({ ...osForm, quantity: e.target.value })} className="erp-input mt-1" />
+              <label className="text-xs font-bold text-slate-700">Quantity &amp; Unit (Default: Package) *</label>
+              <div className="grid grid-cols-2 gap-2 mt-1">
+                <input type="number" min="0.01" step="0.01" value={osForm.quantity} onChange={(e) => setOsForm({ ...osForm, quantity: e.target.value })} className="erp-input" />
+                {(() => {
+                  const selP = products.find((p) => p._id === osForm.productId);
+                  const pkgU = selP?.packageType || 'Bag';
+                  const opts = selP?.allowLooseSale
+                    ? Array.from(new Set([pkgU, selP.baseStockUnit, 'kg', 'g', 'L', 'ml'].filter(Boolean)))
+                    : [pkgU];
+                  return (
+                    <select value={osForm.unit || pkgU} onChange={(e) => setOsForm({ ...osForm, unit: e.target.value })} className="erp-input">
+                      {opts.map((u) => <option key={u} value={u}>{u}</option>)}
+                    </select>
+                  );
+                })()}
+              </div>
             </div>
             <div>
               <label className="text-xs font-bold text-slate-700">Ownership</label>
@@ -518,7 +573,7 @@ export const ErpInventoryPage: React.FC = () => {
             </div>
             {isFinancial && (
               <div>
-                <label className="text-xs font-bold text-blue-900">Purchase Rate (₹)</label>
+                <label className="text-xs font-bold text-blue-900">Purchase Rate per Package / Selected Unit (₹)</label>
                 <input type="number" min="0" step="0.01" value={osForm.purchaseRate} onChange={(e) => setOsForm({ ...osForm, purchaseRate: e.target.value })} className="erp-input mt-1" />
               </div>
             )}
