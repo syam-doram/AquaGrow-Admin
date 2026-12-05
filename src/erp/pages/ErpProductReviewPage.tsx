@@ -30,6 +30,7 @@ export const ErpProductReviewPage: React.FC = () => {
     mrp: '',
     approvedSellingRate: '',
     sellingDiscountPercent: '0',
+    gstInclusive: true,
     hsnCode: '',
     gstRate: '0',
     taxClassificationStatus: 'taxable',
@@ -59,6 +60,7 @@ export const ErpProductReviewPage: React.FC = () => {
       mrp: item.mrp != null ? String(item.mrp) : '',
       approvedSellingRate: item.approvedSellingRate != null ? String(item.approvedSellingRate) : '',
       sellingDiscountPercent: String(item.sellingDiscountPercent ?? 0),
+      gstInclusive: item.gstInclusive !== false,
       hsnCode: item.hsnCode || '',
       gstRate: String(item.gstRate ?? 0),
       taxClassificationStatus: item.taxClassificationStatus || 'unverified',
@@ -76,6 +78,8 @@ export const ErpProductReviewPage: React.FC = () => {
         mrp: Number(pForm.mrp),
         approvedSellingRate: Number(pForm.approvedSellingRate),
         sellingDiscountPercent: Number(pForm.sellingDiscountPercent || 0),
+        gstInclusive: Boolean(pForm.gstInclusive),
+        pricingBasis: editItem.pricingBasis || 'per_package',
         hsnCode: pForm.hsnCode.trim() || undefined,
         gstRate: Number(pForm.gstRate || 0),
         taxClassificationStatus: pForm.taxClassificationStatus,
@@ -92,7 +96,9 @@ export const ErpProductReviewPage: React.FC = () => {
   };
 
   const items: any[] = data?.items || [];
-  const cpf12 = items.find((i) => i.code === 'CPF-12' || i.code === 'CPF-012' || (i.adminReviewFlags || []).includes('SELLING_RATE_EXCEEDS_MRP'));
+  const exceedingMrpItems = items.filter((i) =>
+    (i.adminReviewFlags || []).includes('SELLING_RATE_EXCEEDS_MRP')
+  );
 
   return (
     <div className="space-y-5">
@@ -121,24 +127,28 @@ export const ErpProductReviewPage: React.FC = () => {
             <ErpKpiCard label="Needs Pricing / Tax Review" value={data?.reviewRequiredCount ?? 0} tone="amber" />
           </div>
 
-          {cpf12 && (
-            <div className="rounded-lg border-2 border-rose-300 bg-rose-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-start gap-3">
-                <ShieldAlert className="w-6 h-6 text-rose-700 shrink-0 mt-0.5" />
-                <div>
-                  <h3 className="text-sm font-extrabold text-rose-950">
-                    Critical Discrepancy Flagged: {cpf12.code} — {cpf12.name}
-                  </h3>
-                  <p className="text-xs text-rose-800 mt-0.5">
-                    Approved Selling Rate ({formatINRFromPair(cpf12.approvedSellingRatePaise, cpf12.approvedSellingRate)}) exceeds MRP ({formatINRFromPair(cpf12.mrpPaise, cpf12.mrp)}). Billing is automatically blocked (`422 SELLING_RATE_EXCEEDS_MRP`) until an authorized admin corrects and approves MRP / Selling Rate.
-                  </p>
+          {exceedingMrpItems.length > 0 && (
+            <div className="space-y-2">
+              {exceedingMrpItems.map((flaggedItem) => (
+                <div key={flaggedItem._id} className="rounded-lg border-2 border-rose-300 bg-rose-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <ShieldAlert className="w-6 h-6 text-rose-700 shrink-0 mt-0.5" />
+                    <div>
+                      <h3 className="text-sm font-extrabold text-rose-950">
+                        MRP Discrepancy Flagged: {flaggedItem.code} — {flaggedItem.name}
+                      </h3>
+                      <p className="text-xs text-rose-800 mt-0.5">
+                        Tax-inclusive package selling rate ({formatINRFromPair(flaggedItem.sellingRateInclGstPerPackagePaise ?? flaggedItem.approvedSellingRatePaise, flaggedItem.approvedSellingRate)} / {flaggedItem.packageType || 'Pkg'}) exceeds package MRP ({formatINRFromPair(flaggedItem.mrpPerPackagePaise ?? flaggedItem.mrpPaise, flaggedItem.mrp)}). Billing is dynamically blocked (<code>422 SELLING_RATE_EXCEEDS_MRP</code>) until MRP or Selling Rate is corrected.
+                      </p>
+                    </div>
+                  </div>
+                  {canManagePricing && (
+                    <button type="button" onClick={() => openApproveModal(flaggedItem)} className="erp-btn-primary text-xs shrink-0">
+                      Resolve {flaggedItem.code}
+                    </button>
+                  )}
                 </div>
-              </div>
-              {canManagePricing && (
-                <button type="button" onClick={() => openApproveModal(cpf12)} className="erp-btn-primary text-xs shrink-0">
-                  Resolve {cpf12.code}
-                </button>
-              )}
+              ))}
             </div>
           )}
 
@@ -147,10 +157,10 @@ export const ErpProductReviewPage: React.FC = () => {
               <table className="w-full text-left erp-table">
                 <thead>
                   <tr>
-                    <th>SKU / Product</th>
+                    <th>SKU / Product &amp; Pack</th>
                     <th>Company</th>
-                    <th className="text-right">MRP</th>
-                    <th className="text-right">Selling Rate</th>
+                    <th className="text-right">MRP / Pkg</th>
+                    <th className="text-right">Selling Rate / Pkg</th>
                     <th>GST / HSN</th>
                     <th>Flags & Billing Errors</th>
                     <th>Action</th>
@@ -161,17 +171,31 @@ export const ErpProductReviewPage: React.FC = () => {
                     const flags: string[] = item.adminReviewFlags || [];
                     const errs: string[] = item.billingErrors || [];
                     const isDiscrepancy = flags.includes('SELLING_RATE_EXCEEDS_MRP');
+                    const pkgLabel = item.packageType || 'Bag';
                     return (
                       <tr key={item._id} className={isDiscrepancy ? 'bg-rose-50/80' : ''}>
                         <td>
                           <Link to={`/erp/products/${item._id}`} className="font-bold text-blue-900 hover:underline">
                             {item.code} — {item.name}
                           </Link>
+                          <div className="text-[11px] text-slate-500">
+                            {pkgLabel} ({item.packSize || 1} {item.unit || item.baseStockUnit})
+                          </div>
                         </td>
                         <td className="text-xs">{item.company || '—'}</td>
-                        <td className="text-right font-semibold">{formatINRFromPair(item.mrpPaise, item.mrp)}</td>
+                        <td className="text-right font-semibold">
+                          {formatINRFromPair(item.mrpPerPackagePaise ?? item.mrpPaise, item.mrp)}
+                          <div className="text-[10px] text-slate-500">/ {pkgLabel}</div>
+                        </td>
                         <td className={`text-right font-bold ${isDiscrepancy ? 'text-rose-700' : ''}`}>
-                          {item.approvedSellingRate != null ? formatINRFromPair(item.approvedSellingRatePaise, item.approvedSellingRate) : 'Missing'}
+                          {item.approvedSellingRate != null ? (
+                            <>
+                              {formatINRFromPair(item.sellingRatePerPackagePaise ?? item.approvedSellingRatePaise, item.approvedSellingRate)}
+                              <div className="text-[10px] font-normal text-slate-500">
+                                / {pkgLabel} ({item.gstInclusive !== false ? 'GST Incl.' : 'GST Excl.'})
+                              </div>
+                            </>
+                          ) : 'Missing'}
                         </td>
                         <td className="text-xs">
                           <p>{item.gstRate ?? 0}% · {item.hsnCode || 'Missing HSN'}</p>
@@ -220,12 +244,19 @@ export const ErpProductReviewPage: React.FC = () => {
         <form onSubmit={handleSavePricing} className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="text-xs font-bold text-slate-700">MRP (₹) *</label>
+              <label className="text-xs font-bold text-slate-700">MRP / {editItem?.packageType || 'Package'} (₹) *</label>
               <input type="number" required step="0.01" min="0.01" value={pForm.mrp} onChange={(e) => setPForm({ ...pForm, mrp: e.target.value })} className="erp-input mt-1" />
             </div>
             <div>
-              <label className="text-xs font-bold text-slate-700">Approved Selling Rate (₹) *</label>
+              <label className="text-xs font-bold text-slate-700">Selling Rate / {editItem?.packageType || 'Package'} (₹) *</label>
               <input type="number" required step="0.01" min="0.01" value={pForm.approvedSellingRate} onChange={(e) => setPForm({ ...pForm, approvedSellingRate: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-slate-700">Selling Tax Basis</label>
+              <select value={pForm.gstInclusive ? 'inclusive' : 'exclusive'} onChange={(e) => setPForm({ ...pForm, gstInclusive: e.target.value === 'inclusive' })} className="erp-input mt-1">
+                <option value="inclusive">GST Inclusive (Matches MRP)</option>
+                <option value="exclusive">GST Exclusive (+ GST added at bill)</option>
+              </select>
             </div>
             <div>
               <label className="text-xs font-bold text-slate-700">Max Farmer Disc %</label>

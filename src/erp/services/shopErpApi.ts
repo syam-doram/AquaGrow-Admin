@@ -411,4 +411,38 @@ export const shopErpApi = {
 
   getReportOperatingProfit: (params?: { month?: string; from?: string; to?: string }) =>
     erpGet<any>(`/shop/reports/operating-profit${buildQs(params)}`),
+
+  // ── Phase 4B: Cascading Stock Inward, Multi-Product Invoices, PO Reconciliation & Wholesale Analysis ──
+  getStockInwardBootstrap: () =>
+    erpGet<{ suppliers: any[]; companies: any[]; products: any[] }>('/shop/stock-inward/bootstrap'),
+  listPendingPurchaseOrders: (supplierId?: string) =>
+    erpGet<any[]>(`/shop/stock-inward/pending-pos${buildQs(supplierId ? { supplierId } : undefined)}`),
+  listSupplierInvoices: (params?: {
+    purchaseOrderId?: string;
+    supplierId?: string;
+    reviewStatus?: string;
+    reconciliationStatus?: string;
+    from?: string;
+    to?: string;
+  }) => erpGet<any[]>(`/shop/stock-inward/invoices${buildQs(params)}`),
+  getSupplierInvoice: (id: string) =>
+    erpGet<any>(`/shop/stock-inward/invoices/${id}`),
+  resolveSupplierInvoice: (id: string, body: { resolutions: any[]; adminResolutionNotes?: string }) =>
+    erpMutate<any>(`/shop/stock-inward/invoices/${id}/resolve`, 'POST', body),
+  postSupplierInvoiceGrn: (id: string, notes?: string) =>
+    erpMutate<any>(`/shop/stock-inward/invoices/${id}/post-grn`, 'POST', { notes }),
+  rejectSupplierInvoice: (id: string, reason: string) =>
+    erpMutate<any>(`/shop/stock-inward/invoices/${id}/reject`, 'POST', { reason }),
+  getReportWholesaleAnalysis: (params?: {
+    from?: string;
+    to?: string;
+    supplierId?: string;
+    companyId?: string;
+    category?: string;
+    reconciliationStatus?: string;
+    q?: string;
+    page?: number;
+    limit?: number;
+    paginate?: boolean;
+  }) => erpGet<any>(`/shop/reports/wholesale-analysis${buildQs(params)}`),
 };
