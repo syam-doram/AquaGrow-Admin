@@ -46,6 +46,8 @@ export const ErpPurchasesPage: React.FC = () => {
   const [poDetail, setPoDetail] = useState<any>(null);
   const [poLogistics, setPoLogistics] = useState<any>(null);
   const [logisticsOpen, setLogisticsOpen] = useState(false);
+  const [logisticsError, setLogisticsError] = useState<string | null>(null);
+  const [logKey, setLogKey] = useState('');
   const [logForm, setLogForm] = useState({
     ownership: 'hired' as 'own' | 'hired',
     vehicleType: 'lorry',
@@ -289,6 +291,7 @@ export const ErpPurchasesPage: React.FC = () => {
     if (!selectedPo || saving) return;
     setSaving(true);
     setError(null);
+    setLogisticsError(null);
     try {
       const hasExisting = (poLogistics?.shipments || []).length > 0;
       const body: Record<string, any> = {
@@ -302,6 +305,7 @@ export const ErpPurchasesPage: React.FC = () => {
         shopUnloadingLocation: logForm.shopUnloadingLocation.trim(),
         logisticsStatus: logForm.logisticsStatus,
         notes: logForm.notes.trim() || undefined,
+        ...(logKey ? { idempotencyKey: logKey } : {}),
       };
       if (isFinancial) {
         if (Number(logForm.freightCost) > 0) body.freightCost = Number(logForm.freightCost);
@@ -330,11 +334,17 @@ export const ErpPurchasesPage: React.FC = () => {
           ],
         }));
       }
+      setLogisticsError(null);
       setLogisticsOpen(false);
       setSuccess(`Logistics stage (${logForm.logisticsStatus}) saved cleanly. Stock updates ONLY on accepted GRN.`);
       await Promise.all([loadAll(), inspectPo(selectedPo)]);
     } catch (err) {
-      setError(formatErpError(err));
+      const msg = formatErpError(err);
+      setLogisticsError(msg);
+      setError(msg);
+      shopErpApi.getPurchaseLogistics(selectedPo._id).then((fresh) => {
+        if (fresh) setPoLogistics(fresh);
+      }).catch(() => null);
     } finally {
       setSaving(false);
     }
@@ -704,6 +714,8 @@ export const ErpPurchasesPage: React.FC = () => {
                             paymentMethod: 'Cash',
                             notes: s?.notes || '',
                           });
+                          setLogisticsError(null);
+                          setLogKey(generateIdempotencyKey('log'));
                           setLogisticsOpen(true);
                         }}
                         className="erp-btn-secondary text-xs py-1 px-2"
@@ -1387,8 +1399,9 @@ export const ErpPurchasesPage: React.FC = () => {
       )}
 
       {/* Vehicle & Purchase Logistics Modal */}
-      <ErpModal open={logisticsOpen} onClose={() => setLogisticsOpen(false)} title={`Vehicle & Logistics — ${poDetail?.poNumber || ''}`} size="lg">
+      <ErpModal open={logisticsOpen} onClose={() => { setLogisticsOpen(false); setLogisticsError(null); }} title={`Vehicle & Logistics — ${poDetail?.poNumber || ''}`} size="lg">
         <form onSubmit={handleSaveLogistics} className="space-y-3 text-xs">
+          {logisticsError && <ErpErrorBanner message={logisticsError} onDismiss={() => setLogisticsError(null)} />}
           <div className="p-2.5 rounded bg-blue-50 border border-blue-200 text-blue-900">
             Arrival &amp; unloading updates logistics status only — batch stock increases strictly when an accepted GRN is recorded.
           </div>
