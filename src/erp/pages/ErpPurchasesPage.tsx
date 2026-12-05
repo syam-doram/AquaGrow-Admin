@@ -4,7 +4,8 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
-import { formatDateDMY, formatErpError, formatINRFromPair, generateIdempotencyKey } from '../utils/formatters';
+import { formatDateDMY, formatErpError, formatINR, formatINRFromPair, generateIdempotencyKey, getIstDateKey } from '../utils/formatters';
+import { SupplierInvoiceReconcilePanel } from '../components/SupplierInvoiceReconcilePanel';
 import {
   ErpConfirmDialog,
   ErpEmptyState,
@@ -26,10 +27,11 @@ export const ErpPurchasesPage: React.FC = () => {
   const canLogistics = hasErpPermission(user?.role, 'purchases:logistics:manage', user?.backendRole);
   const canExpenses = isFinancial && hasErpPermission(user?.role, 'purchases:expenses', user?.backendRole);
 
-  const [tab, setTab] = useState<'pos' | 'receipts'>('pos');
+  const [tab, setTab] = useState<'pos' | 'invoices' | 'receipts'>('pos');
   const [statusFilter, setStatusFilter] = useState('');
   const [pos, setPos] = useState<any[]>([]);
   const [pendingReceipts, setPendingReceipts] = useState<any[]>([]);
+  const [openInvoicesCount, setOpenInvoicesCount] = useState(0);
   const [suppliers, setSuppliers] = useState<any[]>([]);
   const [companies, setCompanies] = useState<any[]>([]);
   const [deals, setDeals] = useState<any[]>([]);
@@ -75,9 +77,22 @@ export const ErpPurchasesPage: React.FC = () => {
     paymentType: 'credit',
     paymentTermsDays: '30',
     orderDiscountPercent: '0',
+    orderDate: getIstDateKey(),
     expectedDeliveryDate: '',
     notes: '',
-    items: [{ productId: '', orderedQty: '10', freeQty: '0', rate: '', gstPercent: '0', discountPercent: '0' }],
+    items: [
+      {
+        companyId: '',
+        category: '',
+        productId: '',
+        orderedPackages: '10',
+        freeQty: '0',
+        rate: '',
+        gstPercent: '0',
+        discountPercent: '0',
+        taxBasis: 'exclusive' as 'exclusive' | 'inclusive',
+      },
+    ],
   });
 
   // Dispatch modal
@@ -117,13 +132,14 @@ export const ErpPurchasesPage: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const [poRes, recRes, supRes, compRes, dealRes, prodRes] = await Promise.allSettled([
+      const [poRes, recRes, supRes, compRes, dealRes, prodRes, invRes] = await Promise.allSettled([
         shopErpApi.listPurchaseOrders({ status: statusFilter || undefined }),
         isFinancial && tab === 'receipts' ? shopErpApi.listPendingCostingReceipts() : Promise.resolve([]),
         shopErpApi.listSuppliers({ isActive: 'true' }),
         shopErpApi.listCompanies({ isActive: 'true' }),
         shopErpApi.listCompanyDeals({ status: 'active' }),
         shopErpApi.listProducts({ isActive: 'true' }),
+        shopErpApi.listSupplierInvoices(),
       ]);
       if (poRes.status === 'fulfilled') setPos(Array.isArray(poRes.value) ? poRes.value : []);
       else setError(formatErpError(poRes.reason));
@@ -133,6 +149,13 @@ export const ErpPurchasesPage: React.FC = () => {
       if (compRes.status === 'fulfilled') setCompanies(Array.isArray(compRes.value) ? compRes.value : compRes.value?.items || []);
       if (dealRes.status === 'fulfilled') setDeals(Array.isArray(dealRes.value) ? dealRes.value : []);
       if (prodRes.status === 'fulfilled') setProducts(Array.isArray(prodRes.value) ? prodRes.value : prodRes.value?.items || []);
+      if (invRes.status === 'fulfilled' && Array.isArray(invRes.value)) {
+        setOpenInvoicesCount(
+          invRes.value.filter((iv: any) =>
+            ['PENDING_REVIEW', 'DISCREPANCY_REVIEW', 'RESOLVED_READY_TO_POST'].includes(iv.reviewStatus)
+          ).length
+        );
+      }
     } catch (err) {
       setError(formatErpError(err));
     } finally {
@@ -174,17 +197,22 @@ export const ErpPurchasesPage: React.FC = () => {
         await inspectPo(updated);
       } else {
         const cleanItems = poForm.items
-          .filter((it) => it.productId && Number(it.orderedQty) > 0)
+          .filter((it) => it.productId && Number(it.orderedPackages) > 0)
           .map((it) => ({
+            companyId: it.companyId || poForm.companyId || undefined,
+            category: it.category || undefined,
             productId: it.productId,
-            orderedQty: Number(it.orderedQty),
+            orderedPackages: Number(it.orderedPackages),
+            orderedQty: Number(it.orderedPackages),
             freeQty: Number(it.freeQty || 0),
+            ratePerPackage: isFinancial && it.rate !== '' ? Number(it.rate) : undefined,
             rate: isFinancial && it.rate !== '' ? Number(it.rate) : undefined,
             gstPercent: isFinancial ? Number(it.gstPercent || 0) : 0,
             discountPercent: isFinancial ? Number(it.discountPercent || 0) : 0,
+            taxBasis: it.taxBasis || 'exclusive',
           }));
         if (!cleanItems.length) {
-          setError('Add at least one valid product line with positive quantity.');
+          setError('Add at least one valid product line with positive ordered packages.');
           setSaving(false);
           return;
         }
@@ -197,6 +225,7 @@ export const ErpPurchasesPage: React.FC = () => {
             paymentType: poForm.paymentType,
             paymentTermsDays: Number(poForm.paymentTermsDays || 0),
             orderDiscountPercent: isFinancial ? Number(poForm.orderDiscountPercent || 0) : 0,
+            orderDate: poForm.orderDate || undefined,
             expectedDeliveryDate: poForm.expectedDeliveryDate || undefined,
             notes: poForm.notes,
             items: cleanItems,
@@ -479,9 +508,22 @@ export const ErpPurchasesPage: React.FC = () => {
                     paymentType: 'credit',
                     paymentTermsDays: '30',
                     orderDiscountPercent: '0',
+                    orderDate: getIstDateKey(),
                     expectedDeliveryDate: '',
                     notes: '',
-                    items: [{ productId: products[0]?._id || '', orderedQty: '10', freeQty: '0', rate: '', gstPercent: '0', discountPercent: '0' }],
+                    items: [
+                      {
+                        companyId: products[0]?.companyId ? String(products[0].companyId) : '',
+                        category: products[0]?.category || '',
+                        productId: products[0]?._id || '',
+                        orderedPackages: '10',
+                        freeQty: '0',
+                        rate: '',
+                        gstPercent: String(products[0]?.gstRate ?? 0),
+                        discountPercent: '0',
+                        taxBasis: (products[0]?.rateTaxBasis as 'exclusive' | 'inclusive') || 'exclusive',
+                      },
+                    ],
                   });
                   setPoModalOpen(true);
                 }}
@@ -498,9 +540,12 @@ export const ErpPurchasesPage: React.FC = () => {
       {success && <ErpSuccessBanner message={success} onDismiss={() => setSuccess(null)} />}
 
       <div className="erp-card p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <button type="button" onClick={() => setTab('pos')} className={`px-3 py-1.5 rounded-md text-xs font-bold cursor-pointer ${tab === 'pos' ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-700'}`}>
             Purchase Orders ({pos.length})
+          </button>
+          <button type="button" onClick={() => setTab('invoices')} className={`px-3 py-1.5 rounded-md text-xs font-bold cursor-pointer ${tab === 'invoices' ? 'bg-blue-700 text-white' : 'bg-amber-50 text-amber-900 border border-amber-200'}`}>
+            Supplier Invoices &amp; Reconciliation ({openInvoicesCount} Pending Review)
           </button>
           <button type="button" onClick={() => setTab('receipts')} className={`px-3 py-1.5 rounded-md text-xs font-bold cursor-pointer ${tab === 'receipts' ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-700'}`}>
             Direct Receipts Pending Costing ({pendingReceipts.length})
@@ -586,10 +631,16 @@ export const ErpPurchasesPage: React.FC = () => {
               <>
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-3">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-base font-bold text-slate-900 font-mono">{poDetail.poNumber}</h3>
                       <ErpStatusBadge status={poDetail.status} />
                       <ErpStatusBadge status={poDetail.purchaseType || 'owned'} />
+                      {poDetail.reconciliationStatus && (
+                        <ErpStatusBadge
+                          status={poDetail.reconciliationStatus === 'Discrepancy' ? 'rejected' : poDetail.reconciliationStatus === 'Completed' ? 'received' : 'partial'}
+                          label={`Recon: ${poDetail.reconciliationStatus}`}
+                        />
+                      )}
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5">
                       Supplier: {poDetail.supplierId?.name || poDetail.supplierName} · Invoice: {poDetail.supplierInvoiceNumber || 'Pending'}
@@ -702,27 +753,41 @@ export const ErpPurchasesPage: React.FC = () => {
                   <table className="w-full text-left erp-table">
                     <thead>
                       <tr>
-                        <th>Product</th>
-                        <th className="text-right">Ordered</th>
+                        <th>Product / Brand / Pack</th>
+                        <th className="text-right">Ord Pkgs</th>
+                        <th className="text-right">Recd</th>
+                        <th className="text-right">Pend</th>
                         <th className="text-right">Free</th>
-                        <th className="text-right">Received</th>
-                        {isFinancial && <th className="text-right">Rate / Line Total</th>}
+                        {isFinancial && <th className="text-right">Agreed Rate/Pkg → Total</th>}
                       </tr>
                     </thead>
                     <tbody>
-                      {(poDetail.items || []).map((it: any, idx: number) => (
-                        <tr key={idx}>
-                          <td className="font-semibold text-xs">{it.productName}</td>
-                          <td className="text-right">{it.orderedQty}</td>
-                          <td className="text-right text-emerald-700">{it.freeQty || 0}</td>
-                          <td className="text-right font-bold">{it.receivedQty || 0}</td>
-                          {isFinancial && (
-                            <td className="text-right text-xs">
-                              {formatINRFromPair(it.ratePaise, it.rate)} → <strong>{formatINRFromPair(it.totalAmountPaise, it.totalAmount)}</strong>
+                      {(poDetail.items || []).map((it: any, idx: number) => {
+                        const ord = Number(it.orderedPackages ?? it.orderedQty ?? 0);
+                        const rec = Number(it.receivedPackages ?? it.receivedQty ?? 0);
+                        const pend = Math.max(0, Math.round((ord - rec) * 1000) / 1000);
+                        return (
+                          <tr key={idx}>
+                            <td className="text-xs">
+                              <p className="font-bold text-slate-900">{it.productName}</p>
+                              <p className="text-[11px] text-slate-500">
+                                {it.brandName || '—'} · {it.category || 'Product'} ·{' '}
+                                <strong>{it.packageType || 'Bag'}</strong> ({it.packSize || 1} {it.measurementUnit || it.unit})
+                              </p>
                             </td>
-                          )}
-                        </tr>
-                      ))}
+                            <td className="text-right font-mono">{ord}</td>
+                            <td className="text-right font-mono font-bold">{rec}</td>
+                            <td className="text-right font-mono text-amber-800">{pend}</td>
+                            <td className="text-right text-emerald-700 font-mono">{it.freeQty || 0}</td>
+                            {isFinancial && (
+                              <td className="text-right text-xs font-mono">
+                                {formatINRFromPair(it.ratePerPackagePaise ?? it.ratePaise, it.ratePerPackage ?? it.rate)} →{' '}
+                                <strong>{formatINRFromPair(it.totalAmountPaise, it.totalAmount)}</strong>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -807,6 +872,16 @@ export const ErpPurchasesPage: React.FC = () => {
             )}
           </div>
         </div>
+      ) : tab === 'invoices' ? (
+        <SupplierInvoiceReconcilePanel
+          isFinancial={isFinancial}
+          canReceive={canReceive}
+          selectedPoIdFilter={selectedPo?._id}
+          onInvoiceUpdated={() => {
+            void loadAll();
+            if (selectedPo) void inspectPo(selectedPo);
+          }}
+        />
       ) : (
         <div className="erp-card overflow-hidden">
           {!isFinancial ? (
@@ -888,6 +963,10 @@ export const ErpPurchasesPage: React.FC = () => {
               </select>
             </div>
             <div>
+              <label className="text-xs font-bold text-slate-700">Order Date *</label>
+              <input type="date" required value={poForm.orderDate} onChange={(e) => setPoForm({ ...poForm, orderDate: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div>
               <label className="text-xs font-bold text-slate-700">Expected Delivery Date</label>
               <input type="date" value={poForm.expectedDeliveryDate} onChange={(e) => setPoForm({ ...poForm, expectedDeliveryDate: e.target.value })} className="erp-input mt-1" />
             </div>
@@ -895,70 +974,125 @@ export const ErpPurchasesPage: React.FC = () => {
 
           <div className="space-y-2 border border-slate-200 rounded-lg p-3 bg-slate-50">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase text-slate-700">PO Products</span>
+              <span className="text-xs font-bold uppercase text-slate-700">PO Products (Package Quantities &amp; Agreed Rate / Package)</span>
               <button
                 type="button"
                 onClick={() =>
                   setPoForm((p) => ({
                     ...p,
-                    items: [...p.items, { productId: products[0]?._id || '', orderedQty: '1', freeQty: '0', rate: '', gstPercent: '0', discountPercent: '0' }],
+                    items: [
+                      ...p.items,
+                      {
+                        companyId: p.companyId || '',
+                        category: '',
+                        productId: products[0]?._id || '',
+                        orderedPackages: '1',
+                        freeQty: '0',
+                        rate: '',
+                        gstPercent: String(products[0]?.gstRate ?? 0),
+                        discountPercent: '0',
+                        taxBasis: (products[0]?.rateTaxBasis as 'exclusive' | 'inclusive') || 'exclusive',
+                      },
+                    ],
                   }))
                 }
                 className="text-xs font-bold text-blue-700 hover:underline cursor-pointer"
               >
-                + Add Line
+                + Add Product Line
               </button>
             </div>
-            {poForm.items.map((line, idx) => (
-              <div key={idx} className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-center bg-white p-2 rounded border border-slate-200">
-                <select
-                  value={line.productId}
-                  onChange={(e) => {
-                    const next = [...poForm.items];
-                    next[idx].productId = e.target.value;
-                    setPoForm({ ...poForm, items: next });
-                  }}
-                  className="erp-input text-xs sm:col-span-2"
-                >
-                  <option value="">-- Product --</option>
-                  {products.map((p) => <option key={p._id} value={p._id}>{p.code} — {p.name}</option>)}
-                </select>
-                <input
-                  type="number"
-                  min="0.01"
-                  step="0.01"
-                  placeholder="Qty"
-                  value={line.orderedQty}
-                  onChange={(e) => {
-                    const next = [...poForm.items];
-                    next[idx].orderedQty = e.target.value;
-                    setPoForm({ ...poForm, items: next });
-                  }}
-                  className="erp-input text-xs"
-                />
-                <input
-                  type="number"
-                  min="0"
-                  placeholder="Free Qty"
-                  value={line.freeQty}
-                  onChange={(e) => {
-                    const next = [...poForm.items];
-                    next[idx].freeQty = e.target.value;
-                    setPoForm({ ...poForm, items: next });
-                  }}
-                  className="erp-input text-xs"
-                />
-                {isFinancial && (
-                  <>
+            {poForm.items.map((line, idx) => {
+              const filteredProds = products.filter((p) => {
+                if (line.companyId) {
+                  const selComp = companies.find((c) => c._id === line.companyId);
+                  const matchesComp =
+                    String(p.companyId || '') === line.companyId ||
+                    String(p.brandId || '') === line.companyId ||
+                    (selComp?.name && String(p.company || '').toLowerCase() === selComp.name.toLowerCase());
+                  if (!matchesComp) return false;
+                }
+                if (line.category && p.category !== line.category) return false;
+                return true;
+              });
+              const selProd = products.find((p) => p._id === line.productId);
+              const qtyNum = Number(line.orderedPackages || 0);
+              const rateNum = Number(line.rate || 0);
+              const discNum = Number(line.discountPercent || 0);
+              const gstNum = Number(line.gstPercent || 0);
+              const netRate = rateNum * (1 - discNum / 100);
+              const estLineTotal =
+                line.taxBasis === 'inclusive'
+                  ? qtyNum * netRate
+                  : qtyNum * netRate * (1 + gstNum / 100);
+              return (
+                <div key={idx} className="space-y-2 bg-white p-2.5 rounded border border-slate-200">
+                  <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-center">
+                    <select
+                      value={line.companyId}
+                      onChange={(e) => {
+                        const next = [...poForm.items];
+                        next[idx].companyId = e.target.value;
+                        next[idx].productId = '';
+                        setPoForm({ ...poForm, items: next });
+                      }}
+                      className="erp-input text-xs"
+                    >
+                      <option value="">All Brands</option>
+                      {companies.map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}
+                    </select>
+                    <select
+                      value={line.category}
+                      onChange={(e) => {
+                        const next = [...poForm.items];
+                        next[idx].category = e.target.value;
+                        next[idx].productId = '';
+                        setPoForm({ ...poForm, items: next });
+                      }}
+                      className="erp-input text-xs"
+                    >
+                      <option value="">All Categories</option>
+                      {['Feed', 'Medicine', 'Mineral', 'Probiotic', 'Disinfectant', 'Chemical', 'Equipment', 'IoT', 'Packaging', 'Other'].map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                    <select
+                      required
+                      value={line.productId}
+                      onChange={(e) => {
+                        const prod = products.find((p) => p._id === e.target.value);
+                        const next = [...poForm.items];
+                        next[idx].productId = e.target.value;
+                        if (prod) {
+                          next[idx].category = prod.category || next[idx].category;
+                          next[idx].gstPercent = String(prod.gstRate ?? 0);
+                          next[idx].taxBasis = (prod.rateTaxBasis as 'exclusive' | 'inclusive') || 'exclusive';
+                        }
+                        setPoForm({ ...poForm, items: next });
+                      }}
+                      className="erp-input text-xs sm:col-span-3"
+                    >
+                      <option value="">-- Select Product --</option>
+                      {filteredProds.map((p) => (
+                        <option key={p._id} value={p._id}>
+                          {p.code} — {p.name} ({p.packageType || 'Bag'} · {p.packSize || 1} {p.unit || p.baseStockUnit})
+                        </option>
+                      ))}
+                    </select>
+                    <div className="text-[11px] font-semibold text-blue-900 bg-blue-50 px-2 py-1 rounded text-center">
+                      {selProd ? `${selProd.packageType || 'Bag'} (${selProd.packSize || 1} ${selProd.unit || selProd.baseStockUnit})` : 'Package'}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-center">
                     <input
+                      required
                       type="number"
-                      min="0"
+                      min="0.01"
                       step="0.01"
-                      placeholder="Rate ₹"
-                      value={line.rate}
+                      placeholder="Ord Pkgs *"
+                      value={line.orderedPackages}
                       onChange={(e) => {
                         const next = [...poForm.items];
-                        next[idx].rate = e.target.value;
+                        next[idx].orderedPackages = e.target.value;
                         setPoForm({ ...poForm, items: next });
                       }}
                       className="erp-input text-xs"
@@ -966,21 +1100,80 @@ export const ErpPurchasesPage: React.FC = () => {
                     <input
                       type="number"
                       min="0"
-                      max="100"
-                      step="0.1"
-                      placeholder="Disc %"
-                      value={line.discountPercent}
+                      placeholder="Free Pkgs"
+                      value={line.freeQty}
                       onChange={(e) => {
                         const next = [...poForm.items];
-                        next[idx].discountPercent = e.target.value;
+                        next[idx].freeQty = e.target.value;
                         setPoForm({ ...poForm, items: next });
                       }}
                       className="erp-input text-xs"
                     />
-                  </>
+                    {isFinancial && (
+                      <>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          placeholder="Rate/Pkg ₹"
+                          value={line.rate}
+                          onChange={(e) => {
+                            const next = [...poForm.items];
+                            next[idx].rate = e.target.value;
+                            setPoForm({ ...poForm, items: next });
+                          }}
+                          className="erp-input text-xs"
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.5"
+                          placeholder="GST %"
+                          value={line.gstPercent}
+                          onChange={(e) => {
+                            const next = [...poForm.items];
+                            next[idx].gstPercent = e.target.value;
+                            setPoForm({ ...poForm, items: next });
+                          }}
+                          className="erp-input text-xs"
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.1"
+                          placeholder="Disc %"
+                          value={line.discountPercent}
+                          onChange={(e) => {
+                            const next = [...poForm.items];
+                            next[idx].discountPercent = e.target.value;
+                            setPoForm({ ...poForm, items: next });
+                          }}
+                          className="erp-input text-xs"
+                        />
+                        <div className="text-right font-mono text-xs font-bold text-slate-800">
+                          {formatINR(estLineTotal)}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            {isFinancial && (
+              <div className="flex justify-end text-xs font-bold text-blue-950 pt-1">
+                Estimated Order Total:{' '}
+                {formatINR(
+                  poForm.items.reduce((sum, line) => {
+                    const q = Number(line.orderedPackages || 0);
+                    const r = Number(line.rate || 0) * (1 - Number(line.discountPercent || 0) / 100);
+                    const g = Number(line.gstPercent || 0);
+                    return sum + (line.taxBasis === 'inclusive' ? q * r : q * r * (1 + g / 100));
+                  }, 0)
                 )}
               </div>
-            ))}
+            )}
           </div>
 
           <div className="flex justify-end gap-2 pt-2">

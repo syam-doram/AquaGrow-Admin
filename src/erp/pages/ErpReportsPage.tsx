@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { BarChart3, Download, Lock, Printer, RefreshCw } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -212,6 +213,11 @@ export const ErpReportsPage: React.FC = () => {
         breadcrumbs={[{ label: 'KAKATIYA AQUA NEEDS' }, { label: 'Reports' }]}
         actions={
           <div className="flex items-center gap-2 flex-wrap">
+            {canProfit && canPurchasesReport && (
+              <Link to="/erp/wholesale-analysis" className="erp-btn-secondary">
+                <Lock size={13} /> Wholesale Purchase Analysis
+              </Link>
+            )}
             <button type="button" onClick={handleExportCsv} className="erp-btn-secondary">
               <Download size={14} /> Export CSV
             </button>

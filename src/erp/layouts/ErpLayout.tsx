@@ -51,6 +51,7 @@ const ICON_BY_PATH: Record<string, React.FC<{ size?: number; className?: string 
   '/erp/products/review': FileWarning,
   '/erp/purchases': ShoppingBag,
   '/erp/purchase-calendar': CalendarRange,
+  '/erp/wholesale-analysis': BarChart3,
   '/erp/inventory': Boxes,
   '/erp/farmers': Users,
   '/erp/cultures': Sprout,

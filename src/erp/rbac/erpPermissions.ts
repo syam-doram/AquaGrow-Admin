@@ -252,6 +252,7 @@ export const ERP_ROUTE_RULES: ErpNavRule[] = [
   { path: '/erp/products/review', labelKey: 'nav.productReview', section: 'catalog', requiredPermissions: ['products:view'] },
   { path: '/erp/purchases', labelKey: 'nav.purchases', section: 'procurement', requiredPermissions: ['purchases:view'] },
   { path: '/erp/purchase-calendar', labelKey: 'nav.purchaseCalendar', section: 'procurement', requiredPermissions: ['purchases:view'] },
+  { path: '/erp/wholesale-analysis', labelKey: 'nav.wholesaleAnalysis', section: 'procurement', requiredPermissions: ['purchases:rates:view', 'finance:profit:view'], requireFinancial: true },
   { path: '/erp/inventory', labelKey: 'nav.inventory', section: 'procurement', requiredPermissions: ['products:view'] },
   { path: '/erp/farmers', labelKey: 'nav.farmers', section: 'sales', requiredPermissions: ['farmers:view'] },
   { path: '/erp/cultures', labelKey: 'nav.cultures', section: 'sales', requiredPermissions: ['cultures:manage'] },

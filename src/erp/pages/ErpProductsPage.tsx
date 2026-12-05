@@ -45,6 +45,8 @@ export const ErpProductsPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [idempKey, setIdempKey] = useState('');
 
+  const PACKAGE_TYPES = ['Bag', 'Bottle', 'Packet', 'Box', 'Can', 'Piece'] as const;
+
   const blankForm = {
     name: '',
     code: '',
@@ -53,9 +55,11 @@ export const ErpProductsPage: React.FC = () => {
     brandId: '',
     subcategory: '',
     category: 'Medicine',
-    baseStockUnit: 'kg',
+    packageType: 'Bag' as string,
     packSize: '1',
     unit: 'kg',
+    baseStockUnit: 'kg',
+    allowLooseSale: false,
     minStockAlert: '10',
     mrp: '',
     approvedSellingRate: '',
@@ -144,9 +148,11 @@ export const ErpProductsPage: React.FC = () => {
       brandId: p.brandId ? String(p.brandId) : '',
       subcategory: p.subcategory || p.productType || '',
       category: p.category || 'Medicine',
-      baseStockUnit: p.baseStockUnit || 'kg',
+      packageType: p.packageType || 'Bag',
       packSize: p.packSize != null ? String(p.packSize) : '1',
       unit: p.unit || p.baseStockUnit || 'kg',
+      baseStockUnit: p.baseStockUnit || 'kg',
+      allowLooseSale: Boolean(p.allowLooseSale),
       minStockAlert: p.minStockAlert != null ? String(p.minStockAlert) : '10',
       mrp: p.mrp != null ? String(p.mrp) : '',
       approvedSellingRate: p.approvedSellingRate != null ? String(p.approvedSellingRate) : '',
@@ -181,17 +187,20 @@ export const ErpProductsPage: React.FC = () => {
     setSaving(true);
     setError(null);
     try {
+      const resolvedCompany = form.company.trim() || companies.find((c) => c._id === form.companyId)?.name || 'Unassigned';
       const payload: Record<string, any> = {
         name: form.name.trim(),
-        code: form.code.trim().toUpperCase(),
-        company: form.company.trim() || companies.find((c) => c._id === form.companyId)?.name || 'Unassigned',
+        code: form.code.trim() ? form.code.trim().toUpperCase() : undefined,
+        company: resolvedCompany,
         companyId: form.companyId || undefined,
         brandId: form.brandId || undefined,
         subcategory: form.subcategory || undefined,
         category: form.category,
-        baseStockUnit: form.baseStockUnit,
+        packageType: form.packageType || 'Bag',
         packSize: form.packSize ? Number(form.packSize) : undefined,
         unit: form.unit || form.baseStockUnit,
+        baseStockUnit: form.baseStockUnit || form.unit || 'kg',
+        allowLooseSale: Boolean(form.allowLooseSale),
         minStockAlert: Number(form.minStockAlert || 0),
         mrp: form.mrp !== '' ? Number(form.mrp) : undefined,
         approvedSellingRate: form.approvedSellingRate !== '' ? Number(form.approvedSellingRate) : undefined,
@@ -224,11 +233,11 @@ export const ErpProductsPage: React.FC = () => {
       }
 
       if (editingId) {
-        await shopErpApi.updateProduct(editingId, payload);
-        setSuccess(`Product "${payload.code} — ${payload.name}" updated.`);
+        const updated = await shopErpApi.updateProduct(editingId, payload);
+        setSuccess(`Product "${updated?.code || payload.code || ''} — ${payload.name}" updated.`);
       } else {
-        await shopErpApi.createProduct(payload, idempKey);
-        setSuccess(`Product "${payload.code} — ${payload.name}" created (0 initial stock; use Purchase GRN or Opening Stock to add batches).`);
+        const created = await shopErpApi.createProduct(payload, idempKey);
+        setSuccess(`Product "${created?.code || ''} — ${payload.name}" created (0 initial stock; use PO -> Stock Inward GRN to add batches).`);
       }
       setModalOpen(false);
       await loadData();
@@ -334,7 +343,10 @@ export const ErpProductsPage: React.FC = () => {
                           </td>
                           <td className="text-xs">
                             <p className="font-bold">{p.stockQuantity ?? 0} {p.baseStockUnit}</p>
-                            <p className="text-[11px] text-slate-500">Pack: {p.packSize || 1} {p.unit || p.baseStockUnit}</p>
+                            <p className="text-[11px] text-slate-500">
+                              <span className="font-semibold text-blue-900">{p.packageType || 'Bag'}</span> · {p.packSize || 1} {p.unit || p.baseStockUnit}
+                              {p.allowLooseSale ? ' · Loose OK' : ''}
+                            </p>
                           </td>
                           <td className="text-right font-semibold">{formatINRFromPair(p.mrpPaise, p.mrp)}</td>
                           <td className="text-right">
@@ -410,15 +422,7 @@ export const ErpProductsPage: React.FC = () => {
         <form onSubmit={handleSave} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="text-xs font-bold text-slate-700">SKU Code *</label>
-              <input required disabled={Boolean(editingId)} value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} className="erp-input mt-1 font-mono" />
-            </div>
-            <div className="sm:col-span-2">
-              <label className="text-xs font-bold text-slate-700">Product Name *</label>
-              <input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="erp-input mt-1" />
-            </div>
-            <div>
-              <label className="text-xs font-bold text-slate-700">Company Master</label>
+              <label className="text-xs font-bold text-slate-700">Company / Brand (Master) *</label>
               <select
                 value={form.companyId}
                 onChange={(e) => {
@@ -427,12 +431,12 @@ export const ErpProductsPage: React.FC = () => {
                 }}
                 className="erp-input mt-1"
               >
-                <option value="">-- Free text / Select --</option>
+                <option value="">-- Select Company / Enter Label --</option>
                 {companies.map((c) => <option key={c._id} value={c._id}>{c.name} ({c.recordType})</option>)}
               </select>
             </div>
             <div>
-              <label className="text-xs font-bold text-slate-700">Company Label *</label>
+              <label className="text-xs font-bold text-slate-700">Company / Brand Label *</label>
               <input required value={form.company} onChange={(e) => setForm({ ...form, company: e.target.value })} className="erp-input mt-1" />
             </div>
             <div>
@@ -442,25 +446,67 @@ export const ErpProductsPage: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="text-xs font-bold text-slate-700">Subcategory</label>
-              <input value={form.subcategory} onChange={(e) => setForm({ ...form, subcategory: e.target.value })} className="erp-input mt-1" />
+              <label className="text-xs font-bold text-slate-700">SKU Code (Optional — Auto if blank)</label>
+              <input disabled={Boolean(editingId)} value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} placeholder="Auto-generated if empty" className="erp-input mt-1 font-mono" />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="text-xs font-bold text-slate-700">Product Name *</label>
+              <input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-slate-700">Package Type *</label>
+              <select
+                required
+                value={form.packageType}
+                onChange={(e) => setForm({ ...form, packageType: e.target.value })}
+                className="erp-input mt-1"
+              >
+                {PACKAGE_TYPES.map((pt) => <option key={pt} value={pt}>{pt}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-bold text-slate-700">Pack Size &amp; Measurement Unit *</label>
+              <div className="grid grid-cols-2 gap-2 mt-1">
+                <input required type="number" step="0.01" min="0.01" value={form.packSize} onChange={(e) => setForm({ ...form, packSize: e.target.value })} placeholder="e.g., 25" className="erp-input" />
+                <select value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} className="erp-input">
+                  <option value="kg">kg</option>
+                  <option value="g">g</option>
+                  <option value="L">L</option>
+                  <option value="ml">ml</option>
+                  <option value="pcs">pcs</option>
+                  <option value="bag">bag</option>
+                  <option value="bottle">bottle</option>
+                  <option value="packet">packet</option>
+                  <option value="box">box</option>
+                  <option value="can">can</option>
+                </select>
+              </div>
             </div>
             <div>
               <label className="text-xs font-bold text-slate-700">Base Stock Unit *</label>
-              <input required value={form.baseStockUnit} onChange={(e) => setForm({ ...form, baseStockUnit: e.target.value })} placeholder="kg / g / L / ml / bottle" className="erp-input mt-1" />
+              <input required value={form.baseStockUnit} onChange={(e) => setForm({ ...form, baseStockUnit: e.target.value })} placeholder="kg / g / L / ml / pcs / bag" className="erp-input mt-1" />
             </div>
             <div>
-              <label className="text-xs font-bold text-slate-700">Pack Size & Label Unit</label>
-              <div className="grid grid-cols-2 gap-2 mt-1">
-                <input type="number" step="0.01" value={form.packSize} onChange={(e) => setForm({ ...form, packSize: e.target.value })} className="erp-input" />
-                <input value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} className="erp-input" placeholder="bag/bottle" />
-              </div>
+              <label className="text-xs font-bold text-slate-700">Subcategory</label>
+              <input value={form.subcategory} onChange={(e) => setForm({ ...form, subcategory: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div className="flex items-end pb-2 sm:col-span-2">
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.allowLooseSale}
+                  onChange={(e) => setForm({ ...form, allowLooseSale: e.target.checked })}
+                />
+                Allow Loose Sale (split {form.packageType || 'Package'} during billing)
+              </label>
             </div>
           </div>
 
-          {/* Pricing & Tax */}
+          {/* Pricing & Tax (Optional at Master Creation) */}
           <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
-            <h4 className="text-xs font-bold uppercase text-slate-700">Pricing, GST & HSN Governance</h4>
+            <h4 className="text-xs font-bold uppercase text-slate-700">
+              Pricing, GST &amp; HSN Governance (Optional at Master Creation — Required Before Billing)
+            </h4>
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div>
                 <label className="text-xs font-bold text-slate-700">MRP (₹)</label>
