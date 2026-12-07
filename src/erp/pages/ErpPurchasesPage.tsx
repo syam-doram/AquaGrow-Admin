@@ -122,6 +122,7 @@ export const ErpPurchasesPage: React.FC = () => {
     notes: '',
   });
   const [allocConfirmOpen, setAllocConfirmOpen] = useState(false);
+  const [allocError, setAllocError] = useState<string | null>(null);
   const [allocMethod, setAllocMethod] = useState<'by_value' | 'by_quantity'>('by_value');
 
   // Costing modal for direct receipts
@@ -454,13 +455,17 @@ export const ErpPurchasesPage: React.FC = () => {
     if (!selectedPo || saving) return;
     setSaving(true);
     setError(null);
+    setAllocError(null);
     try {
       await shopErpApi.allocatePOExpenses(selectedPo._id, { allocationMethod: allocMethod }, generateIdempotencyKey('alloc'));
+      setAllocError(null);
       setAllocConfirmOpen(false);
       setSuccess(`Allocated unallocated expenses pro-rata (${allocMethod}) across PO batches.`);
       await inspectPo(selectedPo);
     } catch (err) {
-      setError(formatErpError(err));
+      const msg = formatErpError(err);
+      setAllocError(msg);
+      setError(msg);
     } finally {
       setSaving(false);
     }
@@ -856,14 +861,40 @@ export const ErpPurchasesPage: React.FC = () => {
                           <button type="button" onClick={() => { setExpKey(generateIdempotencyKey('exp')); setExpOpen(true); }} className="erp-btn-secondary text-xs py-1 px-2">
                             <Plus size={12} /> Add Expense
                           </button>
-                          {(poDetail.expenses || []).some((e: any) => !e.allocatedToBatches) && (
-                            <button type="button" onClick={() => setAllocConfirmOpen(true)} className="erp-btn-primary text-xs py-1 px-2">
-                              Allocate to Batches
-                            </button>
-                          )}
+                          {(poDetail.expenses || []).some((e: any) => !e.allocatedToBatches) && (() => {
+                            const hasReceivedBatches = (poDetail.goodsReceipts || []).some((gr: any) =>
+                              (gr.items || []).some((it: any) => Boolean(it.batchId))
+                            );
+                            return (
+                              <button
+                                type="button"
+                                disabled={!hasReceivedBatches}
+                                title={
+                                  hasReceivedBatches
+                                    ? 'Allocate unallocated PO expenses into received batch landed costs'
+                                    : 'Post a Goods Receipt (GRN) with received stock batches before allocating expenses'
+                                }
+                                onClick={() => {
+                                  setAllocError(null);
+                                  setAllocConfirmOpen(true);
+                                }}
+                                className="erp-btn-primary text-xs py-1 px-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                              >
+                                Allocate to Batches
+                              </button>
+                            );
+                          })()}
                         </div>
                       )}
                     </div>
+                    {(poDetail.expenses || []).some((e: any) => !e.allocatedToBatches) &&
+                      !(poDetail.goodsReceipts || []).some((gr: any) =>
+                        (gr.items || []).some((it: any) => Boolean(it.batchId))
+                      ) && (
+                        <div className="p-2 rounded bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                          Awaiting Goods Receipt (GRN) stock batches: Approve/Order this PO and complete Stock Inward GRN first before allocating transport/freight costs into batch landed cost.
+                        </div>
+                      )}
                     {(poDetail.expenses || []).map((exp: any) => (
                       <div key={exp._id} className="p-2 rounded border border-slate-200 text-xs flex justify-between items-center">
                         <div>
@@ -1358,15 +1389,16 @@ export const ErpPurchasesPage: React.FC = () => {
       </ErpModal>
 
       {/* Allocate Expenses Confirm */}
-      <ErpModal open={allocConfirmOpen} onClose={() => setAllocConfirmOpen(false)} title="Allocate Expenses to Batches" size="md">
+      <ErpModal open={allocConfirmOpen} onClose={() => { setAllocConfirmOpen(false); setAllocError(null); }} title="Allocate Expenses to Batches" size="md">
         <div className="space-y-3">
+          {allocError && <ErpErrorBanner message={allocError} onDismiss={() => setAllocError(null)} />}
           <p className="text-xs text-slate-600">Distribute unallocated PO transport, loading & labour charges into received batch landed costs:</p>
           <select value={allocMethod} onChange={(e) => setAllocMethod(e.target.value as any)} className="erp-input text-xs">
             <option value="by_value">Pro-Rata by Line Value (Recommended)</option>
             <option value="by_quantity">Pro-Rata by Base Quantity</option>
           </select>
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setAllocConfirmOpen(false)} className="erp-btn-secondary">Cancel</button>
+            <button type="button" onClick={() => { setAllocConfirmOpen(false); setAllocError(null); }} className="erp-btn-secondary">Cancel</button>
             <button type="button" disabled={saving} onClick={handleAllocateExpenses} className="erp-btn-primary">Confirm Allocation</button>
           </div>
         </div>
