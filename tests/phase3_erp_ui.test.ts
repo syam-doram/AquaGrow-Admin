@@ -17,6 +17,15 @@ import {
   rupeesToPaise,
 } from '../src/erp/utils/formatters';
 import { computeProductPricingPreview } from '../src/erp/utils/productPricing';
+import {
+  buildDraftFormFromCopyPrefill,
+  buildDraftFormFromPoDetail,
+  isPoCancellableStatus,
+  isPoCloneableStatus,
+  normalizePoStatusKey,
+  PO_CANCELLATION_REASONS,
+  validatePoCancelInput,
+} from '../src/erp/utils/poLifecycleHelpers';
 import { translateErpLabel } from '../src/erp/i18n/erpLabels';
 import {
   ALL_ERP_PERMISSIONS,
@@ -256,6 +265,11 @@ test('Confidential financial redaction and workflow guards are wired across ERP 
 
   const purchasesPage = fs.readFileSync(path.join(erpDir, 'pages/ErpPurchasesPage.tsx'), 'utf8');
   assert.ok(purchasesPage.includes('isFinancial'), 'Purchases page must gate wholesale supplier prices');
+  assert.ok(purchasesPage.includes('Reason not recorded'), 'Legacy cancelled POs must display Reason not recorded');
+  assert.ok(purchasesPage.includes('Not Applicable'), 'Cancelled POs must display Not Applicable reconciliation');
+  assert.ok(purchasesPage.includes('Edit Draft PO'), 'Purchases page must expose Edit Draft PO button');
+  assert.ok(purchasesPage.includes('Clone Order'), 'Purchases page must expose Clone Order button');
+  assert.ok(purchasesPage.includes('Reorder'), 'Purchases page must expose Reorder button');
 
   const reportsPage = fs.readFileSync(path.join(erpDir, 'pages/ErpReportsPage.tsx'), 'utf8');
   assert.ok(reportsPage.includes('ErpRestrictedPanel'), 'Reports page must restrict financial profit/purchases tabs');
@@ -388,4 +402,73 @@ test('Product pricing preview uses integer paise MRP discounts (not cost markup)
   // Credit Net Revenue = 750 / 1.18 = 635.59 (63559p) < Net Landed Cost = 950 / 1.18 = 805.08 (80508p) -> belowCost!
   assert.equal(badDisc.credit.belowCost, true);
   assert.equal(badDisc.belowCostAny, true);
+});
+
+test('Phase 4B UAT PO lifecycle helpers validate cancellation reasons, copy prefills, and rate comparison security', () => {
+  assert.equal(PO_CANCELLATION_REASONS.length, 7);
+  assert.equal(normalizePoStatusKey('sent'), 'ORDERED');
+  assert.equal(isPoCloneableStatus('DRAFT'), false);
+  assert.equal(isPoCloneableStatus('CANCELLED'), false);
+  assert.equal(isPoCloneableStatus('APPROVED'), true);
+  assert.equal(isPoCloneableStatus('PARTIALLY_RECEIVED'), true);
+  assert.equal(isPoCloneableStatus('RECEIVED'), true);
+  assert.equal(isPoCloneableStatus('CLOSED'), true);
+  assert.equal(isPoCancellableStatus('DRAFT'), true);
+  assert.equal(isPoCancellableStatus('ORDERED'), true);
+  assert.equal(isPoCancellableStatus('PARTIALLY_RECEIVED'), false);
+  assert.equal(isPoCancellableStatus('CANCELLED'), false);
+
+  assert.ok(validatePoCancelInput('', ''));
+  assert.ok(validatePoCancelInput('Other', '   '));
+  assert.equal(validatePoCancelInput('Other', 'Supplier discontinued item'), null);
+  assert.equal(validatePoCancelInput('Duplicate Order', ''), null);
+
+  const products = [
+    { _id: 'p1', name: 'CPF Feed', category: 'Feed', companyId: 'c1', purchaseRate: 980, rateTaxBasis: 'inclusive', gstRate: 0 },
+  ];
+  const finPrefill = buildDraftFormFromCopyPrefill(
+    {
+      supplierId: 'sup1',
+      companyId: 'c1',
+      orderDate: '2026-12-07',
+      items: [
+        {
+          productId: 'p1',
+          orderedPackages: 20,
+          previousRatePerPackage: 920,
+          currentMasterPurchaseRate: 980,
+          gstPercent: 0,
+          taxBasis: 'inclusive',
+        },
+      ],
+    },
+    products,
+    true
+  );
+  assert.equal(finPrefill.items[0].orderedPackages, '20');
+  assert.equal(finPrefill.items[0].previousRate, 920);
+  assert.equal(finPrefill.items[0].masterPurchaseRate, 980);
+
+  const staffPrefill = buildDraftFormFromCopyPrefill(
+    {
+      supplierId: 'sup1',
+      items: [{ productId: 'p1', orderedPackages: 20 }],
+    },
+    products,
+    false
+  );
+  assert.equal(staffPrefill.items[0].rate, '');
+  assert.equal(staffPrefill.items[0].masterPurchaseRate, null);
+
+  const draftEdit = buildDraftFormFromPoDetail(
+    {
+      supplierId: { _id: 'sup1', name: 'Sup' },
+      orderDate: '2026-12-07T00:00:00.000Z',
+      items: [{ productId: 'p1', orderedPackages: 5, ratePerPackage: 900, gstPercent: 5, taxBasis: 'exclusive' }],
+    },
+    products,
+    true
+  );
+  assert.equal(draftEdit.supplierId, 'sup1');
+  assert.equal(draftEdit.items[0].rate, '900');
 });

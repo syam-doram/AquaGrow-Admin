@@ -1,10 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CalendarRange, CheckCircle2, ClipboardList, Layers, Plus, Printer, RefreshCw, Truck } from 'lucide-react';
+import { Ban, CalendarRange, CheckCircle2, ClipboardList, Copy, Edit3, History, Layers, Plus, Printer, RefreshCw, RotateCcw, Trash2, Truck } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
-import { formatDateDMY, formatErpError, formatINR, formatINRFromPair, generateIdempotencyKey, getIstDateKey } from '../utils/formatters';
+import { formatDateDMY, formatDateTimeIST, formatErpError, formatINR, formatINRFromPair, generateIdempotencyKey, getIstDateKey } from '../utils/formatters';
+import {
+  buildDraftFormFromCopyPrefill,
+  buildDraftFormFromPoDetail,
+  isPoCancellableStatus,
+  isPoCloneableStatus,
+  normalizePoStatusKey,
+  PO_CANCELLATION_REASONS,
+  resolveMasterPackageRateInfo,
+  validatePoCancelInput,
+  type PoDraftFormState,
+} from '../utils/poLifecycleHelpers';
 import { SupplierInvoiceReconcilePanel } from '../components/SupplierInvoiceReconcilePanel';
 import {
   ErpConfirmDialog,
@@ -67,11 +78,14 @@ export const ErpPurchasesPage: React.FC = () => {
   const [printPayload, setPrintPayload] = useState<any>(null);
   const [printOpen, setPrintOpen] = useState(false);
 
-  // Create / Edit PO modal
+  // Create / Edit / Reorder / Clone Draft PO modal
   const [poModalOpen, setPoModalOpen] = useState(false);
+  const [poModalMode, setPoModalMode] = useState<'create' | 'edit' | 'reorder' | 'clone'>('create');
   const [editingPoId, setEditingPoId] = useState<string | null>(null);
+  const [sourcePoContext, setSourcePoContext] = useState<{ sourcePoId: string; sourcePoNumber: string; sourceAction: 'reorder' | 'clone' } | null>(null);
+  const [poModalError, setPoModalError] = useState<string | null>(null);
   const [poKey, setPoKey] = useState('');
-  const [poForm, setPoForm] = useState({
+  const [poForm, setPoForm] = useState<PoDraftFormState>({
     companyId: '',
     supplierId: '',
     companyDealId: '',
@@ -92,10 +106,22 @@ export const ErpPurchasesPage: React.FC = () => {
         rate: '',
         gstPercent: '0',
         discountPercent: '0',
-        taxBasis: 'exclusive' as 'exclusive' | 'inclusive',
+        taxBasis: 'exclusive',
+        previousRate: null,
+        previousTaxBasis: 'exclusive',
+        previousGstPercent: 0,
+        masterPurchaseRate: null,
+        masterRateTaxBasis: 'inclusive',
+        masterGstPercent: 0,
       },
     ],
   });
+
+  // Cancel PO confirmation modal (mandatory reason)
+  const [cancelModalOpen, setCancelModalOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelExplanation, setCancelExplanation] = useState('');
+  const [cancelModalError, setCancelModalError] = useState<string | null>(null);
 
   // Dispatch modal
   const [dispatchOpen, setDispatchOpen] = useState(false);
@@ -141,7 +167,7 @@ export const ErpPurchasesPage: React.FC = () => {
         shopErpApi.listSuppliers({ isActive: 'true' }),
         shopErpApi.listCompanies({ isActive: 'true' }),
         shopErpApi.listCompanyDeals({ status: 'active' }),
-        shopErpApi.listProducts({ isActive: 'true' }),
+        shopErpApi.listProducts({ isActive: 'true', limit: 500 }),
         shopErpApi.listSupplierInvoices(),
       ]);
       if (poRes.status === 'fulfilled') setPos(Array.isArray(poRes.value) ? poRes.value : []);
@@ -184,62 +210,199 @@ export const ErpPurchasesPage: React.FC = () => {
     }
   }, []);
 
+  const makeDefaultLine = (overrideCompanyId = '', blankSelection = false): PoDraftFormState['items'][number] => {
+    const firstProd = blankSelection ? null : (products[0] || null);
+    const master = resolveMasterPackageRateInfo(firstProd);
+    return {
+      companyId: overrideCompanyId || '',
+      category: '',
+      productId: firstProd?._id || '',
+      orderedPackages: '1',
+      freeQty: '0',
+      rate: '',
+      gstPercent: isFinancial && firstProd ? String(firstProd?.gstRate ?? 0) : '0',
+      discountPercent: '0',
+      taxBasis: (firstProd?.rateTaxBasis as 'exclusive' | 'inclusive') || 'exclusive',
+      previousRate: null,
+      previousTaxBasis: 'exclusive',
+      previousGstPercent: 0,
+      masterPurchaseRate: isFinancial && firstProd ? master.rate : null,
+      masterRateTaxBasis: master.taxBasis,
+      masterGstPercent: master.gstPercent,
+    };
+  };
+
+  const openCreateDraftModal = () => {
+    setPoModalMode('create');
+    setEditingPoId(null);
+    setSourcePoContext(null);
+    setPoModalError(null);
+    setPoKey(generateIdempotencyKey('po'));
+    const firstLine = makeDefaultLine();
+    firstLine.orderedPackages = '10';
+    setPoForm({
+      companyId: '',
+      supplierId: suppliers[0]?._id || '',
+      companyDealId: '',
+      purchaseType: 'owned',
+      paymentType: 'credit',
+      paymentTermsDays: '30',
+      orderDiscountPercent: '0',
+      orderDate: getIstDateKey(),
+      expectedDeliveryDate: '',
+      notes: '',
+      items: [firstLine],
+    });
+    setPoModalOpen(true);
+  };
+
+  const openEditDraftModal = () => {
+    if (!poDetail) return;
+    setPoModalMode('edit');
+    setEditingPoId(poDetail._id);
+    setSourcePoContext(
+      poDetail.sourcePoId && poDetail.sourcePoNumber
+        ? {
+            sourcePoId: String(poDetail.sourcePoId),
+            sourcePoNumber: poDetail.sourcePoNumber,
+            sourceAction: poDetail.sourceAction || 'clone',
+          }
+        : null
+    );
+    setPoModalError(null);
+    setPoForm(buildDraftFormFromPoDetail(poDetail, products, isFinancial));
+    setPoModalOpen(true);
+  };
+
+  const openCopyDraftModal = async (poId: string, mode: 'reorder' | 'clone') => {
+    setError(null);
+    setPoModalError(null);
+    try {
+      const prefill = await shopErpApi.getPurchaseOrderCopyDraft(poId, mode);
+      setPoModalMode(mode);
+      setEditingPoId(null);
+      setSourcePoContext({
+        sourcePoId: prefill.sourcePoId,
+        sourcePoNumber: prefill.sourcePoNumber,
+        sourceAction: mode,
+      });
+      setPoKey(generateIdempotencyKey(mode));
+      setPoForm(buildDraftFormFromCopyPrefill(prefill, products, isFinancial));
+      setPoModalOpen(true);
+    } catch (err) {
+      setError(formatErpError(err));
+    }
+  };
+
   const handleSavePo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
-    setSaving(true);
+    setPoModalError(null);
     setError(null);
+
+    if (!poForm.supplierId) {
+      setPoModalError('Select a supplier before saving.');
+      return;
+    }
+
+    const cleanItems = poForm.items
+      .filter((it) => it.productId && Number(it.orderedPackages) > 0)
+      .map((it) => ({
+        companyId: it.companyId || poForm.companyId || undefined,
+        category: it.category || undefined,
+        productId: it.productId,
+        orderedPackages: Number(it.orderedPackages),
+        orderedQty: Number(it.orderedPackages),
+        freeQty: Number(it.freeQty || 0),
+        ...(isFinancial
+          ? {
+              ratePerPackage: it.rate !== '' ? Number(it.rate) : undefined,
+              rate: it.rate !== '' ? Number(it.rate) : undefined,
+              gstPercent: Number(it.gstPercent || 0),
+              discountPercent: Number(it.discountPercent || 0),
+              taxBasis: it.taxBasis || 'exclusive',
+            }
+          : {}),
+      }));
+
+    if (!cleanItems.length) {
+      setPoModalError('Add at least one valid product line with positive ordered packages.');
+      return;
+    }
+
+    setSaving(true);
     try {
-      if (editingPoId) {
+      if (poModalMode === 'edit' && editingPoId) {
         const updated = await shopErpApi.updatePurchaseOrder(editingPoId, {
-          expectedDeliveryDate: poForm.expectedDeliveryDate || undefined,
-          paymentTermsDays: Number(poForm.paymentTermsDays || 0),
+          supplierId: poForm.supplierId,
+          companyId: poForm.companyId || null,
+          companyDealId: isFinancial ? poForm.companyDealId || null : undefined,
+          purchaseType: poForm.purchaseType,
+          paymentType: poForm.paymentType,
+          paymentTermsDays: isFinancial ? Number(poForm.paymentTermsDays || 0) : undefined,
+          orderDiscountPercent: isFinancial ? Number(poForm.orderDiscountPercent || 0) : undefined,
+          orderDate: poForm.orderDate || undefined,
+          expectedDeliveryDate: poForm.expectedDeliveryDate || null,
           notes: poForm.notes,
+          items: cleanItems,
         });
-        setSuccess(`Updated PO ${updated.poNumber}.`);
+        setSuccess(`Draft Purchase Order ${updated.poNumber} updated.`);
+        setPoModalOpen(false);
+        await loadAll();
         await inspectPo(updated);
       } else {
-        const cleanItems = poForm.items
-          .filter((it) => it.productId && Number(it.orderedPackages) > 0)
-          .map((it) => ({
-            companyId: it.companyId || poForm.companyId || undefined,
-            category: it.category || undefined,
-            productId: it.productId,
-            orderedPackages: Number(it.orderedPackages),
-            orderedQty: Number(it.orderedPackages),
-            freeQty: Number(it.freeQty || 0),
-            ratePerPackage: isFinancial && it.rate !== '' ? Number(it.rate) : undefined,
-            rate: isFinancial && it.rate !== '' ? Number(it.rate) : undefined,
-            gstPercent: isFinancial ? Number(it.gstPercent || 0) : 0,
-            discountPercent: isFinancial ? Number(it.discountPercent || 0) : 0,
-            taxBasis: it.taxBasis || 'exclusive',
-          }));
-        if (!cleanItems.length) {
-          setError('Add at least one valid product line with positive ordered packages.');
-          setSaving(false);
-          return;
-        }
         const created = await shopErpApi.createPurchaseOrder(
           {
             companyId: poForm.companyId || undefined,
             supplierId: poForm.supplierId,
-            companyDealId: poForm.companyDealId || undefined,
+            companyDealId: isFinancial ? poForm.companyDealId || undefined : undefined,
             purchaseType: poForm.purchaseType,
             paymentType: poForm.paymentType,
-            paymentTermsDays: Number(poForm.paymentTermsDays || 0),
+            paymentTermsDays: isFinancial ? Number(poForm.paymentTermsDays || 0) : undefined,
             orderDiscountPercent: isFinancial ? Number(poForm.orderDiscountPercent || 0) : 0,
             orderDate: poForm.orderDate || undefined,
             expectedDeliveryDate: poForm.expectedDeliveryDate || undefined,
             notes: poForm.notes,
+            ...(sourcePoContext
+              ? {
+                  sourcePoId: sourcePoContext.sourcePoId,
+                  sourceAction: sourcePoContext.sourceAction,
+                }
+              : {}),
             items: cleanItems,
           },
           poKey
         );
-        setSuccess(`Draft Purchase Order ${created.poNumber} created.`);
+        const modeLabel =
+          poModalMode === 'reorder'
+            ? `Reordered Draft Purchase Order ${created.poNumber} created from ${sourcePoContext?.sourcePoNumber || 'cancelled PO'}.`
+            : poModalMode === 'clone'
+              ? `Cloned Draft Purchase Order ${created.poNumber} created from ${sourcePoContext?.sourcePoNumber || 'source PO'}.`
+              : `Draft Purchase Order ${created.poNumber} created.`;
+        setSuccess(modeLabel);
+        setPoModalOpen(false);
+        await loadAll();
         await inspectPo(created);
       }
-      setPoModalOpen(false);
+    } catch (err) {
+      const msg = formatErpError(err);
+      setPoModalError(msg);
+      setError(msg);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const runTransition = async (action: 'approve' | 'order' | 'close') => {
+    if (!selectedPo || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await shopErpApi.transitionPO(selectedPo._id, action);
+      setSuccess(`PO ${selectedPo.poNumber} transitioned via ${action.toUpperCase()}.`);
+      setConfirmState(null);
       await loadAll();
+      await inspectPo(selectedPo);
     } catch (err) {
       setError(formatErpError(err));
     } finally {
@@ -247,23 +410,32 @@ export const ErpPurchasesPage: React.FC = () => {
     }
   };
 
-  const runTransition = async (action: 'approve' | 'order' | 'close' | 'cancel') => {
+  const handleConfirmCancelPo = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!selectedPo || saving) return;
+    setCancelModalError(null);
+    const valErr = validatePoCancelInput(cancelReason, cancelExplanation);
+    if (valErr) {
+      setCancelModalError(valErr);
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
-      if (action === 'cancel') {
-        await shopErpApi.cancelPO(selectedPo._id, 'Cancelled from Admin ERP');
-        setSuccess(`PO ${selectedPo.poNumber} cancelled.`);
-      } else {
-        await shopErpApi.transitionPO(selectedPo._id, action);
-        setSuccess(`PO ${selectedPo.poNumber} transitioned via ${action.toUpperCase()}.`);
-      }
-      setConfirmState(null);
+      await shopErpApi.cancelPO(selectedPo._id, {
+        cancellationReason: cancelReason,
+        cancellationExplanation: cancelExplanation.trim() || undefined,
+      });
+      setCancelModalOpen(false);
+      setCancelReason('');
+      setCancelExplanation('');
+      setSuccess(`Purchase Order ${selectedPo.poNumber} cancelled (${cancelReason}).`);
       await loadAll();
       await inspectPo(selectedPo);
     } catch (err) {
-      setError(formatErpError(err));
+      const msg = formatErpError(err);
+      setCancelModalError(msg);
+      setError(msg);
     } finally {
       setSaving(false);
     }
@@ -512,36 +684,8 @@ export const ErpPurchasesPage: React.FC = () => {
             {canCreate && (
               <button
                 type="button"
-                onClick={() => {
-                  setEditingPoId(null);
-                  setPoKey(generateIdempotencyKey('po'));
-                  setPoForm({
-                    companyId: '',
-                    supplierId: suppliers[0]?._id || '',
-                    companyDealId: '',
-                    purchaseType: 'owned',
-                    paymentType: 'credit',
-                    paymentTermsDays: '30',
-                    orderDiscountPercent: '0',
-                    orderDate: getIstDateKey(),
-                    expectedDeliveryDate: '',
-                    notes: '',
-                    items: [
-                      {
-                        companyId: products[0]?.companyId ? String(products[0].companyId) : '',
-                        category: products[0]?.category || '',
-                        productId: products[0]?._id || '',
-                        orderedPackages: '10',
-                        freeQty: '0',
-                        rate: '',
-                        gstPercent: String(products[0]?.gstRate ?? 0),
-                        discountPercent: '0',
-                        taxBasis: (products[0]?.rateTaxBasis as 'exclusive' | 'inclusive') || 'exclusive',
-                      },
-                    ],
-                  });
-                  setPoModalOpen(true);
-                }}
+                data-testid="create-draft-po-btn"
+                onClick={openCreateDraftModal}
                 className="erp-btn-primary text-xs"
               >
                 <Plus size={15} /> Create Draft PO
@@ -615,6 +759,11 @@ export const ErpPurchasesPage: React.FC = () => {
                         <td>
                           <p className="font-mono font-bold text-blue-900">{po.poNumber}</p>
                           <p className="text-[11px] text-slate-500">{formatDateDMY(po.orderDate || po.createdAt)}</p>
+                          {po.sourcePoNumber && (
+                            <p className="text-[10px] text-blue-700 font-semibold">
+                              {po.sourceAction === 'reorder' ? 'Reorder' : 'Clone'} ← {po.sourcePoNumber}
+                            </p>
+                          )}
                         </td>
                         <td className="text-xs">
                           <p className="font-semibold">{po.supplierId?.name || po.supplierName || 'Supplier'}</p>
@@ -642,7 +791,18 @@ export const ErpPurchasesPage: React.FC = () => {
                 <ClipboardList size={30} className="mx-auto mb-2 text-slate-300" />
                 Select a Purchase Order to view line items, state actions, GRNs, printable view & freight allocation.
               </div>
-            ) : (
+            ) : (() => {
+              const normStatus = normalizePoStatusKey(poDetail.status);
+              const isCancelledPo = normStatus === 'CANCELLED';
+              const reconLabel = isCancelledPo ? 'Not Applicable' : (poDetail.reconciliationStatus || 'Pending');
+              const reconTone = isCancelledPo
+                ? 'slate'
+                : reconLabel === 'Discrepancy'
+                  ? 'red'
+                  : reconLabel === 'Completed'
+                    ? 'green'
+                    : 'amber';
+              return (
               <>
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-3">
                   <div>
@@ -650,22 +810,60 @@ export const ErpPurchasesPage: React.FC = () => {
                       <h3 className="text-base font-bold text-slate-900 font-mono">{poDetail.poNumber}</h3>
                       <ErpStatusBadge status={poDetail.status} />
                       <ErpStatusBadge status={poDetail.purchaseType || 'owned'} />
-                      {poDetail.reconciliationStatus && (
-                        <ErpStatusBadge
-                          status={poDetail.reconciliationStatus === 'Discrepancy' ? 'rejected' : poDetail.reconciliationStatus === 'Completed' ? 'received' : 'partial'}
-                          label={`Recon: ${poDetail.reconciliationStatus}`}
-                        />
+                      <ErpStatusBadge
+                        status={reconLabel}
+                        tone={reconTone as any}
+                        label={`Recon: ${reconLabel}`}
+                      />
+                      {poDetail.sourcePoId && poDetail.sourcePoNumber && (
+                        <button
+                          type="button"
+                          onClick={() => void inspectPo({ _id: poDetail.sourcePoId, poNumber: poDetail.sourcePoNumber })}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100 cursor-pointer"
+                        >
+                          {poDetail.sourceAction === 'reorder' ? 'Reordered from' : 'Cloned from'} {poDetail.sourcePoNumber}
+                        </button>
                       )}
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Supplier: {poDetail.supplierId?.name || poDetail.supplierName} · Invoice: {poDetail.supplierInvoiceNumber || 'Pending'}
+                      Supplier: {poDetail.supplierId?.name || poDetail.supplierName} · Invoice: {poDetail.supplierInvoiceNumber || (isCancelledPo ? 'Not Applicable' : 'Pending')}
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <button type="button" onClick={() => openPrintPo(poDetail._id)} className="erp-btn-secondary text-xs py-1 px-2">
                       <Printer size={13} /> Print PO
                     </button>
-                    {canCreate && ['DRAFT', 'draft'].includes(poDetail.status) && isFinancial && (
+                    {canCreate && normStatus === 'DRAFT' && (
+                      <button
+                        type="button"
+                        data-testid="edit-draft-po-btn"
+                        onClick={openEditDraftModal}
+                        className="erp-btn-secondary text-xs py-1 px-2.5"
+                      >
+                        <Edit3 size={13} /> Edit Draft PO
+                      </button>
+                    )}
+                    {canCreate && isCancelledPo && (
+                      <button
+                        type="button"
+                        data-testid="reorder-po-btn"
+                        onClick={() => void openCopyDraftModal(poDetail._id, 'reorder')}
+                        className="erp-btn-primary text-xs py-1 px-2.5"
+                      >
+                        <RotateCcw size={13} /> Reorder
+                      </button>
+                    )}
+                    {canCreate && isPoCloneableStatus(normStatus) && (
+                      <button
+                        type="button"
+                        data-testid="clone-po-btn"
+                        onClick={() => void openCopyDraftModal(poDetail._id, 'clone')}
+                        className="erp-btn-secondary text-xs py-1 px-2.5"
+                      >
+                        <Copy size={13} /> Clone Order
+                      </button>
+                    )}
+                    {canCreate && normStatus === 'DRAFT' && isFinancial && (
                       <button
                         type="button"
                         onClick={() => setConfirmState({
@@ -679,7 +877,7 @@ export const ErpPurchasesPage: React.FC = () => {
                         <CheckCircle2 size={13} /> Approve
                       </button>
                     )}
-                    {canCreate && poDetail.status === 'APPROVED' && (
+                    {canCreate && normStatus === 'APPROVED' && (
                       <button
                         type="button"
                         onClick={() => setConfirmState({
@@ -693,7 +891,7 @@ export const ErpPurchasesPage: React.FC = () => {
                         Mark Ordered
                       </button>
                     )}
-                    {canCreate && ['APPROVED', 'ORDERED'].includes(poDetail.status) && (
+                    {canCreate && ['APPROVED', 'ORDERED'].includes(normStatus) && (
                       <button type="button" onClick={() => setDispatchOpen(true)} className="erp-btn-secondary text-xs py-1 px-2">
                         <Truck size={13} /> Dispatch Info
                       </button>
@@ -701,7 +899,10 @@ export const ErpPurchasesPage: React.FC = () => {
                     {canLogistics && (
                       <button
                         type="button"
+                        disabled={isCancelledPo}
+                        title={isCancelledPo ? 'Logistics tracking is disabled for cancelled Purchase Orders' : 'Manage vehicle & delivery logistics'}
                         onClick={() => {
+                          if (isCancelledPo) return;
                           const s = poLogistics?.shipments?.[0];
                           setLogForm({
                             ownership: (s?.ownership || 'hired') as any,
@@ -723,17 +924,23 @@ export const ErpPurchasesPage: React.FC = () => {
                           setLogKey(generateIdempotencyKey('log'));
                           setLogisticsOpen(true);
                         }}
-                        className="erp-btn-secondary text-xs py-1 px-2"
+                        className="erp-btn-secondary text-xs py-1 px-2 disabled:opacity-45 disabled:cursor-not-allowed"
                       >
                         <Truck size={13} /> Vehicle / Logistics
                       </button>
                     )}
-                    {canReceive && ['APPROVED', 'ORDERED', 'DISPATCHED', 'PARTIALLY_RECEIVED', 'sent', 'partially_received'].includes(poDetail.status) && (
-                      <button type="button" onClick={openGrnModal} className="erp-btn-primary text-xs py-1 px-2.5">
+                    {canReceive && (isCancelledPo || ['APPROVED', 'ORDERED', 'DISPATCHED', 'PARTIALLY_RECEIVED'].includes(normStatus)) && (
+                      <button
+                        type="button"
+                        disabled={isCancelledPo}
+                        title={isCancelledPo ? 'Goods receipt is disabled for cancelled Purchase Orders' : 'Receive partial or full GRN'}
+                        onClick={() => { if (!isCancelledPo) openGrnModal(); }}
+                        className="erp-btn-primary text-xs py-1 px-2.5 disabled:opacity-45 disabled:cursor-not-allowed"
+                      >
                         <Layers size={13} /> Receive GRN
                       </button>
                     )}
-                    {canCreate && poDetail.status === 'RECEIVED' && (
+                    {canCreate && normStatus === 'RECEIVED' && (
                       <button
                         type="button"
                         onClick={() => setConfirmState({
@@ -747,16 +954,16 @@ export const ErpPurchasesPage: React.FC = () => {
                         Close PO
                       </button>
                     )}
-                    {canCreate && ['DRAFT', 'APPROVED', 'ORDERED'].includes(poDetail.status) && (
+                    {canCreate && isPoCancellableStatus(normStatus) && (
                       <button
                         type="button"
-                        onClick={() => setConfirmState({
-                          open: true,
-                          title: `Cancel PO ${poDetail.poNumber}`,
-                          description: 'Soft-cancel this Purchase Order? No stock will be altered.',
-                          tone: 'danger',
-                          onRun: () => runTransition('cancel'),
-                        })}
+                        data-testid="cancel-po-btn"
+                        onClick={() => {
+                          setCancelReason('');
+                          setCancelExplanation('');
+                          setCancelModalError(null);
+                          setCancelModalOpen(true);
+                        }}
                         className="text-xs font-bold text-rose-700 hover:underline px-2 cursor-pointer"
                       >
                         Cancel
@@ -764,6 +971,31 @@ export const ErpPurchasesPage: React.FC = () => {
                     )}
                   </div>
                 </div>
+
+                {/* Cancellation Details Banner */}
+                {isCancelledPo && (
+                  <div className="p-3.5 rounded-lg border border-rose-200 bg-rose-50/70 text-xs space-y-1.5" data-testid="po-cancellation-details">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-rose-900 flex items-center gap-1.5">
+                        <Ban size={14} className="text-rose-700" /> Cancellation Details
+                      </h4>
+                      <span className="text-[11px] font-semibold text-rose-800">
+                        Reconciliation: Not Applicable · Pending Qty: 0
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-slate-800">
+                      <p><strong>Reason:</strong> {poDetail.cancellationReason || 'Reason not recorded'}</p>
+                      <p><strong>Cancelled By:</strong> {poDetail.cancelledByName || poDetail.cancelledBy || '—'}</p>
+                      <p><strong>Cancelled At:</strong> {poDetail.cancelledAt ? formatDateTimeIST(poDetail.cancelledAt) : '—'}</p>
+                      {poDetail.cancellationExplanation && (
+                        <p className="sm:col-span-2"><strong>Explanation:</strong> {poDetail.cancellationExplanation}</p>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-rose-800">
+                      Operational logistics, GRN receiving, and Staff stock inward are disabled for this cancelled PO. Use <strong>Reorder</strong> to create a fresh Draft PO.
+                    </p>
+                  </div>
+                )}
 
                 {/* Line Items */}
                 <div className="overflow-x-auto border border-slate-200 rounded-lg">
@@ -782,7 +1014,7 @@ export const ErpPurchasesPage: React.FC = () => {
                       {(poDetail.items || []).map((it: any, idx: number) => {
                         const ord = Number(it.orderedPackages ?? it.orderedQty ?? 0);
                         const rec = Number(it.receivedPackages ?? it.receivedQty ?? 0);
-                        const pend = Math.max(0, Math.round((ord - rec) * 1000) / 1000);
+                        const pend = isCancelledPo ? 0 : Math.max(0, Math.round((ord - rec) * 1000) / 1000);
                         return (
                           <tr key={idx}>
                             <td className="text-xs">
@@ -815,7 +1047,7 @@ export const ErpPurchasesPage: React.FC = () => {
                     <h4 className="font-bold text-blue-950 flex items-center gap-1.5">
                       <Truck size={14} className="text-blue-700" /> Vehicle &amp; Delivery Logistics
                     </h4>
-                    <ErpStatusBadge status={poLogistics?.logisticsStatus || poDetail.logisticsStatus || 'awaiting_loading'} />
+                    <ErpStatusBadge status={isCancelledPo ? 'cancelled' : (poLogistics?.logisticsStatus || poDetail.logisticsStatus || 'awaiting_loading')} />
                   </div>
                   {(poLogistics?.shipments || []).length > 0 ? (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-slate-700">
@@ -856,7 +1088,7 @@ export const ErpPurchasesPage: React.FC = () => {
                       <h4 className="text-xs font-bold uppercase text-slate-600">
                         Transport, Loading & Labour Expenses ({poDetail.expenses?.length || 0})
                       </h4>
-                      {canExpenses && (
+                      {canExpenses && !isCancelledPo && (
                         <div className="flex items-center gap-2">
                           <button type="button" onClick={() => { setExpKey(generateIdempotencyKey('exp')); setExpOpen(true); }} className="erp-btn-secondary text-xs py-1 px-2">
                             <Plus size={12} /> Add Expense
@@ -887,7 +1119,8 @@ export const ErpPurchasesPage: React.FC = () => {
                         </div>
                       )}
                     </div>
-                    {(poDetail.expenses || []).some((e: any) => !e.allocatedToBatches) &&
+                    {!isCancelledPo &&
+                      (poDetail.expenses || []).some((e: any) => !e.allocatedToBatches) &&
                       !(poDetail.goodsReceipts || []).some((gr: any) =>
                         (gr.items || []).some((it: any) => Boolean(it.batchId))
                       ) && (
@@ -911,8 +1144,31 @@ export const ErpPurchasesPage: React.FC = () => {
                 ) : (
                   <ErpRestrictedPanel title="Expenses & Landed Cost Hidden" description="Purchase rates, transport/loading expenses, and batch landed cost allocation are restricted to Financial Admins." />
                 )}
+
+                {/* PO Audit History */}
+                {(poDetail.auditHistory || []).length > 0 && (
+                  <div className="border-t border-slate-200 pt-3 space-y-1.5" data-testid="po-audit-history">
+                    <h4 className="text-xs font-bold uppercase text-slate-600 flex items-center gap-1.5">
+                      <History size={13} /> PO Audit History ({poDetail.auditHistory.length})
+                    </h4>
+                    <div className="space-y-1 max-h-40 overflow-y-auto pr-1">
+                      {poDetail.auditHistory.map((ev: any) => (
+                        <div key={ev._id} className="p-2 rounded bg-slate-50 border border-slate-200 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <span className="font-mono font-bold text-slate-800">{ev.action}</span>
+                            {ev.reason && <span className="ml-2 text-slate-700">— {ev.reason}</span>}
+                          </div>
+                          <span className="text-slate-500">
+                            {ev.userName || ev.userId} · {formatDateTimeIST(ev.createdAt)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </>
-            )}
+              );
+            })()}
           </div>
         </div>
       ) : tab === 'invoices' ? (
@@ -966,9 +1222,72 @@ export const ErpPurchasesPage: React.FC = () => {
         </div>
       )}
 
-      {/* Create Draft PO Modal */}
-      <ErpModal open={poModalOpen} onClose={() => setPoModalOpen(false)} title="Create Draft Purchase Order" size="xl">
+      {/* Create / Edit / Reorder / Clone Draft PO Modal */}
+      <ErpModal
+        open={poModalOpen}
+        onClose={() => { setPoModalOpen(false); setPoModalError(null); }}
+        title={
+          poModalMode === 'edit'
+            ? `Edit Draft Purchase Order — ${poDetail?.poNumber || ''}`
+            : poModalMode === 'reorder'
+              ? `Reorder Cancelled PO — from ${sourcePoContext?.sourcePoNumber || ''}`
+              : poModalMode === 'clone'
+                ? `Clone Purchase Order — from ${sourcePoContext?.sourcePoNumber || ''}`
+                : 'Create Draft Purchase Order'
+        }
+        size="xl"
+      >
         <form onSubmit={handleSavePo} className="space-y-4">
+          {poModalError && <ErpErrorBanner message={poModalError} onDismiss={() => setPoModalError(null)} />}
+
+          {sourcePoContext && (
+            <div className="p-2.5 rounded-lg border border-blue-200 bg-blue-50 text-xs text-blue-950 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {poModalMode === 'reorder'
+                  ? `Reordering cancelled PO ${sourcePoContext.sourcePoNumber}: original cancelled PO remains unchanged and this saves as a new DRAFT PO with a unique PO number.`
+                  : `Cloning PO ${sourcePoContext.sourcePoNumber} into a fresh DRAFT PO (zero received qty, zero payments, no batches/invoices/shipments copied).`}
+              </span>
+              {poModalMode === 'clone' && isFinancial && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPoForm((p) => ({
+                        ...p,
+                        items: p.items.map((it) => ({
+                          ...it,
+                          rate: it.previousRate != null ? String(it.previousRate) : it.rate,
+                          taxBasis: it.previousTaxBasis || it.taxBasis,
+                          gstPercent: String(it.previousGstPercent ?? it.gstPercent),
+                        })),
+                      }))
+                    }
+                    className="px-2 py-1 rounded bg-white border border-blue-300 text-blue-900 font-semibold hover:bg-blue-100 cursor-pointer"
+                  >
+                    Use All Prev Rates
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPoForm((p) => ({
+                        ...p,
+                        items: p.items.map((it) => ({
+                          ...it,
+                          rate: it.masterPurchaseRate != null ? String(it.masterPurchaseRate) : it.rate,
+                          taxBasis: it.masterPurchaseRate != null ? it.masterRateTaxBasis : it.taxBasis,
+                          gstPercent: it.masterPurchaseRate != null ? String(it.masterGstPercent) : it.gstPercent,
+                        })),
+                      }))
+                    }
+                    className="px-2 py-1 rounded bg-white border border-emerald-300 text-emerald-900 font-semibold hover:bg-emerald-50 cursor-pointer"
+                  >
+                    Use All Master Rates
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="text-xs font-bold text-slate-700">Supplier *</label>
@@ -984,13 +1303,15 @@ export const ErpPurchasesPage: React.FC = () => {
                 {companies.map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}
               </select>
             </div>
-            <div>
-              <label className="text-xs font-bold text-slate-700">Promotional Deal / Consignment</label>
-              <select value={poForm.companyDealId} onChange={(e) => setPoForm({ ...poForm, companyDealId: e.target.value })} className="erp-input mt-1">
-                <option value="">-- Optional --</option>
-                {deals.map((d) => <option key={d._id} value={d._id}>{d.title}</option>)}
-              </select>
-            </div>
+            {isFinancial && (
+              <div>
+                <label className="text-xs font-bold text-slate-700">Promotional Deal / Consignment</label>
+                <select value={poForm.companyDealId} onChange={(e) => setPoForm({ ...poForm, companyDealId: e.target.value })} className="erp-input mt-1">
+                  <option value="">-- Optional --</option>
+                  {deals.map((d) => <option key={d._id} value={d._id}>{d.title}</option>)}
+                </select>
+              </div>
+            )}
             <div>
               <label className="text-xs font-bold text-slate-700">Ownership Type *</label>
               <select value={poForm.purchaseType} onChange={(e) => setPoForm({ ...poForm, purchaseType: e.target.value })} className="erp-input mt-1">
@@ -1013,30 +1334,35 @@ export const ErpPurchasesPage: React.FC = () => {
               <label className="text-xs font-bold text-slate-700">Expected Delivery Date</label>
               <input type="date" value={poForm.expectedDeliveryDate} onChange={(e) => setPoForm({ ...poForm, expectedDeliveryDate: e.target.value })} className="erp-input mt-1" />
             </div>
+            {isFinancial && (
+              <>
+                <div>
+                  <label className="text-xs font-bold text-slate-700">Payment Terms (Days)</label>
+                  <input type="number" min="0" value={poForm.paymentTermsDays} onChange={(e) => setPoForm({ ...poForm, paymentTermsDays: e.target.value })} className="erp-input mt-1" />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-700">Order Discount %</label>
+                  <input type="number" min="0" max="100" step="0.1" value={poForm.orderDiscountPercent} onChange={(e) => setPoForm({ ...poForm, orderDiscountPercent: e.target.value })} className="erp-input mt-1" />
+                </div>
+              </>
+            )}
+            <div className="sm:col-span-3">
+              <label className="text-xs font-bold text-slate-700">PO Notes</label>
+              <input value={poForm.notes} onChange={(e) => setPoForm({ ...poForm, notes: e.target.value })} placeholder="Optional supplier/delivery notes..." className="erp-input mt-1" />
+            </div>
           </div>
 
           <div className="space-y-2 border border-slate-200 rounded-lg p-3 bg-slate-50">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase text-slate-700">PO Products (Package Quantities &amp; Agreed Rate / Package)</span>
+              <span className="text-xs font-bold uppercase text-slate-700">
+                PO Products (Package Quantities{isFinancial ? ' & Agreed Rate / Package' : ''})
+              </span>
               <button
                 type="button"
                 onClick={() =>
                   setPoForm((p) => ({
                     ...p,
-                    items: [
-                      ...p.items,
-                      {
-                        companyId: p.companyId || '',
-                        category: '',
-                        productId: products[0]?._id || '',
-                        orderedPackages: '1',
-                        freeQty: '0',
-                        rate: '',
-                        gstPercent: String(products[0]?.gstRate ?? 0),
-                        discountPercent: '0',
-                        taxBasis: (products[0]?.rateTaxBasis as 'exclusive' | 'inclusive') || 'exclusive',
-                      },
-                    ],
+                    items: [...p.items, makeDefaultLine(p.companyId || '', true)],
                   }))
                 }
                 className="text-xs font-bold text-blue-700 hover:underline cursor-pointer"
@@ -1046,6 +1372,7 @@ export const ErpPurchasesPage: React.FC = () => {
             </div>
             {poForm.items.map((line, idx) => {
               const filteredProds = products.filter((p) => {
+                if (String(p._id) === line.productId) return true;
                 if (line.companyId) {
                   const selComp = companies.find((c) => c._id === line.companyId);
                   const matchesComp =
@@ -1058,6 +1385,11 @@ export const ErpPurchasesPage: React.FC = () => {
                 return true;
               });
               const selProd = products.find((p) => p._id === line.productId);
+              const liveMaster = selProd ? resolveMasterPackageRateInfo(selProd) : null;
+              const masterRate = line.masterPurchaseRate ?? liveMaster?.rate ?? null;
+              const masterBasis = line.masterRateTaxBasis || liveMaster?.taxBasis || 'inclusive';
+              const masterGst = line.masterPurchaseRate != null ? line.masterGstPercent : (liveMaster?.gstPercent ?? 0);
+
               const qtyNum = Number(line.orderedPackages || 0);
               const rateNum = Number(line.rate || 0);
               const discNum = Number(line.discountPercent || 0);
@@ -1069,7 +1401,7 @@ export const ErpPurchasesPage: React.FC = () => {
                   : qtyNum * netRate * (1 + gstNum / 100);
               return (
                 <div key={idx} className="space-y-2 bg-white p-2.5 rounded border border-slate-200">
-                  <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-center">
+                  <div className="grid grid-cols-1 sm:grid-cols-7 gap-2 items-center">
                     <select
                       value={line.companyId}
                       onChange={(e) => {
@@ -1094,7 +1426,7 @@ export const ErpPurchasesPage: React.FC = () => {
                       className="erp-input text-xs"
                     >
                       <option value="">All Categories</option>
-                      {['Feed', 'Medicine', 'Mineral', 'Probiotic', 'Disinfectant', 'Chemical', 'Equipment', 'IoT', 'Packaging', 'Other'].map((c) => (
+                      {['Feed', 'Medicine', 'Mineral', 'Minerals', 'Probiotic', 'Disinfectant', 'Chemical', 'Equipment', 'IoT', 'Packaging', 'Other'].map((c) => (
                         <option key={c} value={c}>{c}</option>
                       ))}
                     </select>
@@ -1103,12 +1435,19 @@ export const ErpPurchasesPage: React.FC = () => {
                       value={line.productId}
                       onChange={(e) => {
                         const prod = products.find((p) => p._id === e.target.value);
+                        const master = resolveMasterPackageRateInfo(prod);
                         const next = [...poForm.items];
                         next[idx].productId = e.target.value;
                         if (prod) {
                           next[idx].category = prod.category || next[idx].category;
-                          next[idx].gstPercent = String(prod.gstRate ?? 0);
-                          next[idx].taxBasis = (prod.rateTaxBasis as 'exclusive' | 'inclusive') || 'exclusive';
+                          next[idx].companyId = prod.companyId ? String(prod.companyId) : next[idx].companyId;
+                          if (isFinancial) {
+                            next[idx].gstPercent = String(prod.gstRate ?? 0);
+                            next[idx].taxBasis = (prod.rateTaxBasis as 'exclusive' | 'inclusive') || 'exclusive';
+                            next[idx].masterPurchaseRate = master.rate;
+                            next[idx].masterRateTaxBasis = master.taxBasis;
+                            next[idx].masterGstPercent = master.gstPercent;
+                          }
                         }
                         setPoForm({ ...poForm, items: next });
                       }}
@@ -1124,83 +1463,175 @@ export const ErpPurchasesPage: React.FC = () => {
                     <div className="text-[11px] font-semibold text-blue-900 bg-blue-50 px-2 py-1 rounded text-center">
                       {selProd ? `${selProd.packageType || 'Bag'} (${selProd.packSize || 1} ${selProd.unit || selProd.baseStockUnit})` : 'Package'}
                     </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={poForm.items.length <= 1}
+                        onClick={() => {
+                          if (poForm.items.length <= 1) return;
+                          setPoForm((p) => ({
+                            ...p,
+                            items: p.items.filter((_, i) => i !== idx),
+                          }));
+                        }}
+                        title={poForm.items.length <= 1 ? 'At least one line item is required' : 'Remove line'}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-rose-700 hover:underline disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <Trash2 size={13} /> Remove
+                      </button>
+                    </div>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-center">
-                    <input
-                      required
-                      type="number"
-                      min="0.01"
-                      step="0.01"
-                      placeholder="Ord Pkgs *"
-                      value={line.orderedPackages}
-                      onChange={(e) => {
-                        const next = [...poForm.items];
-                        next[idx].orderedPackages = e.target.value;
-                        setPoForm({ ...poForm, items: next });
-                      }}
-                      className="erp-input text-xs"
-                    />
-                    <input
-                      type="number"
-                      min="0"
-                      placeholder="Free Pkgs"
-                      value={line.freeQty}
-                      onChange={(e) => {
-                        const next = [...poForm.items];
-                        next[idx].freeQty = e.target.value;
-                        setPoForm({ ...poForm, items: next });
-                      }}
-                      className="erp-input text-xs"
-                    />
+                  <div className={`grid grid-cols-2 ${isFinancial ? 'sm:grid-cols-7' : 'sm:grid-cols-2'} gap-2 items-end`}>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-500">Ordered Pkgs *</label>
+                      <input
+                        required
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        value={line.orderedPackages}
+                        onChange={(e) => {
+                          const next = [...poForm.items];
+                          next[idx].orderedPackages = e.target.value;
+                          setPoForm({ ...poForm, items: next });
+                        }}
+                        className="erp-input text-xs mt-0.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-500">Free Pkgs</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={line.freeQty}
+                        onChange={(e) => {
+                          const next = [...poForm.items];
+                          next[idx].freeQty = e.target.value;
+                          setPoForm({ ...poForm, items: next });
+                        }}
+                        className="erp-input text-xs mt-0.5"
+                      />
+                    </div>
                     {isFinancial && (
                       <>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          placeholder="Rate/Pkg ₹"
-                          value={line.rate}
-                          onChange={(e) => {
-                            const next = [...poForm.items];
-                            next[idx].rate = e.target.value;
-                            setPoForm({ ...poForm, items: next });
-                          }}
-                          className="erp-input text-xs"
-                        />
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          step="0.5"
-                          placeholder="GST %"
-                          value={line.gstPercent}
-                          onChange={(e) => {
-                            const next = [...poForm.items];
-                            next[idx].gstPercent = e.target.value;
-                            setPoForm({ ...poForm, items: next });
-                          }}
-                          className="erp-input text-xs"
-                        />
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          step="0.1"
-                          placeholder="Disc %"
-                          value={line.discountPercent}
-                          onChange={(e) => {
-                            const next = [...poForm.items];
-                            next[idx].discountPercent = e.target.value;
-                            setPoForm({ ...poForm, items: next });
-                          }}
-                          className="erp-input text-xs"
-                        />
-                        <div className="text-right font-mono text-xs font-bold text-slate-800">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500">Rate/Pkg (₹)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            placeholder="0.00"
+                            value={line.rate}
+                            onChange={(e) => {
+                              const next = [...poForm.items];
+                              next[idx].rate = e.target.value;
+                              setPoForm({ ...poForm, items: next });
+                            }}
+                            className="erp-input text-xs mt-0.5"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500">Tax Basis</label>
+                          <select
+                            value={line.taxBasis}
+                            onChange={(e) => {
+                              const next = [...poForm.items];
+                              next[idx].taxBasis = e.target.value as 'inclusive' | 'exclusive';
+                              setPoForm({ ...poForm, items: next });
+                            }}
+                            className="erp-input text-xs mt-0.5"
+                          >
+                            <option value="exclusive">Excl GST</option>
+                            <option value="inclusive">Incl GST</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500">GST %</label>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            step="0.5"
+                            value={line.gstPercent}
+                            onChange={(e) => {
+                              const next = [...poForm.items];
+                              next[idx].gstPercent = e.target.value;
+                              setPoForm({ ...poForm, items: next });
+                            }}
+                            className="erp-input text-xs mt-0.5"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500">Disc %</label>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            step="0.1"
+                            value={line.discountPercent}
+                            onChange={(e) => {
+                              const next = [...poForm.items];
+                              next[idx].discountPercent = e.target.value;
+                              setPoForm({ ...poForm, items: next });
+                            }}
+                            className="erp-input text-xs mt-0.5"
+                          />
+                        </div>
+                        <div className="text-right font-mono text-xs font-bold text-slate-800 pb-1.5">
                           {formatINR(estLineTotal)}
                         </div>
                       </>
                     )}
                   </div>
+                  {isFinancial && (poModalMode === 'clone' || line.previousRate != null || masterRate != null) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 text-[11px] text-slate-600">
+                      <div className="flex flex-wrap items-center gap-3">
+                        {line.previousRate != null && (
+                          <span>
+                            Prev Agreed Rate: <strong className="text-slate-900">{formatINR(line.previousRate)}</strong> ({line.previousTaxBasis === 'inclusive' ? 'Incl' : 'Excl'} · {line.previousGstPercent}% GST)
+                          </span>
+                        )}
+                        <span>
+                          Product Master Rate:{' '}
+                          <strong className={masterRate != null ? 'text-emerald-800' : 'text-slate-400'}>
+                            {masterRate != null ? `${formatINR(masterRate)} (${masterBasis === 'inclusive' ? 'Incl' : 'Excl'} · ${masterGst}% GST)` : 'Not set'}
+                          </strong>
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {line.previousRate != null && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = [...poForm.items];
+                              next[idx].rate = String(line.previousRate);
+                              next[idx].taxBasis = line.previousTaxBasis || 'exclusive';
+                              next[idx].gstPercent = String(line.previousGstPercent ?? 0);
+                              setPoForm({ ...poForm, items: next });
+                            }}
+                            className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-900 font-semibold hover:bg-blue-100 cursor-pointer"
+                          >
+                            Use Prev Rate
+                          </button>
+                        )}
+                        {masterRate != null && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = [...poForm.items];
+                              next[idx].rate = String(masterRate);
+                              next[idx].taxBasis = masterBasis;
+                              next[idx].gstPercent = String(masterGst);
+                              setPoForm({ ...poForm, items: next });
+                            }}
+                            className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold hover:bg-emerald-100 cursor-pointer"
+                          >
+                            Use Master Rate
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -1208,20 +1639,109 @@ export const ErpPurchasesPage: React.FC = () => {
               <div className="flex justify-end text-xs font-bold text-blue-950 pt-1">
                 Estimated Order Total:{' '}
                 {formatINR(
-                  poForm.items.reduce((sum, line) => {
-                    const q = Number(line.orderedPackages || 0);
-                    const r = Number(line.rate || 0) * (1 - Number(line.discountPercent || 0) / 100);
-                    const g = Number(line.gstPercent || 0);
-                    return sum + (line.taxBasis === 'inclusive' ? q * r : q * r * (1 + g / 100));
-                  }, 0)
+                  (() => {
+                    const gross = poForm.items.reduce((sum, line) => {
+                      const q = Number(line.orderedPackages || 0);
+                      const r = Number(line.rate || 0) * (1 - Number(line.discountPercent || 0) / 100);
+                      const g = Number(line.gstPercent || 0);
+                      return sum + (line.taxBasis === 'inclusive' ? q * r : q * r * (1 + g / 100));
+                    }, 0);
+                    return Math.max(0, gross * (1 - Number(poForm.orderDiscountPercent || 0) / 100));
+                  })()
                 )}
               </div>
             )}
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setPoModalOpen(false)} className="erp-btn-secondary">Cancel</button>
-            <button type="submit" disabled={saving} className="erp-btn-primary">Create Draft PO</button>
+            <button type="button" onClick={() => { setPoModalOpen(false); setPoModalError(null); }} className="erp-btn-secondary">Cancel</button>
+            <button type="submit" disabled={saving} data-testid="save-po-submit-btn" className="erp-btn-primary">
+              {saving
+                ? 'Saving...'
+                : poModalMode === 'edit'
+                  ? 'Save Draft Changes'
+                  : poModalMode === 'reorder'
+                    ? 'Save Reordered Draft PO'
+                    : poModalMode === 'clone'
+                      ? 'Save Cloned Draft PO'
+                      : 'Create Draft PO'}
+            </button>
+          </div>
+        </form>
+      </ErpModal>
+
+      {/* Mandatory PO Cancellation Reason Modal */}
+      <ErpModal
+        open={cancelModalOpen}
+        onClose={() => { if (!saving) { setCancelModalOpen(false); setCancelModalError(null); } }}
+        title={`Cancel Purchase Order — ${selectedPo?.poNumber || ''}`}
+        size="md"
+      >
+        <form onSubmit={handleConfirmCancelPo} className="space-y-3.5 text-xs">
+          {cancelModalError && <ErpErrorBanner message={cancelModalError} onDismiss={() => setCancelModalError(null)} />}
+          <div className="p-2.5 rounded border border-rose-200 bg-rose-50 text-rose-900">
+            Cancelling <strong>{selectedPo?.poNumber}</strong> records an immutable audit trail and excludes it from Staff Stock Inward and active pending quantities. Orders with posted GRNs or unreversed payments/expenses cannot be directly cancelled.
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1" htmlFor="po-cancel-reason">
+              Cancellation Reason *
+            </label>
+            <select
+              id="po-cancel-reason"
+              data-testid="po-cancel-reason-select"
+              required
+              value={cancelReason}
+              onChange={(e) => {
+                setCancelReason(e.target.value);
+                setCancelModalError(null);
+              }}
+              className="erp-input"
+            >
+              <option value="">-- Select Mandatory Cancellation Reason --</option>
+              {PO_CANCELLATION_REASONS.map((r) => (
+                <option key={r} value={r}>{r}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1" htmlFor="po-cancel-explanation">
+              Additional Explanation {cancelReason === 'Other' ? '*' : '(Optional)'}
+            </label>
+            <textarea
+              id="po-cancel-explanation"
+              data-testid="po-cancel-explanation-input"
+              rows={3}
+              required={cancelReason === 'Other'}
+              value={cancelExplanation}
+              onChange={(e) => {
+                setCancelExplanation(e.target.value);
+                setCancelModalError(null);
+              }}
+              placeholder={
+                cancelReason === 'Other'
+                  ? 'Provide the exact reason for cancelling this Purchase Order...'
+                  : 'Optional context for audit trail...'
+              }
+              className="erp-input"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => { setCancelModalOpen(false); setCancelModalError(null); }}
+              className="erp-btn-secondary"
+            >
+              Keep PO
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              data-testid="confirm-po-cancel-btn"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-rose-700 text-white hover:bg-rose-800 disabled:opacity-50 cursor-pointer"
+            >
+              <Ban size={13} /> {saving ? 'Cancelling...' : 'Confirm Cancellation'}
+            </button>
           </div>
         </form>
       </ErpModal>
@@ -1362,8 +1882,23 @@ export const ErpPurchasesPage: React.FC = () => {
                 <p className="font-bold text-slate-700 uppercase">Order Info</p>
                 <p>Status: <strong>{printPayload.purchaseOrder?.status}</strong></p>
                 <p>Type: <strong>{printPayload.purchaseOrder?.purchaseType || 'owned'}</strong></p>
+                <p>Reconciliation: <strong>{normalizePoStatusKey(printPayload.purchaseOrder?.status) === 'CANCELLED' ? 'Not Applicable' : (printPayload.purchaseOrder?.reconciliationStatus || 'Pending')}</strong></p>
+                {printPayload.purchaseOrder?.sourcePoNumber && (
+                  <p>Source Ref: <strong>{printPayload.purchaseOrder.sourceAction === 'reorder' ? 'Reordered' : 'Cloned'} from {printPayload.purchaseOrder.sourcePoNumber}</strong></p>
+                )}
               </div>
             </div>
+            {normalizePoStatusKey(printPayload.purchaseOrder?.status) === 'CANCELLED' && (
+              <div className="p-3 rounded border border-rose-200 bg-rose-50 text-xs text-rose-900 space-y-1">
+                <p><strong>Cancellation Reason:</strong> {printPayload.purchaseOrder?.cancellationReason || 'Reason not recorded'}</p>
+                {printPayload.purchaseOrder?.cancellationExplanation && (
+                  <p><strong>Explanation:</strong> {printPayload.purchaseOrder.cancellationExplanation}</p>
+                )}
+                {printPayload.purchaseOrder?.cancelledAt && (
+                  <p><strong>Cancelled At:</strong> {formatDateTimeIST(printPayload.purchaseOrder.cancelledAt)}</p>
+                )}
+              </div>
+            )}
             <table className="w-full text-left erp-table border border-slate-200">
               <thead>
                 <tr>
