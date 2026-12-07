@@ -13,6 +13,7 @@ import {
   normalizePoStatusKey,
   PO_CANCELLATION_REASONS,
   resolveMasterPackageRateInfo,
+  resolvePoPrintSummary,
   validatePoCancelInput,
   type PoDraftFormState,
 } from '../utils/poLifecycleHelpers';
@@ -672,6 +673,7 @@ export const ErpPurchasesPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
+      <div className={printOpen ? 'space-y-5 no-print' : 'space-y-5'}>
       <ErpPageHeader
         title="Procurement, Purchase Orders, GRNs & Landed Cost"
         subtitle="Create multi-product POs, manage approvals & dispatch, record partial GRNs into FEFO batches & allocate freight expenses"
@@ -1221,6 +1223,7 @@ export const ErpPurchasesPage: React.FC = () => {
           )}
         </div>
       )}
+      </div>
 
       {/* Create / Edit / Reorder / Clone Draft PO Modal */}
       <ErpModal
@@ -1869,58 +1872,296 @@ export const ErpPurchasesPage: React.FC = () => {
       </ErpModal>
 
       {/* Printable PO Modal */}
-      <ErpModal open={printOpen} onClose={() => setPrintOpen(false)} title="Printable Purchase Order" size="xl">
-        {printPayload && (
-          <ErpPrintLetterhead documentTitle="PURCHASE ORDER" documentNumber={printPayload.purchaseOrder?.poNumber} generatedAt={printPayload.printedAt}>
-            <div className="grid grid-cols-2 gap-4 text-xs bg-slate-50 p-3 rounded border border-slate-200">
-              <div>
-                <p className="font-bold text-slate-700 uppercase">Supplier</p>
-                <p className="font-bold text-slate-900">{printPayload.supplier?.name || 'Supplier'}</p>
-                <p>{printPayload.supplier?.phoneNumber || ''}</p>
+      <ErpModal open={printOpen} onClose={() => setPrintOpen(false)} title="Printable Purchase Order" size="xl" printable>
+        {printPayload && (() => {
+          const matchingPoFallback =
+            poDetail && String(poDetail._id) === String(printPayload.purchaseOrder?._id)
+              ? poDetail
+              : null;
+          const summary = resolvePoPrintSummary(
+            printPayload,
+            isFinancial,
+            matchingPoFallback,
+            matchingPoFallback ? poLogistics : null
+          );
+          const pPo = summary.po;
+          const vDetails = summary.logistics.vehicleDetails;
+          const hasLogisticsInfo = Boolean(
+            vDetails ||
+              summary.logistics.shipmentNumber ||
+              summary.logistics.supplierLoadingLocation ||
+              summary.logistics.shopUnloadingLocation ||
+              summary.logistics.dispatchedAt ||
+              summary.logistics.arrivedAt ||
+              summary.logistics.unloadedAt ||
+              summary.logistics.grnCompletedAt
+          );
+          return (
+            <ErpPrintLetterhead
+              documentTitle="PURCHASE ORDER"
+              documentNumber={pPo?.poNumber}
+              generatedAt={printPayload.printedAt}
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs bg-slate-50 p-3.5 rounded border border-slate-200" data-testid="print-po-header-meta">
+                <div className="space-y-0.5">
+                  <p className="font-bold text-slate-700 uppercase">Supplier &amp; Invoice</p>
+                  <p className="font-bold text-slate-900 text-sm">{printPayload.supplier?.name || pPo?.supplierName || 'Supplier'}</p>
+                  {printPayload.supplier?.phoneNumber && <p>Phone: {printPayload.supplier.phoneNumber}</p>}
+                  {printPayload.supplier?.address && <p className="text-slate-600">{printPayload.supplier.address}</p>}
+                  {isFinancial && printPayload.supplier?.gstin && (
+                    <p>GSTIN: <strong className="font-mono">{printPayload.supplier.gstin}</strong></p>
+                  )}
+                  <p>
+                    Supplier Invoice #:{' '}
+                    <strong>{summary.supplierInvoiceNumber || (summary.isCancelled ? 'Not Applicable' : 'Pending')}</strong>
+                  </p>
+                  <p>
+                    Supplier Invoice Date:{' '}
+                    <strong>{summary.supplierInvoiceDate ? formatDateDMY(summary.supplierInvoiceDate) : '—'}</strong>
+                  </p>
+                </div>
+                <div className="space-y-0.5">
+                  <p className="font-bold text-slate-700 uppercase">Order Dates &amp; Info</p>
+                  {pPo?.companyName && (
+                    <p>Brand / Company: <strong>{pPo.companyName}</strong></p>
+                  )}
+                  <p data-testid="print-po-order-date">
+                    Order Date: <strong>{summary.orderDate ? formatDateDMY(summary.orderDate) : '—'}</strong>
+                  </p>
+                  <p data-testid="print-po-expected-date">
+                    Expected Delivery: <strong>{summary.expectedDeliveryDate ? formatDateDMY(summary.expectedDeliveryDate) : '—'}</strong>
+                  </p>
+                  <p data-testid="print-po-received-date">
+                    Received Date:{' '}
+                    <strong>
+                      {summary.receivedDate
+                        ? formatDateDMY(summary.receivedDate)
+                        : summary.isCancelled
+                          ? 'Not Applicable'
+                          : 'Pending Receipt'}
+                    </strong>
+                  </p>
+                  <p>
+                    Status: <strong>{pPo?.status}</strong> · Type: <strong>{pPo?.purchaseType || 'owned'}</strong>
+                  </p>
+                  <p>
+                    Payment: <strong>{pPo?.paymentType || 'credit'}</strong>
+                    {isFinancial && pPo?.paymentTermsDays ? ` (${pPo.paymentTermsDays} days)` : ''} · Reconciliation:{' '}
+                    <strong>{summary.isCancelled ? 'Not Applicable' : (pPo?.reconciliationStatus || 'Pending')}</strong>
+                  </p>
+                  {pPo?.sourcePoNumber && (
+                    <p>
+                      Source Ref:{' '}
+                      <strong>{pPo.sourceAction === 'reorder' ? 'Reordered' : 'Cloned'} from {pPo.sourcePoNumber}</strong>
+                    </p>
+                  )}
+                </div>
               </div>
-              <div>
-                <p className="font-bold text-slate-700 uppercase">Order Info</p>
-                <p>Status: <strong>{printPayload.purchaseOrder?.status}</strong></p>
-                <p>Type: <strong>{printPayload.purchaseOrder?.purchaseType || 'owned'}</strong></p>
-                <p>Reconciliation: <strong>{normalizePoStatusKey(printPayload.purchaseOrder?.status) === 'CANCELLED' ? 'Not Applicable' : (printPayload.purchaseOrder?.reconciliationStatus || 'Pending')}</strong></p>
-                {printPayload.purchaseOrder?.sourcePoNumber && (
-                  <p>Source Ref: <strong>{printPayload.purchaseOrder.sourceAction === 'reorder' ? 'Reordered' : 'Cloned'} from {printPayload.purchaseOrder.sourcePoNumber}</strong></p>
+
+              {/* Vehicle & Logistics Details */}
+              <div className="p-3 rounded border border-blue-200 bg-blue-50/40 text-xs space-y-1.5" data-testid="print-po-vehicle-section">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-bold text-blue-950 uppercase">Vehicle &amp; Delivery Logistics</p>
+                  <span className="text-[11px] font-semibold text-blue-900">
+                    {summary.logistics.shipmentNumber ? `${summary.logistics.shipmentNumber} · ` : ''}
+                    Stage: <strong>{summary.isCancelled ? 'cancelled' : summary.logistics.logisticsStatus}</strong>
+                  </span>
+                </div>
+                {hasLogisticsInfo ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-slate-800">
+                    <p>
+                      <strong>Vehicle:</strong> {vDetails?.vehicleNumber || '—'}{' '}
+                      {vDetails?.ownership
+                        ? `(${vDetails.ownership === 'own' ? 'Own Vehicle' : 'Hired Vehicle'}${vDetails.vehicleType ? ` · ${vDetails.vehicleType}` : ''})`
+                        : vDetails?.vehicleType
+                          ? `(${vDetails.vehicleType})`
+                          : ''}
+                    </p>
+                    <p>
+                      <strong>Driver:</strong> {vDetails?.driverName || '—'}{' '}
+                      {vDetails?.driverPhone ? `(${vDetails.driverPhone})` : ''}
+                    </p>
+                    <p><strong>Loading Location:</strong> {summary.logistics.supplierLoadingLocation || '—'}</p>
+                    <p><strong>Unloading Location:</strong> {summary.logistics.shopUnloadingLocation || '—'}</p>
+                    {summary.logistics.dispatchedAt && (
+                      <p><strong>Dispatched At:</strong> {formatDateTimeIST(summary.logistics.dispatchedAt)}</p>
+                    )}
+                    {summary.logistics.arrivedAt && (
+                      <p><strong>Arrived At:</strong> {formatDateTimeIST(summary.logistics.arrivedAt)}</p>
+                    )}
+                    {summary.logistics.unloadedAt && (
+                      <p><strong>Unloaded At:</strong> {formatDateTimeIST(summary.logistics.unloadedAt)}</p>
+                    )}
+                    {summary.logistics.grnCompletedAt && (
+                      <p><strong>GRN Completed At:</strong> {formatDateTimeIST(summary.logistics.grnCompletedAt)}</p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-slate-500">No vehicle or logistics details recorded yet.</p>
                 )}
               </div>
-            </div>
-            {normalizePoStatusKey(printPayload.purchaseOrder?.status) === 'CANCELLED' && (
-              <div className="p-3 rounded border border-rose-200 bg-rose-50 text-xs text-rose-900 space-y-1">
-                <p><strong>Cancellation Reason:</strong> {printPayload.purchaseOrder?.cancellationReason || 'Reason not recorded'}</p>
-                {printPayload.purchaseOrder?.cancellationExplanation && (
-                  <p><strong>Explanation:</strong> {printPayload.purchaseOrder.cancellationExplanation}</p>
-                )}
-                {printPayload.purchaseOrder?.cancelledAt && (
-                  <p><strong>Cancelled At:</strong> {formatDateTimeIST(printPayload.purchaseOrder.cancelledAt)}</p>
-                )}
-              </div>
-            )}
-            <table className="w-full text-left erp-table border border-slate-200">
-              <thead>
-                <tr>
-                  <th>Product</th>
-                  <th className="text-right">Ordered Qty</th>
-                  <th className="text-right">Free Qty</th>
-                  {isFinancial && <th className="text-right">Total</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {(printPayload.purchaseOrder?.items || []).map((it: any, idx: number) => (
-                  <tr key={idx}>
-                    <td>{it.productName}</td>
-                    <td className="text-right">{it.orderedQty}</td>
-                    <td className="text-right">{it.freeQty || 0}</td>
-                    {isFinancial && <td className="text-right font-bold">{formatINRFromPair(it.totalAmountPaise, it.totalAmount)}</td>}
+
+              {summary.isCancelled && (
+                <div className="p-3 rounded border border-rose-200 bg-rose-50 text-xs text-rose-900 space-y-1">
+                  <p><strong>Cancellation Reason:</strong> {pPo?.cancellationReason || 'Reason not recorded'}</p>
+                  {pPo?.cancellationExplanation && (
+                    <p><strong>Explanation:</strong> {pPo.cancellationExplanation}</p>
+                  )}
+                  {pPo?.cancelledAt && (
+                    <p><strong>Cancelled At:</strong> {formatDateTimeIST(pPo.cancelledAt)}</p>
+                  )}
+                </div>
+              )}
+
+              <table className="w-full text-left erp-table border border-slate-200">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th className="text-right">Ord Pkgs</th>
+                    <th className="text-right">Recd</th>
+                    <th className="text-right">Free</th>
+                    {isFinancial && <th className="text-right">Rate / Pkg</th>}
+                    {isFinancial && <th className="text-right">GST</th>}
+                    {isFinancial && <th className="text-right">Line Total</th>}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </ErpPrintLetterhead>
-        )}
+                </thead>
+                <tbody>
+                  {(pPo?.items || []).map((it: any, idx: number) => {
+                    const ord = it.orderedPackages ?? it.orderedQty ?? 0;
+                    const rec = it.receivedPackages ?? it.receivedQty ?? 0;
+                    return (
+                      <tr key={idx}>
+                        <td>
+                          <p className="font-semibold text-slate-900">{it.productName}</p>
+                          {(it.brandName || it.packageType || it.packSize) && (
+                            <p className="text-[11px] text-slate-500">
+                              {it.brandName ? `${it.brandName} · ` : ''}
+                              {it.packageType || 'Bag'}
+                              {it.packSize ? ` (${it.packSize} ${it.measurementUnit || it.unit || ''})` : ''}
+                            </p>
+                          )}
+                        </td>
+                        <td className="text-right font-mono">{ord}</td>
+                        <td className="text-right font-mono font-bold">{rec}</td>
+                        <td className="text-right font-mono">{it.freeQty || 0}</td>
+                        {isFinancial && (
+                          <td className="text-right font-mono">
+                            {formatINRFromPair(it.ratePerPackagePaise ?? it.ratePaise, it.ratePerPackage ?? it.rate)}
+                          </td>
+                        )}
+                        {isFinancial && <td className="text-right font-mono">{it.gstPercent ?? 0}%</td>}
+                        {isFinancial && (
+                          <td className="text-right font-mono font-bold">
+                            {formatINRFromPair(it.totalAmountPaise, it.totalAmount)}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-1">
+                <div className="space-y-2">
+                  {summary.goodsReceipts.length > 0 && (
+                    <div className="p-3 rounded border border-slate-200 bg-slate-50 space-y-1">
+                      <p className="font-bold uppercase text-slate-700">Goods Receipts ({summary.goodsReceipts.length})</p>
+                      {summary.goodsReceipts.map((gr: any) => (
+                        <div key={gr._id || gr.receiptNumber} className="flex justify-between gap-2">
+                          <span>
+                            <strong className="font-mono">{gr.receiptNumber}</strong> · {formatDateDMY(gr.receiptDate || gr.createdAt)}
+                            {gr.supplierInvoiceNumber ? ` · Inv ${gr.supplierInvoiceNumber}` : ''}
+                          </span>
+                          {isFinancial && gr.totalExpectedCostPaise != null && (
+                            <strong className="font-mono">{formatINRFromPair(gr.totalExpectedCostPaise)}</strong>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {isFinancial && summary.expenses.length > 0 && (
+                    <div className="p-3 rounded border border-slate-200 bg-slate-50 space-y-1">
+                      <p className="font-bold uppercase text-slate-700">Procurement Expenses ({summary.expenses.length})</p>
+                      {summary.expenses.map((exp: any) => (
+                        <div key={exp._id || `${exp.category}-${exp.amountPaise}`} className="flex justify-between gap-2">
+                          <span>
+                            <strong className="uppercase">{exp.category}</strong>
+                            {exp.notes ? ` · ${exp.notes}` : ''}
+                          </span>
+                          <strong className="font-mono">{formatINRFromPair(exp.amountPaise, exp.amount)}</strong>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {pPo?.notes && (
+                    <div className="p-2.5 rounded border border-slate-200 bg-white">
+                      <p className="font-bold uppercase text-slate-600 mb-0.5">Order Notes</p>
+                      <p className="text-slate-700">{pPo.notes}</p>
+                    </div>
+                  )}
+                </div>
+
+                {isFinancial && summary.totals && (
+                  <div className="p-3.5 rounded border border-blue-200 bg-blue-50/40 space-y-1.5" data-testid="print-po-totals-section">
+                    <p className="font-bold uppercase text-blue-950 border-b border-blue-200 pb-1">Order Financial Summary</p>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">Taxable / Subtotal</span>
+                      <span className="font-mono font-semibold">{formatINRFromPair(summary.totals.subtotalPaise)}</span>
+                    </div>
+                    {summary.totals.itemDiscountTotalPaise > 0 && (
+                      <div className="flex justify-between text-emerald-800">
+                        <span>Item Discounts</span>
+                        <span className="font-mono">-{formatINRFromPair(summary.totals.itemDiscountTotalPaise)}</span>
+                      </div>
+                    )}
+                    {summary.totals.orderDiscountPaise > 0 && (
+                      <div className="flex justify-between text-emerald-800">
+                        <span>Order Discount ({summary.totals.orderDiscountPercent}%)</span>
+                        <span className="font-mono">-{formatINRFromPair(summary.totals.orderDiscountPaise)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">GST Total</span>
+                      <span className="font-mono font-semibold">{formatINRFromPair(summary.totals.gstTotalPaise)}</span>
+                    </div>
+                    <div className="flex justify-between text-sm font-extrabold text-blue-950 border-t border-blue-200 pt-1.5" data-testid="print-po-total-amount">
+                      <span>Total PO Amount</span>
+                      <span className="font-mono">{formatINRFromPair(summary.totals.totalExpectedAmountPaise)}</span>
+                    </div>
+                    {summary.totals.totalReceivedAmountPaise > 0 && (
+                      <div className="flex justify-between">
+                        <span className="text-slate-700">Total Received (GRN)</span>
+                        <span className="font-mono font-bold">{formatINRFromPair(summary.totals.totalReceivedAmountPaise)}</span>
+                      </div>
+                    )}
+                    {summary.totals.totalExpensesPaise > 0 && (
+                      <>
+                        <div className="flex justify-between">
+                          <span className="text-slate-700">Transport &amp; Procurement Expenses</span>
+                          <span className="font-mono font-semibold">{formatINRFromPair(summary.totals.totalExpensesPaise)}</span>
+                        </div>
+                        <div className="flex justify-between font-bold text-slate-900 border-t border-slate-200 pt-1">
+                          <span>Total Landed Cost</span>
+                          <span className="font-mono">{formatINRFromPair(summary.totals.totalLandedCostPaise)}</span>
+                        </div>
+                      </>
+                    )}
+                    <div className="flex justify-between border-t border-slate-200 pt-1">
+                      <span className="text-slate-600">Paid Amount</span>
+                      <span className="font-mono text-emerald-800 font-semibold">{formatINRFromPair(summary.totals.paidAmountPaise)}</span>
+                    </div>
+                    <div className="flex justify-between font-bold text-slate-900">
+                      <span>Balance Payable ({summary.totals.paymentStatus})</span>
+                      <span className="font-mono">{formatINRFromPair(summary.totals.balancePaise)}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </ErpPrintLetterhead>
+          );
+        })()}
       </ErpModal>
 
       {/* Allocate Expenses Confirm */}

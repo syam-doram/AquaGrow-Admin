@@ -187,7 +187,7 @@ export const shopErpApi = {
   listPurchaseOrders: (params?: { status?: string; supplierId?: string; companyId?: string; purchaseType?: string; from?: string; to?: string }) =>
     erpGet<any[]>(`/purchase-orders${buildQs(params)}`),
   getPurchaseOrder: (id: string) => erpGet<any>(`/purchase-orders/${id}`),
-  getPurchaseOrderPrint: (id: string) => erpGet<any>(`/purchase-orders/${id}/print`),
+  getPurchaseOrderPrint: (id: string) => apiFetch<any>(`/purchase-orders/${id}/print`),
   getPurchaseOrderCopyDraft: (id: string, mode: 'reorder' | 'clone') =>
     apiFetch<any>(`/purchase-orders/${id}/copy-draft${buildQs({ mode })}`),
   createPurchaseOrder: (body: any, idempotencyKey?: string) => erpMutate<any>('/purchase-orders', 'POST', body, idempotencyKey),
