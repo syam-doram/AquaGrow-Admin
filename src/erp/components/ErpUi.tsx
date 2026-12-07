@@ -252,8 +252,9 @@ export const ErpModal: React.FC<{
   title: string;
   subtitle?: string;
   size?: 'md' | 'lg' | 'xl';
+  printable?: boolean;
   children: React.ReactNode;
-}> = ({ open, onClose, title, subtitle, size = 'lg', children }) => {
+}> = ({ open, onClose, title, subtitle, size = 'lg', printable = false, children }) => {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -272,9 +273,16 @@ export const ErpModal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/55 backdrop-blur-[1px] no-print" role="dialog" aria-modal="true" aria-label={title}>
+    <div
+      className={`fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/55 backdrop-blur-[1px] ${
+        printable ? 'erp-modal-printable' : 'no-print'
+      }`}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+    >
       <div className={`bg-white border border-slate-200 rounded-xl shadow-2xl w-full ${widths[size]} max-h-[90vh] flex flex-col overflow-hidden`}>
-        <div className="px-5 py-3.5 border-b border-slate-200 bg-blue-950 text-white flex items-center justify-between gap-4">
+        <div className="px-5 py-3.5 border-b border-slate-200 bg-blue-950 text-white flex items-center justify-between gap-4 no-print">
           <div className="min-w-0">
             <h2 className="text-base font-bold truncate">{title}</h2>
             {subtitle && <p className="text-xs text-blue-200 truncate">{subtitle}</p>}

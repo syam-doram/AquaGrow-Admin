@@ -337,6 +337,21 @@ body {
     height: auto !important;
     overflow: visible !important;
   }
+  .erp-modal-printable {
+    position: static !important;
+    inset: auto !important;
+    padding: 0 !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+    display: block !important;
+  }
+  .erp-modal-printable > div {
+    max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
   .erp-card {
     box-shadow: none !important;
     border-color: #cbd5e1 !important;

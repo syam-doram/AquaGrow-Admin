@@ -35,6 +35,7 @@ const RECON_BADGE_MAP: Record<string, string> = {
   Matched: 'approved',
   Discrepancy: 'rejected',
   Completed: 'received',
+  'Not Applicable': 'slate',
 };
 
 export const SupplierInvoiceReconcilePanel: React.FC<Props> = ({

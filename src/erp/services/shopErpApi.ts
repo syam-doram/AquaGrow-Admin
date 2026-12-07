@@ -187,12 +187,15 @@ export const shopErpApi = {
   listPurchaseOrders: (params?: { status?: string; supplierId?: string; companyId?: string; purchaseType?: string; from?: string; to?: string }) =>
     erpGet<any[]>(`/purchase-orders${buildQs(params)}`),
   getPurchaseOrder: (id: string) => erpGet<any>(`/purchase-orders/${id}`),
-  getPurchaseOrderPrint: (id: string) => erpGet<any>(`/purchase-orders/${id}/print`),
+  getPurchaseOrderPrint: (id: string) => apiFetch<any>(`/purchase-orders/${id}/print`),
+  getPurchaseOrderCopyDraft: (id: string, mode: 'reorder' | 'clone') =>
+    apiFetch<any>(`/purchase-orders/${id}/copy-draft${buildQs({ mode })}`),
   createPurchaseOrder: (body: any, idempotencyKey?: string) => erpMutate<any>('/purchase-orders', 'POST', body, idempotencyKey),
   updatePurchaseOrder: (id: string, body: any) => erpMutate<any>(`/purchase-orders/${id}`, 'PUT', body),
   transitionPO: (id: string, action: 'approve' | 'order' | 'dispatch' | 'close', body?: any) =>
     erpMutate<any>(`/purchase-orders/${id}/${action}`, 'POST', body || {}),
-  cancelPO: (id: string, reason?: string) => erpMutate<any>(`/purchase-orders/${id}`, 'DELETE', { reason }),
+  cancelPO: (id: string, body: { cancellationReason: string; cancellationExplanation?: string }) =>
+    erpMutate<any>(`/purchase-orders/${id}/cancel`, 'POST', body),
   receivePurchaseOrder: (id: string, body: any, idempotencyKey?: string) =>
     erpMutate<any>(`/purchase-orders/${id}/receive`, 'POST', body, idempotencyKey),
   getPOExpenses: (id: string) => erpGet<any>(`/purchase-orders/${id}/expenses`),
