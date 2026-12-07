@@ -181,9 +181,13 @@ export const ErpSalesBillingPage: React.FC = () => {
         paymentPayload = { method: saleForm.paymentMethod, amount: amt || undefined };
       }
 
+      const resolvedBillingMode =
+        saleForm.paymentMethod === 'Credit' || saleForm.paymentMethod === 'Mixed' ? 'credit' : 'cash';
+
       const created = await shopErpApi.createSale(
         {
           customerType: saleForm.customerType,
+          billingMode: resolvedBillingMode,
           farmerId: saleForm.customerType === 'shop_farmer' ? saleForm.farmerId : undefined,
           walkInCustomer: saleForm.customerType === 'walk_in'
             ? { name: saleForm.walkInName || 'Walk-in Guest', phoneNumber: saleForm.walkInPhone || undefined, village: saleForm.walkInVillage || undefined }
@@ -566,11 +570,17 @@ export const ErpSalesBillingPage: React.FC = () => {
                   className="erp-input text-xs sm:col-span-2"
                 >
                   <option value="">-- Select Product --</option>
-                  {products.map((p) => (
-                    <option key={p._id} value={p._id} disabled={!p.billingEligible}>
-                      {p.code} — {p.name} ({p.billingEligible ? `${formatINRFromPair(p.sellingRatePerPackagePaise ?? p.approvedSellingRatePaise, p.approvedSellingRate)}/${p.packageType || 'Pkg'}, Stock ${p.stockQuantity} ${p.baseStockUnit}` : 'BLOCKED'})
-                    </option>
-                  ))}
+                  {products.map((p) => {
+                    const useCreditRate = saleForm.paymentMethod === 'Credit' || saleForm.paymentMethod === 'Mixed';
+                    const activeRatePaise = useCreditRate
+                      ? (p.creditSellingRatePerPackagePaise ?? p.sellingRatePerPackagePaise ?? p.approvedSellingRatePaise)
+                      : (p.cashSellingRatePerPackagePaise ?? p.sellingRatePerPackagePaise ?? p.approvedSellingRatePaise);
+                    return (
+                      <option key={p._id} value={p._id} disabled={!p.billingEligible}>
+                        {p.code} — {p.name} ({p.billingEligible ? `${formatINRFromPair(activeRatePaise, p.approvedSellingRate)}/${p.packageType || 'Pkg'} (${useCreditRate ? 'Credit' : 'Cash'}), Stock ${p.stockQuantity} ${p.baseStockUnit}` : 'BLOCKED'})
+                      </option>
+                    );
+                  })}
                 </select>
                 <select
                   value={line.unit || pkgUnit}

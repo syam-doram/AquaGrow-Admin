@@ -3,8 +3,9 @@ import { AlertTriangle, CheckCircle2, Edit3, RefreshCw, ShieldAlert } from 'luci
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
-import { hasErpPermission } from '../rbac/erpPermissions';
-import { formatErpError, formatINRFromPair } from '../utils/formatters';
+import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
+import { formatErpError, formatINR, formatINRFromPair } from '../utils/formatters';
+import { computeProductPricingPreview } from '../utils/productPricing';
 import {
   ErpErrorBanner,
   ErpKpiCard,
@@ -18,6 +19,7 @@ import {
 export const ErpProductReviewPage: React.FC = () => {
   const { user } = useAuth();
   const canManagePricing = hasErpPermission(user?.role, 'products:pricing:manage', user?.backendRole);
+  const isFinancial = isFinancialRole(user?.role, user?.backendRole);
 
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -25,12 +27,12 @@ export const ErpProductReviewPage: React.FC = () => {
   const [success, setSuccess] = useState<string | null>(null);
 
   const [editItem, setEditItem] = useState<any>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [pForm, setPForm] = useState({
     mrp: '',
-    approvedSellingRate: '',
-    sellingDiscountPercent: '0',
-    gstInclusive: true,
+    cashSellingDiscountPercent: '0',
+    creditSellingDiscountPercent: '0',
     hsnCode: '',
     gstRate: '0',
     taxClassificationStatus: 'taxable',
@@ -55,38 +57,34 @@ export const ErpProductReviewPage: React.FC = () => {
   }, [loadReview]);
 
   const openApproveModal = (item: any) => {
+    const pend = item.pendingPriceReview?.hasPending ? item.pendingPriceReview : null;
     setEditItem(item);
+    setModalError(null);
     setPForm({
-      mrp: item.mrp != null ? String(item.mrp) : '',
-      approvedSellingRate: item.approvedSellingRate != null ? String(item.approvedSellingRate) : '',
-      sellingDiscountPercent: String(item.sellingDiscountPercent ?? 0),
-      gstInclusive: item.gstInclusive !== false,
+      mrp: (pend?.mrp ?? item.mrp) != null ? String(pend?.mrp ?? item.mrp) : '',
+      cashSellingDiscountPercent: String(pend?.cashSellingDiscountPercent ?? item.cashSellingDiscountPercent ?? item.sellingDiscountPercent ?? 0),
+      creditSellingDiscountPercent: String(pend?.creditSellingDiscountPercent ?? item.creditSellingDiscountPercent ?? item.sellingDiscountPercent ?? 0),
       hsnCode: item.hsnCode || '',
-      gstRate: String(item.gstRate ?? 0),
+      gstRate: String((pend?.gstRate ?? item.gstRate) ?? 0),
       taxClassificationStatus: item.taxClassificationStatus || 'unverified',
       taxVerified: Boolean(item.taxVerified),
     });
   };
 
-  const handleSavePricing = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editItem || saving) return;
+  const modalPreview = computeProductPricingPreview({
+    mrp: pForm.mrp,
+    gstRate: pForm.gstRate,
+    cashSellingDiscountPercent: pForm.cashSellingDiscountPercent,
+    creditSellingDiscountPercent: pForm.creditSellingDiscountPercent,
+  });
+
+  const handleQuickApprovePending = async (item: any) => {
+    if (saving) return;
     setSaving(true);
     setError(null);
     try {
-      await shopErpApi.updateProductSellingPrice(editItem._id, {
-        mrp: Number(pForm.mrp),
-        approvedSellingRate: Number(pForm.approvedSellingRate),
-        sellingDiscountPercent: Number(pForm.sellingDiscountPercent || 0),
-        gstInclusive: Boolean(pForm.gstInclusive),
-        pricingBasis: editItem.pricingBasis || 'per_package',
-        hsnCode: pForm.hsnCode.trim() || undefined,
-        gstRate: Number(pForm.gstRate || 0),
-        taxClassificationStatus: pForm.taxClassificationStatus,
-        taxVerified: Boolean(pForm.taxVerified),
-      });
-      setSuccess(`Updated pricing & tax classification for ${editItem.code} (${editItem.name}).`);
-      setEditItem(null);
+      await shopErpApi.updateProductSellingPrice(item._id, { approvePending: true });
+      setSuccess(`Approved pending Cash & Credit rates for ${item.code} (${item.name}).`);
       await loadReview();
     } catch (err) {
       setError(formatErpError(err));
@@ -95,7 +93,68 @@ export const ErpProductReviewPage: React.FC = () => {
     }
   };
 
+  const handleRejectPending = async (item: any) => {
+    if (saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await shopErpApi.rejectPendingProductPricing(item._id);
+      setSuccess(`Discarded pending pricing revision for ${item.code}; approved rates remain active.`);
+      await loadReview();
+    } catch (err) {
+      setError(formatErpError(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSavePricing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editItem || saving) return;
+    setModalError(null);
+    setError(null);
+
+    if (modalPreview.invalidCashDiscount || modalPreview.invalidCreditDiscount) {
+      setModalError('Cash Selling Disc % and Credit Selling Disc % must be between 0 and 100.');
+      return;
+    }
+    if (!modalPreview.mrpPaise || modalPreview.mrpPaise <= 0) {
+      setModalError('Positive MRP is required before approving selling rates.');
+      return;
+    }
+    if (modalPreview.cash.exceedsMrp || modalPreview.credit.exceedsMrp) {
+      setModalError('Cash and Credit Selling Rates cannot exceed MRP.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await shopErpApi.updateProductSellingPrice(editItem._id, {
+        approvePending: true,
+        mrp: Number(pForm.mrp),
+        cashSellingDiscountPercent: Number(pForm.cashSellingDiscountPercent || 0),
+        creditSellingDiscountPercent: Number(pForm.creditSellingDiscountPercent || 0),
+        gstInclusive: true,
+        pricingBasis: editItem.pricingBasis || 'per_package',
+        hsnCode: pForm.hsnCode.trim() || undefined,
+        gstRate: Number(pForm.gstRate || 0),
+        taxClassificationStatus: pForm.taxClassificationStatus,
+        taxVerified: Boolean(pForm.taxVerified),
+      });
+      setSuccess(`Approved Cash & Credit pricing and tax classification for ${editItem.code} (${editItem.name}).`);
+      setEditItem(null);
+      await loadReview();
+    } catch (err) {
+      const msg = formatErpError(err);
+      setModalError(msg);
+      setError(msg);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const items: any[] = data?.items || [];
+  const pendingApprovalItems = items.filter((i) => i.pendingPriceReview?.hasPending);
   const exceedingMrpItems = items.filter((i) =>
     (i.adminReviewFlags || []).includes('SELLING_RATE_EXCEEDS_MRP')
   );
@@ -126,6 +185,47 @@ export const ErpProductReviewPage: React.FC = () => {
             <ErpKpiCard label="Billing Blocked" value={data?.billingBlockedCount ?? 0} tone="rose" />
             <ErpKpiCard label="Needs Pricing / Tax Review" value={data?.reviewRequiredCount ?? 0} tone="amber" />
           </div>
+
+          {pendingApprovalItems.length > 0 && (
+            <div className="space-y-2">
+              {pendingApprovalItems.map((pendItem) => {
+                const pend = pendItem.pendingPriceReview;
+                return (
+                  <div key={`pend-${pendItem._id}`} className="rounded-lg border-2 border-amber-300 bg-amber-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <h3 className="text-sm font-extrabold text-amber-950">
+                        Pending Price Approval: {pendItem.code} — {pendItem.name}
+                      </h3>
+                      <p className="text-xs text-amber-900">
+                        Current Approved (Preserved): MRP {formatINRFromPair(pendItem.mrpPerPackagePaise ?? pendItem.mrpPaise)} · Cash {formatINRFromPair(pendItem.cashSellingRatePerPackagePaise ?? pendItem.approvedSellingRatePaise)} ({Number(pendItem.cashSellingDiscountPercent ?? 0).toFixed(2)}%) · Credit {formatINRFromPair(pendItem.creditSellingRatePerPackagePaise ?? pendItem.approvedSellingRatePaise)} ({Number(pendItem.creditSellingDiscountPercent ?? 0).toFixed(2)}%)
+                      </p>
+                      <p className="text-xs font-bold text-blue-950">
+                        Proposed Revision: MRP {formatINRFromPair(pend.mrpPaise, pend.mrp)} · Cash {formatINRFromPair(pend.cashSellingRatePaise, pend.cashSellingRate)} ({Number(pend.cashSellingDiscountPercent ?? 0).toFixed(2)}%) · Credit {formatINRFromPair(pend.creditSellingRatePaise, pend.creditSellingRate)} ({Number(pend.creditSellingDiscountPercent ?? 0).toFixed(2)}%)
+                      </p>
+                      {isFinancial && Array.isArray(pend.warnings) && pend.warnings.length > 0 && (
+                        <p className="text-xs font-semibold text-rose-800">
+                          Warnings: {pend.warnings.join(' | ')}
+                        </p>
+                      )}
+                    </div>
+                    {canManagePricing && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button type="button" onClick={() => openApproveModal(pendItem)} className="erp-btn-secondary text-xs">
+                          Review Details
+                        </button>
+                        <button type="button" disabled={saving} onClick={() => handleQuickApprovePending(pendItem)} className="erp-btn-primary text-xs">
+                          Approve New Rates
+                        </button>
+                        <button type="button" disabled={saving} onClick={() => handleRejectPending(pendItem)} className="text-xs font-semibold text-rose-700 hover:underline px-2">
+                          Discard
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           {exceedingMrpItems.length > 0 && (
             <div className="space-y-2">
@@ -160,7 +260,8 @@ export const ErpProductReviewPage: React.FC = () => {
                     <th>SKU / Product &amp; Pack</th>
                     <th>Company</th>
                     <th className="text-right">MRP / Pkg</th>
-                    <th className="text-right">Selling Rate / Pkg</th>
+                    <th className="text-right">Cash Rate (Disc %)</th>
+                    <th className="text-right">Credit Rate (Disc %)</th>
                     <th>GST / HSN</th>
                     <th>Flags & Billing Errors</th>
                     <th>Action</th>
@@ -187,12 +288,22 @@ export const ErpProductReviewPage: React.FC = () => {
                           {formatINRFromPair(item.mrpPerPackagePaise ?? item.mrpPaise, item.mrp)}
                           <div className="text-[10px] text-slate-500">/ {pkgLabel}</div>
                         </td>
-                        <td className={`text-right font-bold ${isDiscrepancy ? 'text-rose-700' : ''}`}>
-                          {item.approvedSellingRate != null ? (
+                        <td className={`text-right font-bold ${isDiscrepancy ? 'text-rose-700' : 'text-emerald-800'}`}>
+                          {item.cashSellingRatePerPackagePaise != null || item.approvedSellingRate != null ? (
                             <>
-                              {formatINRFromPair(item.sellingRatePerPackagePaise ?? item.approvedSellingRatePaise, item.approvedSellingRate)}
+                              {formatINRFromPair(item.cashSellingRatePerPackagePaise ?? item.approvedSellingRatePaise, item.approvedSellingRate)}
                               <div className="text-[10px] font-normal text-slate-500">
-                                / {pkgLabel} ({item.gstInclusive !== false ? 'GST Incl.' : 'GST Excl.'})
+                                {Number(item.cashSellingDiscountPercent ?? 0).toFixed(2)}% off MRP · Incl. GST
+                              </div>
+                            </>
+                          ) : 'Missing'}
+                        </td>
+                        <td className={`text-right font-bold ${isDiscrepancy ? 'text-rose-700' : 'text-blue-900'}`}>
+                          {item.creditSellingRatePerPackagePaise != null || item.approvedSellingRate != null ? (
+                            <>
+                              {formatINRFromPair(item.creditSellingRatePerPackagePaise ?? item.approvedSellingRatePaise, item.approvedSellingRate)}
+                              <div className="text-[10px] font-normal text-slate-500">
+                                {Number(item.creditSellingDiscountPercent ?? 0).toFixed(2)}% off MRP · Incl. GST
                               </div>
                             </>
                           ) : 'Missing'}
@@ -236,39 +347,44 @@ export const ErpProductReviewPage: React.FC = () => {
 
       <ErpModal
         open={Boolean(editItem)}
-        onClose={() => setEditItem(null)}
-        title={`Approve Selling Rate & Tax — ${editItem?.code || ''}`}
+        onClose={() => { setEditItem(null); setModalError(null); }}
+        title={`Review & Approve Cash/Credit Selling Rates — ${editItem?.code || ''}`}
         subtitle={editItem?.name}
         size="md"
       >
         <form onSubmit={handleSavePricing} className="space-y-3">
+          {modalError && <ErpErrorBanner message={modalError} onDismiss={() => setModalError(null)} />}
+          {editItem?.pendingPriceReview?.hasPending && (
+            <div className="p-2.5 rounded bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              Pending submission prefilled below. Previously approved prices remain live until you click Approve Pricing.
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="text-xs font-bold text-slate-700">MRP / {editItem?.packageType || 'Package'} (₹) *</label>
               <input type="number" required step="0.01" min="0.01" value={pForm.mrp} onChange={(e) => setPForm({ ...pForm, mrp: e.target.value })} className="erp-input mt-1" />
             </div>
             <div>
-              <label className="text-xs font-bold text-slate-700">Selling Rate / {editItem?.packageType || 'Package'} (₹) *</label>
-              <input type="number" required step="0.01" min="0.01" value={pForm.approvedSellingRate} onChange={(e) => setPForm({ ...pForm, approvedSellingRate: e.target.value })} className="erp-input mt-1" />
+              <label className="text-xs font-bold text-slate-700">GST Rate %</label>
+              <input type="number" step="0.5" min="0" max="28" value={pForm.gstRate} onChange={(e) => setPForm({ ...pForm, gstRate: e.target.value })} className="erp-input mt-1" />
             </div>
             <div>
-              <label className="text-xs font-bold text-slate-700">Selling Tax Basis</label>
-              <select value={pForm.gstInclusive ? 'inclusive' : 'exclusive'} onChange={(e) => setPForm({ ...pForm, gstInclusive: e.target.value === 'inclusive' })} className="erp-input mt-1">
-                <option value="inclusive">GST Inclusive (Matches MRP)</option>
-                <option value="exclusive">GST Exclusive (+ GST added at bill)</option>
-              </select>
+              <label className="text-xs font-bold text-emerald-900">Cash Selling Disc % *</label>
+              <input type="number" required step="0.01" min="0" max="100" value={pForm.cashSellingDiscountPercent} onChange={(e) => setPForm({ ...pForm, cashSellingDiscountPercent: e.target.value })} className="erp-input mt-1" />
+              <p className="text-[11px] font-bold text-emerald-800 mt-1">
+                Cash Rate (GST Incl.): {modalPreview.cash.sellingRatePaise != null ? formatINR(modalPreview.cash.sellingRatePaise, { isPaise: true }) : '—'}
+              </p>
             </div>
             <div>
-              <label className="text-xs font-bold text-slate-700">Max Farmer Disc %</label>
-              <input type="number" step="0.1" min="0" max="100" value={pForm.sellingDiscountPercent} onChange={(e) => setPForm({ ...pForm, sellingDiscountPercent: e.target.value })} className="erp-input mt-1" />
+              <label className="text-xs font-bold text-blue-900">Credit Selling Disc % *</label>
+              <input type="number" required step="0.01" min="0" max="100" value={pForm.creditSellingDiscountPercent} onChange={(e) => setPForm({ ...pForm, creditSellingDiscountPercent: e.target.value })} className="erp-input mt-1" />
+              <p className="text-[11px] font-bold text-blue-800 mt-1">
+                Credit Rate (GST Incl.): {modalPreview.credit.sellingRatePaise != null ? formatINR(modalPreview.credit.sellingRatePaise, { isPaise: true }) : '—'}
+              </p>
             </div>
             <div>
               <label className="text-xs font-bold text-slate-700">HSN Code</label>
               <input value={pForm.hsnCode} onChange={(e) => setPForm({ ...pForm, hsnCode: e.target.value })} className="erp-input mt-1 font-mono" />
-            </div>
-            <div>
-              <label className="text-xs font-bold text-slate-700">GST Rate %</label>
-              <input type="number" step="0.5" min="0" max="100" value={pForm.gstRate} onChange={(e) => setPForm({ ...pForm, gstRate: e.target.value })} className="erp-input mt-1" />
             </div>
             <div>
               <label className="text-xs font-bold text-slate-700">Tax Classification</label>

@@ -16,6 +16,7 @@ import {
   resolveAmountRupees,
   rupeesToPaise,
 } from '../src/erp/utils/formatters';
+import { computeProductPricingPreview } from '../src/erp/utils/productPricing';
 import { translateErpLabel } from '../src/erp/i18n/erpLabels';
 import {
   ALL_ERP_PERMISSIONS,
@@ -339,4 +340,52 @@ test('Bilingual EN / Telugu UI translation dictionary resolves both languages cl
   assert.equal(translateErpLabel('te', 'nav.attendance'), 'సిబ్బంది హాజరు & సెలవులు');
   assert.equal(translateErpLabel('te', 'nav.payroll'), 'జీతాల పట్టిక & అడ్వాన్సులు');
   assert.notEqual(translateErpLabel('te', 'pay.policyActual'), translateErpLabel('en', 'pay.policyActual'));
+});
+
+test('Product pricing preview uses integer paise MRP discounts (not cost markup) and GST-aware accounting profit', () => {
+  const preview = computeProductPricingPreview({
+    mrp: '1500',
+    purchaseRate: '1000',
+    rateTaxBasis: 'exclusive',
+    gstRate: '5',
+    cashSellingDiscountPercent: '10',
+    creditSellingDiscountPercent: '5',
+    allocatedFreightPerPkgPaise: 4000, // ₹40 allocated freight per package
+  });
+
+  // Purchase Rate Incl. GST = 1000 + 5% = 1050 (105000 paise)
+  assert.equal(preview.purchaseRateInclGstPaise, 105000);
+  // Purchase Disc % = ((1500 - 1050) / 1500) * 100 = 30%
+  assert.equal(preview.purchaseDiscountPercent, 30);
+  // Landed Net Cost = 1000 excl. GST + 40 allocated freight = 1040 (104000 paise)
+  assert.equal(preview.landedCostNetPaise, 104000);
+
+  // Cash Selling Rate = 1500 * (1 - 10/100) = 1350 GST-inclusive (135000 paise)
+  assert.equal(preview.cash.sellingRatePaise, 135000);
+  // Credit Selling Rate = 1500 * (1 - 5/100) = 1425 GST-inclusive (142500 paise)
+  assert.equal(preview.credit.sellingRatePaise, 142500);
+
+  // Net Revenue excl 5% GST: 1350 / 1.05 = 1285.71 (128571p); Profit = 128571 - 104000 = 24571p
+  assert.equal(preview.cash.netRevenuePaise, 128571);
+  assert.equal(preview.cash.grossProfitPaise, 24571);
+  assert.equal(preview.cash.belowCost, false);
+
+  // Credit Net Revenue = 1425 / 1.05 = 1357.14 (135714p); Profit = 135714 - 104000 = 31714p
+  assert.equal(preview.credit.netRevenuePaise, 135714);
+  assert.equal(preview.credit.grossProfitPaise, 31714);
+
+  // Invalid discount > 100 or < 0 flagged; below-cost flagged
+  const badDisc = computeProductPricingPreview({
+    mrp: '1000',
+    purchaseRate: '950',
+    rateTaxBasis: 'inclusive',
+    gstRate: '18',
+    cashSellingDiscountPercent: '120',
+    creditSellingDiscountPercent: '25',
+  });
+  assert.equal(badDisc.invalidCashDiscount, true);
+  assert.equal(badDisc.credit.sellingRatePaise, 75000);
+  // Credit Net Revenue = 750 / 1.18 = 635.59 (63559p) < Net Landed Cost = 950 / 1.18 = 805.08 (80508p) -> belowCost!
+  assert.equal(badDisc.credit.belowCost, true);
+  assert.equal(badDisc.belowCostAny, true);
 });

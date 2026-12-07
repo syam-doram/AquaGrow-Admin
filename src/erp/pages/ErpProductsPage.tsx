@@ -4,7 +4,8 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
-import { formatErpError, formatINRFromPair, generateIdempotencyKey } from '../utils/formatters';
+import { formatErpError, formatINR, formatINRFromPair, generateIdempotencyKey } from '../utils/formatters';
+import { computeProductPricingPreview } from '../utils/productPricing';
 import {
   ErpEmptyState,
   ErpErrorBanner,
@@ -42,6 +43,8 @@ export const ErpProductsPage: React.FC = () => {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingProduct, setEditingProduct] = useState<any>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [idempKey, setIdempKey] = useState('');
 
@@ -62,8 +65,8 @@ export const ErpProductsPage: React.FC = () => {
     allowLooseSale: false,
     minStockAlert: '10',
     mrp: '',
-    approvedSellingRate: '',
-    sellingDiscountPercent: '0',
+    cashSellingDiscountPercent: '0',
+    creditSellingDiscountPercent: '0',
     gstInclusive: true,
     pricingBasis: 'per_package',
     purchaseRate: '',
@@ -135,6 +138,8 @@ export const ErpProductsPage: React.FC = () => {
 
   const openCreate = () => {
     setEditingId(null);
+    setEditingProduct(null);
+    setModalError(null);
     setForm(blankForm);
     setIdempKey(generateIdempotencyKey('prod'));
     setModalOpen(true);
@@ -142,6 +147,8 @@ export const ErpProductsPage: React.FC = () => {
 
   const openEdit = (p: any) => {
     setEditingId(p._id);
+    setEditingProduct(p);
+    setModalError(null);
     setForm({
       name: p.name || '',
       code: p.code || '',
@@ -157,13 +164,13 @@ export const ErpProductsPage: React.FC = () => {
       allowLooseSale: Boolean(p.allowLooseSale),
       minStockAlert: p.minStockAlert != null ? String(p.minStockAlert) : '10',
       mrp: p.mrp != null ? String(p.mrp) : '',
-      approvedSellingRate: p.approvedSellingRate != null ? String(p.approvedSellingRate) : '',
-      sellingDiscountPercent: String(p.sellingDiscountPercent ?? 0),
-      gstInclusive: p.gstInclusive !== false,
+      cashSellingDiscountPercent: String(p.cashSellingDiscountPercent ?? p.sellingDiscountPercent ?? 0),
+      creditSellingDiscountPercent: String(p.creditSellingDiscountPercent ?? p.sellingDiscountPercent ?? 0),
+      gstInclusive: true,
       pricingBasis: p.pricingBasis || 'per_package',
       purchaseRate: p.purchaseRate != null ? String(p.purchaseRate) : '',
       rateTaxBasis: p.rateTaxBasis || 'inclusive',
-      discountPercentage: String(p.discountPercentage ?? 0),
+      discountPercentage: String(p.purchaseDiscountPercent ?? p.discountPercentage ?? 0),
       discountAmount: String(p.discountAmount ?? 0),
       gstRate: String(p.gstRate ?? 0),
       hsnCode: p.hsnCode || '',
@@ -185,13 +192,46 @@ export const ErpProductsPage: React.FC = () => {
     setModalOpen(true);
   };
 
+  const allocatedFreightPerPkgPaise =
+    editingProduct &&
+    editingProduct.landedCostInclGstPerPackagePaise != null &&
+    editingProduct.purchaseRateInclGstPerPackagePaise != null
+      ? Math.max(0, Number(editingProduct.landedCostInclGstPerPackagePaise) - Number(editingProduct.purchaseRateInclGstPerPackagePaise))
+      : 0;
+
+  const livePricing = computeProductPricingPreview({
+    mrp: form.mrp,
+    purchaseRate: isFinancial ? form.purchaseRate : '',
+    rateTaxBasis: form.rateTaxBasis as 'inclusive' | 'exclusive',
+    gstRate: form.gstRate,
+    cashSellingDiscountPercent: form.cashSellingDiscountPercent,
+    creditSellingDiscountPercent: form.creditSellingDiscountPercent,
+    allocatedFreightPerPkgPaise,
+  });
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
-    setSaving(true);
+    setModalError(null);
     setError(null);
+
+    if (livePricing.invalidGst) {
+      setModalError('GST Rate % must be a valid number between 0 and 28.');
+      return;
+    }
+    if (livePricing.invalidCashDiscount || livePricing.invalidCreditDiscount) {
+      setModalError('Cash Selling Disc % and Credit Selling Disc % must be valid numbers between 0 and 100.');
+      return;
+    }
+    if (livePricing.cash.exceedsMrp || livePricing.credit.exceedsMrp) {
+      setModalError('Calculated Cash and Credit Selling Rates cannot exceed MRP.');
+      return;
+    }
+
+    setSaving(true);
     try {
       const resolvedCompany = form.company.trim() || companies.find((c) => c._id === form.companyId)?.name || 'Unassigned';
+      const hasMrpInput = form.mrp !== '' && Number(form.mrp) > 0;
       const payload: Record<string, any> = {
         name: form.name.trim(),
         code: form.code.trim() ? form.code.trim().toUpperCase() : undefined,
@@ -207,9 +247,13 @@ export const ErpProductsPage: React.FC = () => {
         allowLooseSale: Boolean(form.allowLooseSale),
         minStockAlert: Number(form.minStockAlert || 0),
         mrp: form.mrp !== '' ? Number(form.mrp) : undefined,
-        approvedSellingRate: form.approvedSellingRate !== '' ? Number(form.approvedSellingRate) : undefined,
-        sellingDiscountPercent: Number(form.sellingDiscountPercent || 0),
-        gstInclusive: Boolean(form.gstInclusive),
+        ...(hasMrpInput
+          ? {
+              cashSellingDiscountPercent: Number(form.cashSellingDiscountPercent || 0),
+              creditSellingDiscountPercent: Number(form.creditSellingDiscountPercent || 0),
+            }
+          : {}),
+        gstInclusive: true,
         pricingBasis: form.pricingBasis || 'per_package',
         gstRate: Number(form.gstRate || 0),
         hsnCode: form.hsnCode.trim() || undefined,
@@ -233,22 +277,31 @@ export const ErpProductsPage: React.FC = () => {
       if (isFinancial) {
         if (form.purchaseRate !== '') payload.purchaseRate = Number(form.purchaseRate);
         payload.rateTaxBasis = form.rateTaxBasis;
-        payload.discountPercentage = Number(form.discountPercentage || 0);
         payload.discountAmount = Number(form.discountAmount || 0);
         if (form.preferredSupplierId) payload.preferredSupplierId = form.preferredSupplierId;
       }
 
       if (editingId) {
         const updated = await shopErpApi.updateProduct(editingId, payload);
-        setSuccess(`Product "${updated?.code || payload.code || ''} — ${payload.name}" updated.`);
+        if (updated?.pendingPriceReview?.hasPending) {
+          setSuccess(`Updated "${updated?.code || payload.code || ''} — ${payload.name}". New Cash/Credit pricing is queued for Admin Review; existing approved rates remain active for billing.`);
+        } else {
+          setSuccess(`Product "${updated?.code || payload.code || ''} — ${payload.name}" updated.`);
+        }
       } else {
         const created = await shopErpApi.createProduct(payload, idempKey);
-        setSuccess(`Product "${created?.code || ''} — ${payload.name}" created (0 initial stock; use PO -> Stock Inward GRN to add batches).`);
+        if (created?.pendingPriceReview?.hasPending) {
+          setSuccess(`Product "${created?.code || ''} — ${payload.name}" created with pricing queued for Admin Review.`);
+        } else {
+          setSuccess(`Product "${created?.code || ''} — ${payload.name}" created (0 initial stock; use PO -> Stock Inward GRN to add batches).`);
+        }
       }
       setModalOpen(false);
       await loadData();
     } catch (err) {
-      setError(formatErpError(err));
+      const msg = formatErpError(err);
+      setModalError(msg);
+      setError(msg);
     } finally {
       setSaving(false);
     }
@@ -316,12 +369,16 @@ export const ErpProductsPage: React.FC = () => {
                   <thead>
                     <tr>
                       <th>SKU / Product</th>
-                      <th>Company & Category</th>
-                      <th>Pack / Stock</th>
+                      <th>Company &amp; Pack</th>
                       <th className="text-right">MRP</th>
-                      <th className="text-right">Selling Rate</th>
-                      {isFinancial && <th className="text-right">Purchase & Margin</th>}
-                      <th>GST / HSN</th>
+                      {isFinancial && <th className="text-right">Purchase Rate</th>}
+                      <th className="text-right">GST %</th>
+                      {isFinancial && <th className="text-right">Purchase Incl. GST</th>}
+                      {isFinancial && <th className="text-right">Purchase Disc %</th>}
+                      <th className="text-right">Cash Disc %</th>
+                      <th className="text-right">Cash Selling Rate</th>
+                      <th className="text-right">Credit Disc %</th>
+                      <th className="text-right">Credit Selling Rate</th>
                       <th>Readiness</th>
                       <th>Actions</th>
                     </tr>
@@ -329,9 +386,12 @@ export const ErpProductsPage: React.FC = () => {
                   <tbody>
                     {products.map((p) => {
                       const exceedsMrp = Array.isArray(p.adminReviewFlags) && p.adminReviewFlags.includes('SELLING_RATE_EXCEEDS_MRP');
+                      const hasPendingReview = Boolean(p.pendingPriceReview?.hasPending);
                       const pkgName = p.packageType || 'Bag';
+                      const cashRateP = p.cashSellingRatePerPackagePaise ?? p.sellingRatePerPackagePaise ?? p.approvedSellingRatePaise;
+                      const creditRateP = p.creditSellingRatePerPackagePaise ?? p.sellingRatePerPackagePaise ?? p.approvedSellingRatePaise;
                       return (
-                        <tr key={p._id} className={exceedsMrp ? 'bg-rose-50/70' : ''}>
+                        <tr key={p._id} className={exceedsMrp ? 'bg-rose-50/70' : hasPendingReview ? 'bg-amber-50/40' : ''}>
                           <td>
                             <div className="flex items-center gap-2">
                               {p.image && <img src={p.image} alt={p.name} className="w-8 h-8 rounded object-cover border border-slate-200" />}
@@ -342,48 +402,76 @@ export const ErpProductsPage: React.FC = () => {
                             </div>
                           </td>
                           <td className="text-xs">
-                            <p className="font-semibold">{p.company || '—'}</p>
-                            <p className="text-slate-500">{p.category}{p.subcategory ? ` · ${p.subcategory}` : ''}</p>
-                          </td>
-                          <td className="text-xs">
-                            <p className="font-bold">{p.stockQuantity ?? 0} {p.baseStockUnit}</p>
-                            <p className="text-[11px] text-slate-500">
-                              <span className="font-semibold text-blue-900">{pkgName}</span> · {p.packSize || 1} {p.unit || p.baseStockUnit}
-                              {p.allowLooseSale ? ' · Loose OK' : ''}
+                            <p className="font-semibold">{p.company || '—'} · <span className="text-slate-500 font-normal">{p.category}</span></p>
+                            <p className="text-[11px] text-slate-600">
+                              <span className="font-bold">{p.stockQuantity ?? 0} {p.baseStockUnit}</span> · {pkgName} ({p.packSize || 1} {p.unit || p.baseStockUnit}){p.allowLooseSale ? ' · Loose OK' : ''}
                             </p>
                           </td>
-                          <td className="text-right font-semibold">
+                          <td className="text-right font-semibold text-xs">
                             {formatINRFromPair(p.mrpPerPackagePaise ?? p.mrpPaise, p.mrp)}
                             <p className="text-[10px] font-normal text-slate-500">/ {pkgName}</p>
                           </td>
-                          <td className="text-right">
-                            <span className={`font-bold ${exceedsMrp ? 'text-rose-700' : 'text-blue-900'}`}>
-                              {p.approvedSellingRate != null || p.approvedSellingRatePaise != null
-                                ? formatINRFromPair(p.sellingRatePerPackagePaise ?? p.approvedSellingRatePaise, p.approvedSellingRate)
-                                : 'Unset'}
-                            </span>
-                            <p className="text-[10px] text-slate-500">
-                              / {pkgName} ({p.gstInclusive !== false ? 'Incl.' : 'Excl.'})
-                              {p.sellingDiscountPercent ? ` · Disc ${p.sellingDiscountPercent}%` : ''}
-                            </p>
-                          </td>
                           {isFinancial && (
                             <td className="text-right text-xs">
-                              <p>
-                                {p.purchaseRate != null || p.purchaseRatePaise != null
-                                  ? `${formatINRFromPair(p.purchaseRatePerPackagePaise ?? p.purchaseRatePaise, p.purchaseRate)} / ${pkgName}`
-                                  : 'Unset'}
-                              </p>
-                              {p.grossProfitPaise != null && (
-                                <p className={`text-[10px] font-semibold ${p.grossProfitPaise < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                                  GP {formatINRFromPair(p.grossProfitPaise)} ({p.profitMarginPercent}% margin)
-                                </p>
-                              )}
+                              {p.purchaseRate != null || p.purchaseRatePaise != null ? (
+                                <>
+                                  <span className="font-semibold">{formatINRFromPair(p.purchaseRatePerPackagePaise ?? p.purchaseRatePaise, p.purchaseRate)}</span>
+                                  <p className="text-[10px] text-slate-500">{p.rateTaxBasis === 'exclusive' ? 'Excl. GST' : 'Incl. GST'}</p>
+                                </>
+                              ) : 'Unset'}
                             </td>
                           )}
-                          <td className="text-xs">
-                            <p>{p.gstRate ?? 0}% GST ({p.hsnCode || 'No HSN'})</p>
-                            <ErpStatusBadge status={p.taxVerified ? 'verified' : p.taxClassificationStatus || 'unverified'} />
+                          <td className="text-right text-xs">
+                            <p className="font-semibold">{p.gstRate ?? 0}%</p>
+                            <p className="text-[10px] text-slate-500 font-mono">{p.hsnCode || 'No HSN'}</p>
+                          </td>
+                          {isFinancial && (
+                            <td className="text-right text-xs font-semibold text-slate-800">
+                              {p.purchaseRateInclGstPerPackagePaise != null
+                                ? formatINRFromPair(p.purchaseRateInclGstPerPackagePaise, p.purchaseRateInclGst)
+                                : '—'}
+                            </td>
+                          )}
+                          {isFinancial && (
+                            <td className="text-right text-xs font-semibold">
+                              {p.purchaseDiscountPercent != null ? (
+                                <span className={p.purchaseDiscountPercent < 0 ? 'text-rose-700' : 'text-slate-800'}>
+                                  {Number(p.purchaseDiscountPercent).toFixed(2)}%
+                                </span>
+                              ) : '—'}
+                            </td>
+                          )}
+                          <td className="text-right text-xs font-semibold text-emerald-800">
+                            {cashRateP != null ? `${Number(p.cashSellingDiscountPercent ?? 0).toFixed(2)}%` : '—'}
+                          </td>
+                          <td className="text-right text-xs">
+                            <span className={`font-bold ${exceedsMrp ? 'text-rose-700' : 'text-emerald-800'}`}>
+                              {cashRateP != null ? formatINRFromPair(cashRateP, p.cashSellingRate ?? p.approvedSellingRate) : 'Unset'}
+                            </span>
+                            {p.allowLooseSale && p.cashSellingRatePerBaseUnitPaise != null && (
+                              <p className="text-[10px] text-sky-700">{formatINRFromPair(p.cashSellingRatePerBaseUnitPaise)}/{p.baseStockUnit}</p>
+                            )}
+                            {isFinancial && p.cashGrossProfitPaise != null && (
+                              <p className={`text-[10px] font-semibold ${p.cashGrossProfitPaise < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                GP {formatINRFromPair(p.cashGrossProfitPaise)} ({p.cashGrossMarginPercent}%)
+                              </p>
+                            )}
+                          </td>
+                          <td className="text-right text-xs font-semibold text-blue-900">
+                            {creditRateP != null ? `${Number(p.creditSellingDiscountPercent ?? 0).toFixed(2)}%` : '—'}
+                          </td>
+                          <td className="text-right text-xs">
+                            <span className={`font-bold ${exceedsMrp ? 'text-rose-700' : 'text-blue-900'}`}>
+                              {creditRateP != null ? formatINRFromPair(creditRateP, p.creditSellingRate ?? p.approvedSellingRate) : 'Unset'}
+                            </span>
+                            {p.allowLooseSale && p.creditSellingRatePerBaseUnitPaise != null && (
+                              <p className="text-[10px] text-sky-700">{formatINRFromPair(p.creditSellingRatePerBaseUnitPaise)}/{p.baseStockUnit}</p>
+                            )}
+                            {isFinancial && p.creditGrossProfitPaise != null && (
+                              <p className={`text-[10px] font-semibold ${p.creditGrossProfitPaise < 0 ? 'text-rose-700' : 'text-blue-800'}`}>
+                                GP {formatINRFromPair(p.creditGrossProfitPaise)} ({p.creditGrossMarginPercent}%)
+                              </p>
+                            )}
                           </td>
                           <td>
                             {p.billingEligible ? (
@@ -394,6 +482,11 @@ export const ErpProductsPage: React.FC = () => {
                               <span className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700">
                                 <AlertTriangle size={13} /> Blocked
                               </span>
+                            )}
+                            {hasPendingReview && (
+                              <Link to="/erp/products/review" className="block mt-0.5 text-[10px] font-bold text-amber-800 underline">
+                                Pending Review: Cash {formatINRFromPair(p.pendingPriceReview.cashSellingRatePaise)} / Credit {formatINRFromPair(p.pendingPriceReview.creditSellingRatePaise)}
+                              </Link>
                             )}
                             {Array.isArray(p.adminReviewFlags) && p.adminReviewFlags.length > 0 && (
                               <p className="text-[10px] text-amber-800 max-w-[160px] truncate" title={p.adminReviewFlags.join(', ')}>
@@ -428,12 +521,13 @@ export const ErpProductsPage: React.FC = () => {
       {/* Create / Edit Modal */}
       <ErpModal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={() => { setModalOpen(false); setModalError(null); }}
         title={editingId ? `Edit Product — ${form.code}` : 'Create New Shop Product'}
         subtitle="Initial stock always starts at 0; add stock exclusively via Purchase GRN or Opening Stock."
         size="xl"
       >
         <form onSubmit={handleSave} className="space-y-4">
+          {modalError && <ErpErrorBanner message={modalError} onDismiss={() => setModalError(null)} />}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="text-xs font-bold text-slate-700">Company / Brand (Master) *</label>
@@ -516,70 +610,200 @@ export const ErpProductsPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Pricing & Tax (Optional at Master Creation) */}
-          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
-            <h4 className="text-xs font-bold uppercase text-slate-700">
-              Pricing, GST &amp; HSN Governance (Optional at Master Creation — Required Before Billing)
-            </h4>
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          {/* Pricing, Tax & Profit Section (MRP Discount-Based, GST-Inclusive) */}
+          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs font-bold uppercase text-slate-700">
+                1. Purchase &amp; MRP Pricing ({form.packageType || 'Package'} Basis)
+              </h4>
+              <span className="text-[11px] font-semibold text-blue-900 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">
+                Selling Rates are GST-Inclusive Discounts on MRP (Never Cost Markup)
+              </span>
+            </div>
+
+            {editingProduct && (editingProduct.cashSellingRatePerPackagePaise != null || editingProduct.approvedSellingRatePaise != null) && (
+              <div className="p-2.5 rounded bg-blue-50 border border-blue-200 text-xs text-blue-950 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <strong>Current Approved Live Rates:</strong> MRP {formatINRFromPair(editingProduct.mrpPerPackagePaise ?? editingProduct.mrpPaise, editingProduct.mrp)} · Cash{' '}
+                  {formatINRFromPair(editingProduct.cashSellingRatePerPackagePaise ?? editingProduct.approvedSellingRatePaise, editingProduct.cashSellingRate ?? editingProduct.approvedSellingRate)} ({Number(editingProduct.cashSellingDiscountPercent ?? 0).toFixed(2)}% off) · Credit{' '}
+                  {formatINRFromPair(editingProduct.creditSellingRatePerPackagePaise ?? editingProduct.approvedSellingRatePaise, editingProduct.creditSellingRate ?? editingProduct.approvedSellingRate)} ({Number(editingProduct.creditSellingDiscountPercent ?? 0).toFixed(2)}% off)
+                </div>
+                <span className="text-[11px] font-semibold text-blue-800">
+                  Preserved for billing until new rates are approved in Admin Pricing Review.
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3">
               <div>
                 <label className="text-xs font-bold text-slate-700">MRP / {form.packageType || 'Package'} (₹)</label>
-                <input type="number" step="0.01" min="0" value={form.mrp} onChange={(e) => setForm({ ...form, mrp: e.target.value })} className="erp-input mt-1" />
-              </div>
-              <div>
-                <label className="text-xs font-bold text-slate-700">Selling Rate / {form.packageType || 'Package'} (₹)</label>
-                <input type="number" step="0.01" min="0" value={form.approvedSellingRate} onChange={(e) => setForm({ ...form, approvedSellingRate: e.target.value })} className="erp-input mt-1" />
-              </div>
-              <div>
-                <label className="text-xs font-bold text-slate-700">Selling Tax Basis</label>
-                <select value={form.gstInclusive ? 'inclusive' : 'exclusive'} onChange={(e) => setForm({ ...form, gstInclusive: e.target.value === 'inclusive' })} className="erp-input mt-1">
-                  <option value="inclusive">GST Inclusive</option>
-                  <option value="exclusive">GST Exclusive</option>
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-bold text-slate-700">Farmer Selling Disc %</label>
-                <input type="number" step="0.1" min="0" max="100" value={form.sellingDiscountPercent} onChange={(e) => setForm({ ...form, sellingDiscountPercent: e.target.value })} className="erp-input mt-1" />
-              </div>
-              <div>
-                <label className="text-xs font-bold text-slate-700">Min Stock Alert</label>
-                <input type="number" min="0" value={form.minStockAlert} onChange={(e) => setForm({ ...form, minStockAlert: e.target.value })} className="erp-input mt-1" />
+                <input type="number" step="0.01" min="0" value={form.mrp} onChange={(e) => setForm({ ...form, mrp: e.target.value })} placeholder="e.g., 1500" className="erp-input mt-1" />
               </div>
 
               {isFinancial && (
                 <>
                   <div>
                     <label className="text-xs font-bold text-blue-900">Purchase Rate / {form.packageType || 'Package'} (₹)</label>
-                    <input type="number" step="0.01" min="0" value={form.purchaseRate} onChange={(e) => setForm({ ...form, purchaseRate: e.target.value })} className="erp-input mt-1" />
+                    <input type="number" step="0.01" min="0" value={form.purchaseRate} onChange={(e) => setForm({ ...form, purchaseRate: e.target.value })} placeholder="e.g., 1000" className="erp-input mt-1" />
                   </div>
                   <div>
-                    <label className="text-xs font-bold text-blue-900">Rate Tax Basis</label>
+                    <label className="text-xs font-bold text-blue-900">Purchase GST Basis</label>
                     <select value={form.rateTaxBasis} onChange={(e) => setForm({ ...form, rateTaxBasis: e.target.value })} className="erp-input mt-1">
                       <option value="inclusive">GST Inclusive</option>
                       <option value="exclusive">GST Exclusive</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-xs font-bold text-blue-900">Purchase Disc %</label>
-                    <input type="number" step="0.1" min="0" max="100" value={form.discountPercentage} onChange={(e) => setForm({ ...form, discountPercentage: e.target.value })} className="erp-input mt-1" />
-                  </div>
-                  <div>
-                    <label className="text-xs font-bold text-blue-900">Preferred Supplier</label>
-                    <select value={form.preferredSupplierId} onChange={(e) => setForm({ ...form, preferredSupplierId: e.target.value })} className="erp-input mt-1">
-                      <option value="">-- Optional --</option>
-                      {suppliers.map((s) => <option key={s._id} value={s._id}>{s.name}</option>)}
                     </select>
                   </div>
                 </>
               )}
 
               <div>
+                <label className="text-xs font-bold text-slate-700">GST Rate %</label>
+                <input type="number" min="0" max="28" step="0.5" value={form.gstRate} onChange={(e) => setForm({ ...form, gstRate: e.target.value })} className="erp-input mt-1" />
+              </div>
+
+              {isFinancial && (
+                <>
+                  <div>
+                    <label className="text-xs font-bold text-blue-900">Purchase Rate Incl. GST</label>
+                    <input
+                      readOnly
+                      value={livePricing.purchaseRateInclGstPaise != null ? formatINR(livePricing.purchaseRateInclGstPaise, { isPaise: true }) : '—'}
+                      className="erp-input mt-1 bg-slate-100 font-semibold text-slate-800 cursor-not-allowed"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-blue-900">Purchase Disc %</label>
+                    <input
+                      readOnly
+                      value={livePricing.purchaseDiscountPercent != null ? `${livePricing.purchaseDiscountPercent.toFixed(2)}%` : '—'}
+                      className={`erp-input mt-1 bg-slate-100 font-semibold cursor-not-allowed ${livePricing.purchaseExceedsMrp ? 'text-rose-700 border-rose-300' : 'text-slate-800'}`}
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* 2. Separate Cash & Credit Discount-on-MRP Selling Section */}
+            <div className="pt-2 border-t border-slate-200 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-bold uppercase text-slate-700">
+                  2. Farmer Selling Pricing (Discount % on MRP — Auto-Calculated &amp; GST-Inclusive)
+                </h4>
+                <span className="text-[11px] text-slate-500">
+                  Selling Rate = MRP × (1 − Disc % / 100) · No extra GST added at billing
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label className="text-xs font-bold text-emerald-900">Cash Selling Disc % *</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max="100"
+                    value={form.cashSellingDiscountPercent}
+                    onChange={(e) => setForm({ ...form, cashSellingDiscountPercent: e.target.value })}
+                    className={`erp-input mt-1 ${livePricing.invalidCashDiscount ? 'border-rose-500' : ''}`}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-emerald-900">Calculated Cash Selling Rate (GST Incl.)</label>
+                  <div className="erp-input mt-1 bg-emerald-50 border-emerald-200 font-extrabold text-emerald-900 flex items-center justify-between">
+                    <span>{livePricing.cash.sellingRatePaise != null ? formatINR(livePricing.cash.sellingRatePaise, { isPaise: true }) : 'Enter MRP'}</span>
+                    <span className="text-[10px] font-semibold text-emerald-700">/ {form.packageType || 'Pkg'}</span>
+                  </div>
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-blue-900">Credit Selling Disc % *</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max="100"
+                    value={form.creditSellingDiscountPercent}
+                    onChange={(e) => setForm({ ...form, creditSellingDiscountPercent: e.target.value })}
+                    className={`erp-input mt-1 ${livePricing.invalidCreditDiscount ? 'border-rose-500' : ''}`}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-blue-900">Calculated Credit Selling Rate (GST Incl.)</label>
+                  <div className="erp-input mt-1 bg-blue-50 border-blue-200 font-extrabold text-blue-900 flex items-center justify-between">
+                    <span>{livePricing.credit.sellingRatePaise != null ? formatINR(livePricing.credit.sellingRatePaise, { isPaise: true }) : 'Enter MRP'}</span>
+                    <span className="text-[10px] font-semibold text-blue-700">/ {form.packageType || 'Pkg'}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Warnings */}
+              {(livePricing.purchaseExceedsMrp || livePricing.belowCostAny || livePricing.creditBelowCash || livePricing.invalidCashDiscount || livePricing.invalidCreditDiscount) && (
+                <div className="space-y-1.5">
+                  {(livePricing.invalidCashDiscount || livePricing.invalidCreditDiscount) && (
+                    <div className="p-2 rounded bg-rose-50 border border-rose-300 text-xs font-bold text-rose-800">
+                      Discount Validation Error: Selling discount percentages must stay between 0% and 100% (MRP limit).
+                    </div>
+                  )}
+                  {livePricing.purchaseExceedsMrp && (
+                    <div className="p-2 rounded bg-rose-50 border border-rose-300 text-xs font-semibold text-rose-800">
+                      Warning: GST-inclusive Purchase Rate exceeds MRP (negative purchase discount).
+                    </div>
+                  )}
+                  {isFinancial && livePricing.belowCostAny && (
+                    <div className="p-2 rounded bg-rose-50 border border-rose-300 text-xs font-bold text-rose-800">
+                      Below-Cost Selling Warning: Net revenue (excl. GST) for {livePricing.cash.belowCost && livePricing.credit.belowCost ? 'Cash & Credit' : livePricing.cash.belowCost ? 'Cash' : 'Credit'} is lower than landed inventory cost ({formatINR(livePricing.landedCostNetPaise, { isPaise: true })}).
+                    </div>
+                  )}
+                  {livePricing.creditBelowCash && (
+                    <div className="p-2 rounded bg-amber-50 border border-amber-300 text-xs text-amber-900">
+                      Notice: Credit Selling Rate is lower than Cash Selling Rate (Credit discount is higher than Cash discount).
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 3. Live Accounting Gross Profit & Gross Margin (Cash vs Credit, Net Revenue vs Net Landed Cost) */}
+              {isFinancial && (livePricing.cash.sellingRatePaise != null || livePricing.credit.sellingRatePaise != null) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div className={`p-3 rounded-lg border text-xs ${livePricing.cash.belowCost ? 'bg-rose-50 border-rose-300' : 'bg-white border-emerald-200'}`}>
+                    <div className="flex justify-between font-bold text-emerald-950 mb-1">
+                      <span>Cash Profit &amp; Margin ({form.cashSellingDiscountPercent || 0}% off MRP)</span>
+                      <span>{livePricing.cash.grossMarginPercent != null ? `${livePricing.cash.grossMarginPercent}% Margin` : '—'}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[11px] text-slate-600">
+                      <span>Net Revenue (excl. {livePricing.gstPercent}% GST):</span>
+                      <span className="text-right font-semibold text-slate-900">{formatINR(livePricing.cash.netRevenuePaise, { isPaise: true })}</span>
+                      <span>Landed Cost (net of ITC{livePricing.allocatedFreightPerPkgPaise > 0 ? ' + freight' : ''}):</span>
+                      <span className="text-right font-semibold text-slate-900">{livePricing.landedCostNetPaise != null ? formatINR(livePricing.landedCostNetPaise, { isPaise: true }) : 'Set Purchase Rate'}</span>
+                      <span className="font-bold text-slate-800">Actual Cash Gross Profit:</span>
+                      <span className={`text-right font-extrabold ${(livePricing.cash.grossProfitPaise ?? 0) < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                        {livePricing.cash.grossProfitPaise != null ? formatINR(livePricing.cash.grossProfitPaise, { isPaise: true }) : '—'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className={`p-3 rounded-lg border text-xs ${livePricing.credit.belowCost ? 'bg-rose-50 border-rose-300' : 'bg-white border-blue-200'}`}>
+                    <div className="flex justify-between font-bold text-blue-950 mb-1">
+                      <span>Credit Profit &amp; Margin ({form.creditSellingDiscountPercent || 0}% off MRP)</span>
+                      <span>{livePricing.credit.grossMarginPercent != null ? `${livePricing.credit.grossMarginPercent}% Margin` : '—'}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[11px] text-slate-600">
+                      <span>Net Revenue (excl. {livePricing.gstPercent}% GST):</span>
+                      <span className="text-right font-semibold text-slate-900">{formatINR(livePricing.credit.netRevenuePaise, { isPaise: true })}</span>
+                      <span>Landed Cost (net of ITC{livePricing.allocatedFreightPerPkgPaise > 0 ? ' + freight' : ''}):</span>
+                      <span className="text-right font-semibold text-slate-900">{livePricing.landedCostNetPaise != null ? formatINR(livePricing.landedCostNetPaise, { isPaise: true }) : 'Set Purchase Rate'}</span>
+                      <span className="font-bold text-slate-800">Actual Credit Gross Profit:</span>
+                      <span className={`text-right font-extrabold ${(livePricing.credit.grossProfitPaise ?? 0) < 0 ? 'text-rose-700' : 'text-blue-800'}`}>
+                        {livePricing.credit.grossProfitPaise != null ? formatINR(livePricing.credit.grossProfitPaise, { isPaise: true }) : '—'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Catalog Tax & Supplier Governance Fields */}
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-200">
+              <div>
                 <label className="text-xs font-bold text-slate-700">HSN Code</label>
                 <input value={form.hsnCode} onChange={(e) => setForm({ ...form, hsnCode: e.target.value })} placeholder="e.g., 230990" className="erp-input mt-1 font-mono" />
-              </div>
-              <div>
-                <label className="text-xs font-bold text-slate-700">GST Rate %</label>
-                <input type="number" min="0" max="100" step="0.5" value={form.gstRate} onChange={(e) => setForm({ ...form, gstRate: e.target.value })} className="erp-input mt-1" />
               </div>
               <div>
                 <label className="text-xs font-bold text-slate-700">Tax Classification</label>
@@ -591,7 +815,20 @@ export const ErpProductsPage: React.FC = () => {
                   <option value="zero_rated">Zero Rated (0%)</option>
                 </select>
               </div>
-              <div className="flex items-end pb-2">
+              <div>
+                <label className="text-xs font-bold text-slate-700">Min Stock Alert</label>
+                <input type="number" min="0" value={form.minStockAlert} onChange={(e) => setForm({ ...form, minStockAlert: e.target.value })} className="erp-input mt-1" />
+              </div>
+              {isFinancial && (
+                <div>
+                  <label className="text-xs font-bold text-blue-900">Preferred Supplier</label>
+                  <select value={form.preferredSupplierId} onChange={(e) => setForm({ ...form, preferredSupplierId: e.target.value })} className="erp-input mt-1">
+                    <option value="">-- Optional --</option>
+                    {suppliers.map((s) => <option key={s._id} value={s._id}>{s.name}</option>)}
+                  </select>
+                </div>
+              )}
+              <div className="flex items-end pb-2 sm:col-span-2">
                 <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
                   <input type="checkbox" checked={form.taxVerified} onChange={(e) => setForm({ ...form, taxVerified: e.target.checked })} />
                   Tax Classification Verified

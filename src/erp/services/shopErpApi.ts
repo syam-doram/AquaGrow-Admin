@@ -181,6 +181,7 @@ export const shopErpApi = {
   createProduct: (body: any, idempotencyKey?: string) => erpMutate<any>('/products', 'POST', body, idempotencyKey),
   updateProduct: (id: string, body: any) => erpMutate<any>(`/products/${id}`, 'PUT', body),
   updateProductSellingPrice: (id: string, body: any) => erpMutate<any>(`/products/${id}/selling-price`, 'PUT', body),
+  rejectPendingProductPricing: (id: string) => erpMutate<any>(`/products/${id}/reject-pending-pricing`, 'POST', {}),
 
   // ── Purchase Orders & Receipts ────────────────────────────────────────────
   listPurchaseOrders: (params?: { status?: string; supplierId?: string; companyId?: string; purchaseType?: string; from?: string; to?: string }) =>
