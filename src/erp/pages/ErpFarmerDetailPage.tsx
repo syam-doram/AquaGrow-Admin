@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, FileCheck2, Lock, PauseCircle, PlayCircle, Plus, Printer, Search, ShieldCheck, Sprout } from 'lucide-react';
+import { ArrowLeft, FileCheck2, Lock, PauseCircle, Pencil, PlayCircle, Plus, Printer, Search, ShieldCheck, Sprout } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
 import { useErpI18n } from '../i18n/erpLabels';
-import { formatDateDMY, formatErpError, formatINR, formatINRFromPair } from '../utils/formatters';
+import { formatDateDMY, formatDateTimeIST, formatErpError, formatINR, formatINRFromPair } from '../utils/formatters';
 import {
   ErpConfirmDialog,
   ErpErrorBanner,
@@ -26,12 +26,16 @@ export const ErpFarmerDetailPage: React.FC = () => {
   const { t } = useErpI18n();
   const isFinancial = isFinancialRole(user?.role, user?.backendRole);
   const canCreditManage = isFinancial && hasErpPermission(user?.role, 'farmers:credit:manage', user?.backendRole);
+  const canEditFarmer = hasErpPermission(user?.role, 'farmers:edit', user?.backendRole);
   const canViewAgreements =
     isFinancial ||
     hasErpPermission(user?.role, 'farmers:credit:manage', user?.backendRole) ||
     hasErpPermission(user?.role, 'farmers:edit', user?.backendRole);
   const canManageCultures = hasErpPermission(user?.role, 'cultures:manage', user?.backendRole);
-  const canViewAudit = hasErpPermission(user?.role, 'audit:view', user?.backendRole) || hasErpPermission(user?.role, 'farmers:credit:manage', user?.backendRole);
+  const canViewAudit =
+    hasErpPermission(user?.role, 'audit:view', user?.backendRole) ||
+    hasErpPermission(user?.role, 'farmers:credit:manage', user?.backendRole) ||
+    hasErpPermission(user?.role, 'farmers:edit', user?.backendRole);
 
   const [farmer, setFarmer] = useState<any>(null);
   const [purchases, setPurchases] = useState<any>(null);
@@ -63,6 +67,21 @@ export const ErpFarmerDetailPage: React.FC = () => {
 
   const [agrOpen, setAgrOpen] = useState(false);
   const [agrForm, setAgrForm] = useState({ documentType: 'credit_agreement', documentNumber: '', title: '', validUntil: '', notes: '', verifyImmediately: true });
+
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [editProfileError, setEditProfileError] = useState<string | null>(null);
+  const [editProfileForm, setEditProfileForm] = useState({
+    name: '',
+    phoneNumber: '',
+    alternatePhone: '',
+    whatsappNumber: '',
+    whatsappOptIn: false,
+    village: '',
+    district: '',
+    address: '',
+    notes: '',
+    reason: '',
+  });
 
   const loadProfile = useCallback(async () => {
     if (!id) return;
@@ -199,6 +218,53 @@ export const ErpFarmerDetailPage: React.FC = () => {
     }
   };
 
+  const openEditProfileModal = () => {
+    if (!farmer) return;
+    setEditProfileError(null);
+    setEditProfileForm({
+      name: farmer.name || '',
+      phoneNumber: farmer.phoneNumber || '',
+      alternatePhone: farmer.alternatePhone || '',
+      whatsappNumber: farmer.whatsappNumber || farmer.phoneNumber || '',
+      whatsappOptIn: Boolean(farmer.whatsappOptIn),
+      village: farmer.village || '',
+      district: farmer.district || '',
+      address: farmer.address || '',
+      notes: farmer.notes || '',
+      reason: '',
+    });
+    setEditProfileOpen(true);
+  };
+
+  const handleSaveFarmerProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!id || saving) return;
+    setSaving(true);
+    setEditProfileError(null);
+    setError(null);
+    try {
+      const updated = await shopErpApi.updateShopFarmer(id, {
+        name: editProfileForm.name.trim(),
+        phoneNumber: editProfileForm.phoneNumber.trim(),
+        alternatePhone: editProfileForm.alternatePhone.trim(),
+        whatsappNumber: editProfileForm.whatsappNumber.trim(),
+        whatsappOptIn: Boolean(editProfileForm.whatsappOptIn),
+        village: editProfileForm.village.trim(),
+        district: editProfileForm.district.trim(),
+        address: editProfileForm.address.trim(),
+        notes: editProfileForm.notes.trim(),
+        reason: editProfileForm.reason.trim() || 'Farmer contact/profile details corrected via Admin Profile',
+      });
+      setEditProfileOpen(false);
+      setSuccess(`Customer details updated for "${updated.name}". New invoices & WhatsApp messages will use updated details; old invoices keep their original snapshot.`);
+      await loadProfile();
+    } catch (err) {
+      setEditProfileError(formatErpError(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const openPrintStatement = async () => {
     if (!id) return;
     try {
@@ -227,7 +293,7 @@ export const ErpFarmerDetailPage: React.FC = () => {
     <div className="space-y-5">
       <ErpPageHeader
         title={`${farmer.farmerCode || 'FARMER'} — ${farmer.name}`}
-        subtitle={`${farmer.phoneNumber}${farmer.village ? ` · ${farmer.village}` : ''}${farmer.district ? `, ${farmer.district}` : ''} · Due ${farmer.creditDueDays ?? 30} days`}
+        subtitle={`${farmer.phoneNumber}${farmer.alternatePhone ? ` · Alt: ${farmer.alternatePhone}` : ''}${farmer.whatsappNumber ? ` · WA: ${farmer.whatsappNumber}` : ''}${farmer.whatsappOptIn ? ' (WA Opt-In)' : ''}${farmer.village ? ` · ${farmer.village}` : ''}${farmer.district ? `, ${farmer.district}` : ''} · Due ${farmer.creditDueDays ?? 30} days`}
         badge={String(farmer.creditStatus || 'none').toUpperCase()}
         breadcrumbs={[{ label: 'Shop ERP' }, { label: 'Farmers', to: '/erp/farmers' }, { label: farmer.name }]}
         actions={
@@ -235,6 +301,11 @@ export const ErpFarmerDetailPage: React.FC = () => {
             <button type="button" onClick={() => navigate('/erp/farmers')} className="erp-btn-secondary text-xs">
               <ArrowLeft size={14} /> Farmers
             </button>
+            {canEditFarmer && (
+              <button type="button" onClick={openEditProfileModal} className="erp-btn-secondary text-xs border-blue-300 text-blue-900">
+                <Pencil size={13} /> Edit Farmer / Customer
+              </button>
+            )}
             <Link to={`/erp/ledger?farmerId=${id}`} className="erp-btn-secondary text-xs">
               Ledger & Statement
             </Link>
@@ -479,11 +550,28 @@ export const ErpFarmerDetailPage: React.FC = () => {
       {audits.length > 0 && (
         <div className="erp-card p-5 space-y-2">
           <h3 className="text-xs font-bold uppercase text-slate-600">Credit & Profile Audit Trail ({audits.length})</h3>
-          <div className="space-y-1.5 max-h-48 overflow-y-auto text-xs">
+          <div className="space-y-2 max-h-60 overflow-y-auto text-xs">
             {audits.map((log) => (
-              <div key={log._id} className="flex justify-between py-1 border-b border-slate-100">
-                <span><strong className="font-mono">{log.action}</strong> {log.reason ? `— ${log.reason}` : ''}</span>
-                <span className="text-slate-500">{formatDateDMY(log.createdAt)}</span>
+              <div key={log._id} className="p-2 rounded border border-slate-100 bg-slate-50/70 space-y-1">
+                <div className="flex justify-between gap-2">
+                  <span>
+                    <strong className="font-mono text-blue-950">{log.action}</strong>{' '}
+                    {log.reason ? `— ${log.reason}` : ''}
+                    {log.metadata?.updatedByName ? ` · by ${log.metadata.updatedByName}` : ''}
+                  </span>
+                  <span className="text-slate-500 whitespace-nowrap">{formatDateTimeIST(log.createdAt)}</span>
+                </div>
+                {Array.isArray(log.metadata?.changedFields) && log.metadata.changedFields.length > 0 && (
+                  <div className="text-[11px] text-slate-600 pl-2 border-l-2 border-blue-200 space-y-0.5">
+                    {log.metadata.changedFields.map((cf: any, idx: number) => (
+                      <div key={idx}>
+                        <strong>{cf.field}:</strong>{' '}
+                        <span className="line-through text-rose-700">{cf.oldValue == null || cf.oldValue === '' ? '—' : String(cf.oldValue)}</span>{' '}
+                        → <span className="font-semibold text-emerald-800">{cf.newValue == null || cf.newValue === '' ? '—' : String(cf.newValue)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -618,8 +706,68 @@ export const ErpFarmerDetailPage: React.FC = () => {
         </form>
       </ErpModal>
 
+      {/* Edit Farmer / Customer Modal */}
+      <ErpModal
+        open={editProfileOpen}
+        onClose={() => { setEditProfileOpen(false); setEditProfileError(null); }}
+        title={`Edit Farmer / Customer — ${farmer.farmerCode || farmer.name}`}
+        subtitle={`Farmer ID ${String(farmer._id)} & Code ${farmer.farmerCode || '—'} remain permanent. Credit config requires Financial Admin.`}
+      >
+        <form onSubmit={handleSaveFarmerProfile} className="space-y-3">
+          {editProfileError && <ErpErrorBanner message={editProfileError} onDismiss={() => setEditProfileError(null)} />}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div>
+              <label className="font-bold text-slate-700">Farmer / Customer Name *</label>
+              <input required value={editProfileForm.name} onChange={(e) => setEditProfileForm({ ...editProfileForm, name: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div>
+              <label className="font-bold text-slate-700">Primary Mobile Number *</label>
+              <input required value={editProfileForm.phoneNumber} onChange={(e) => setEditProfileForm({ ...editProfileForm, phoneNumber: e.target.value })} className="erp-input mt-1 font-mono" />
+            </div>
+            <div>
+              <label className="font-bold text-slate-700">Alternate Mobile Number</label>
+              <input value={editProfileForm.alternatePhone} onChange={(e) => setEditProfileForm({ ...editProfileForm, alternatePhone: e.target.value })} className="erp-input mt-1 font-mono" />
+            </div>
+            <div>
+              <label className="font-bold text-slate-700">WhatsApp Mobile Number</label>
+              <input value={editProfileForm.whatsappNumber} onChange={(e) => setEditProfileForm({ ...editProfileForm, whatsappNumber: e.target.value })} className="erp-input mt-1 font-mono" />
+            </div>
+            <div>
+              <label className="font-bold text-slate-700">Village</label>
+              <input value={editProfileForm.village} onChange={(e) => setEditProfileForm({ ...editProfileForm, village: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div>
+              <label className="font-bold text-slate-700">District</label>
+              <input value={editProfileForm.district} onChange={(e) => setEditProfileForm({ ...editProfileForm, district: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="font-bold text-slate-700">Address / Landmark</label>
+              <input value={editProfileForm.address} onChange={(e) => setEditProfileForm({ ...editProfileForm, address: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                <input type="checkbox" checked={editProfileForm.whatsappOptIn} onChange={(e) => setEditProfileForm({ ...editProfileForm, whatsappOptIn: e.target.checked })} />
+                WhatsApp Consent Opt-In (Future invoices &amp; reminders)
+              </label>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="font-bold text-slate-700">Notes</label>
+              <textarea rows={2} value={editProfileForm.notes} onChange={(e) => setEditProfileForm({ ...editProfileForm, notes: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="font-bold text-slate-700">Edit Reason (Recorded in Audit History)</label>
+              <input value={editProfileForm.reason} onChange={(e) => setEditProfileForm({ ...editProfileForm, reason: e.target.value })} placeholder="e.g., Corrected primary/WhatsApp mobile number" className="erp-input mt-1" />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+            <button type="button" onClick={() => setEditProfileOpen(false)} className="erp-btn-secondary">Cancel</button>
+            <button type="submit" disabled={saving} className="erp-btn-primary">Save Farmer Changes</button>
+          </div>
+        </form>
+      </ErpModal>
+
       {/* Printable Farmer / Culture Purchase History Statement */}
-      <ErpModal open={statementOpen} onClose={() => setStatementOpen(false)} title="Printable Farmer Purchase History Statement" size="xl">
+      <ErpModal open={statementOpen} onClose={() => setStatementOpen(false)} title="Printable Farmer Purchase History Statement" size="xl" printable>
         {statementData && (
           <ErpPrintLetterhead
             documentTitle="FARMER PURCHASE HISTORY STATEMENT"

@@ -209,12 +209,40 @@ export const shopErpApi = {
   // ── Inventory ─────────────────────────────────────────────────────────────
   listInventoryBatches: (params?: { productId?: string; ownershipType?: string; status?: string; expiringWithinDays?: number; limit?: number }) =>
     erpGet<any[]>(`/shop/inventory/batches${buildQs(params)}`),
+  getInventoryBatchDetail: (id: string) => erpGet<any>(`/shop/inventory/batches/${id}`),
+  editInventoryBatch: (id: string, body: any) => erpMutate<any>(`/shop/inventory/batches/${id}`, 'PUT', body),
+  correctBatchFinancials: (id: string, body: any) =>
+    erpMutate<any>(`/shop/inventory/batches/${id}/financial-correction`, 'POST', body),
+  getInventoryBatchHistory: (id: string) => erpGet<any>(`/shop/inventory/batches/${id}/history`),
   addOpeningStock: (body: any, idempotencyKey?: string) => erpMutate<any>('/shop/inventory/opening-stock', 'POST', body, idempotencyKey),
   createStockAdjustment: (body: any, idempotencyKey?: string) => erpMutate<any>('/shop/inventory/adjustments', 'POST', body, idempotencyKey),
-  listStockMovements: (params?: { productId?: string; batchId?: string; type?: string; reason?: string; from?: string; to?: string; page?: number; limit?: number; paginate?: boolean }) =>
-    erpGet<any>(`/shop/inventory/movements${buildQs(params)}`),
+  listStockMovements: (params?: {
+    productId?: string;
+    batchId?: string;
+    batchNumber?: string;
+    company?: string;
+    category?: string;
+    type?: string;
+    reason?: string;
+    movementCategory?: string;
+    supplierId?: string;
+    invoiceNumber?: string;
+    q?: string;
+    from?: string;
+    to?: string;
+    page?: number;
+    limit?: number;
+    paginate?: boolean;
+  }) => erpGet<any>(`/shop/inventory/movements${buildQs(params)}`),
   getInventoryAlerts: (days = 60) => erpGet<any>(`/shop/inventory/alerts${buildQs({ days })}`),
-  getDailyInventoryReport: (date?: string) => erpGet<any>(`/shop/inventory/daily-report${buildQs({ date })}`),
+  getDailyInventoryReport: (params?: string | { date?: string; company?: string; category?: string; productId?: string; stockFilter?: string }) =>
+    erpGet<any>(`/shop/inventory/daily-report${buildQs(typeof params === 'string' ? { date: params } : params)}`),
+  listPhysicalStockCounts: (params?: { date?: string; status?: string; productId?: string }) =>
+    erpGet<any>(`/shop/inventory/daily-report/physical-count${buildQs(params)}`),
+  submitPhysicalStockCount: (body: { dateKey?: string; entries: Array<{ productId: string; batchId?: string; physicalPackages: number; remarks?: string }> }) =>
+    erpMutate<any>('/shop/inventory/daily-report/physical-count', 'POST', body),
+  reviewPhysicalStockCount: (id: string, body: { action: 'approve_adjustment' | 'reject'; batchId?: string; reviewNotes: string }) =>
+    erpMutate<any>(`/shop/inventory/daily-report/physical-count/${id}/review`, 'POST', body),
   getInventoryByCompany: () => erpGet<any>('/shop/inventory/by-company'),
   getInventoryValuation: () => erpGet<any>('/shop/inventory/valuation'),
   reconcileInventory: () => erpGet<any>('/shop/inventory/reconcile'),
