@@ -17,6 +17,7 @@ import {
   rupeesToPaise,
 } from '../src/erp/utils/formatters';
 import { computeProductPricingPreview } from '../src/erp/utils/productPricing';
+import { computeAdminCartPreview } from '../src/erp/utils/billingPreview';
 import {
   buildDraftFormFromCopyPrefill,
   buildDraftFormFromPoDetail,
@@ -543,4 +544,60 @@ test('Phase 4B UAT PO lifecycle helpers validate cancellation reasons, copy pref
   assert.equal(staffPrint.logistics.vehicleDetails?.vehicleNumber, 'AP26TL3183');
   assert.equal(staffPrint.totals, null);
   assert.equal(staffPrint.expenses.length, 0);
+});
+
+test('Admin computeAdminCartPreview reconciles exclusive/inclusive rates, pro-rata overall discount & governance route rule', () => {
+  const preview = computeAdminCartPreview({
+    billingMode: 'cash',
+    items: [
+      {
+        productId: 'p1',
+        quantity: 1,
+        baseQuantity: 1,
+        unit: 'Bag',
+        discountMode: 'percent',
+        discountPercent: 10,
+        product: {
+          packageType: 'Bag',
+          packSize: 1,
+          gstRate: 18,
+          gstInclusive: true,
+          cashSellingRate: 1400,
+          cashSellingRatePaise: 140000,
+          cashSellingRatePerPackagePaise: 140000,
+        },
+      },
+      {
+        productId: 'p2',
+        quantity: 1,
+        baseQuantity: 1,
+        unit: 'Box',
+        discountMode: 'amount',
+        discountAmount: 80,
+        product: {
+          packageType: 'Box',
+          packSize: 1,
+          gstRate: 5,
+          gstInclusive: false,
+          cashSellingRatePaise: null,
+          approvedSellingRatePaise: 100000,
+          sellingRatePerPackagePaise: 100000,
+        },
+      },
+    ],
+    overallDiscount: { mode: 'amount', value: 100 },
+  });
+
+  // 1400*0.9 = 1260; (1000+50) - 80 = 970 -> postProd 2230 - 100 = 2130
+  assert.equal(preview.originalSubtotalPaise, 245000);
+  assert.equal(preview.productDiscountTotalPaise, 22000);
+  assert.equal(preview.overallDiscountPaise, 10000);
+  assert.equal(preview.discountTotalPaise, 32000);
+  assert.equal(preview.totalAmountPaise, 213000);
+  assert.equal(preview.subtotalPaise + preview.gstTotalPaise, preview.totalAmountPaise);
+
+  const discRule = ERP_ROUTE_RULES.find((r) => r.path === '/erp/discount-settings');
+  assert.ok(discRule, 'Discount Settings route rule must exist');
+  assert.equal(canAccessErpRule('owner', discRule!), true);
+  assert.equal(canAccessErpRule('billing_staff', discRule!), false);
 });

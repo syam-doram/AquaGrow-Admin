@@ -173,9 +173,19 @@ export const ErpProductsPage: React.FC = () => {
       allowLooseSale: Boolean(p.allowLooseSale),
       minStockAlert: p.minStockAlert != null ? String(p.minStockAlert) : '10',
       mrp: p.mrp != null ? String(p.mrp) : '',
-      cashSellingDiscountPercent: String(p.cashSellingDiscountPercent ?? p.sellingDiscountPercent ?? 0),
-      creditSellingDiscountPercent: String(p.creditSellingDiscountPercent ?? p.sellingDiscountPercent ?? 0),
-      gstInclusive: true,
+      cashSellingDiscountPercent:
+        p.cashSellingDiscountPercent != null
+          ? String(p.cashSellingDiscountPercent)
+          : p.sellingDiscountPercent != null
+            ? String(p.sellingDiscountPercent)
+            : '',
+      creditSellingDiscountPercent:
+        p.creditSellingDiscountPercent != null
+          ? String(p.creditSellingDiscountPercent)
+          : p.sellingDiscountPercent != null
+            ? String(p.sellingDiscountPercent)
+            : '',
+      gstInclusive: p.gstInclusive !== undefined ? Boolean(p.gstInclusive) : true,
       pricingBasis: p.pricingBasis || 'per_package',
       purchaseRate: p.purchaseRate != null ? String(p.purchaseRate) : '',
       rateTaxBasis: p.rateTaxBasis || 'inclusive',
@@ -465,12 +475,21 @@ export const ErpProductsPage: React.FC = () => {
                             </td>
                           )}
                           <td className="text-right text-xs font-semibold text-emerald-800">
-                            {cashRateP != null ? `${Number(p.cashSellingDiscountPercent ?? 0).toFixed(2)}%` : '—'}
+                            {p.cashSellingDiscountPercent != null
+                              ? `${Number(p.cashSellingDiscountPercent).toFixed(2)}%`
+                              : cashRateP != null && p.mrpPerPackagePaise
+                                ? `${(((p.mrpPerPackagePaise - cashRateP) / p.mrpPerPackagePaise) * 100).toFixed(2)}%`
+                                : '—'}
                           </td>
                           <td className="text-right text-xs">
                             <span className={`font-bold ${exceedsMrp ? 'text-rose-700' : 'text-emerald-800'}`}>
                               {cashRateP != null ? formatINRFromPair(cashRateP, p.cashSellingRate ?? p.approvedSellingRate) : 'Unset'}
                             </span>
+                            {cashRateP != null && (
+                              <p className="text-[10px] text-slate-500">
+                                {p.sellingTaxBasis === 'exclusive' || (p.cashSellingRatePaise == null && p.gstInclusive === false) ? 'Excl. GST' : 'Incl. GST'}
+                              </p>
+                            )}
                             {p.allowLooseSale && p.cashSellingRatePerBaseUnitPaise != null && (
                               <p className="text-[10px] text-sky-700">{formatINRFromPair(p.cashSellingRatePerBaseUnitPaise)}/{p.baseStockUnit}</p>
                             )}
@@ -481,12 +500,21 @@ export const ErpProductsPage: React.FC = () => {
                             )}
                           </td>
                           <td className="text-right text-xs font-semibold text-blue-900">
-                            {creditRateP != null ? `${Number(p.creditSellingDiscountPercent ?? 0).toFixed(2)}%` : '—'}
+                            {p.creditSellingDiscountPercent != null
+                              ? `${Number(p.creditSellingDiscountPercent).toFixed(2)}%`
+                              : creditRateP != null && p.mrpPerPackagePaise
+                                ? `${(((p.mrpPerPackagePaise - creditRateP) / p.mrpPerPackagePaise) * 100).toFixed(2)}%`
+                                : '—'}
                           </td>
                           <td className="text-right text-xs">
                             <span className={`font-bold ${exceedsMrp ? 'text-rose-700' : 'text-blue-900'}`}>
                               {creditRateP != null ? formatINRFromPair(creditRateP, p.creditSellingRate ?? p.approvedSellingRate) : 'Unset'}
                             </span>
+                            {creditRateP != null && (
+                              <p className="text-[10px] text-slate-500">
+                                {p.sellingTaxBasis === 'exclusive' || (p.creditSellingRatePaise == null && p.gstInclusive === false) ? 'Excl. GST' : 'Incl. GST'}
+                              </p>
+                            )}
                             {p.allowLooseSale && p.creditSellingRatePerBaseUnitPaise != null && (
                               <p className="text-[10px] text-sky-700">{formatINRFromPair(p.creditSellingRatePerBaseUnitPaise)}/{p.baseStockUnit}</p>
                             )}

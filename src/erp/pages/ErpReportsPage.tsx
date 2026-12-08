@@ -35,6 +35,8 @@ type ReportTab =
   | 'returns'
   | 'harvests'
   | 'staff'
+  | 'gst-summary'
+  | 'discount-history'
   | 'financial'
   | 'operating-profit';
 
@@ -89,6 +91,10 @@ export const ErpReportsPage: React.FC = () => {
         setData(await shopErpApi.getReportHarvestSettlements({ from, to, page, limit, paginate: true }));
       } else if (tab === 'staff') {
         setData(await shopErpApi.getReportStaffPerformance({ from, to, page, limit, paginate: true }));
+      } else if (tab === 'gst-summary') {
+        setData(await shopErpApi.getReportGstSummary({ from, to }));
+      } else if (tab === 'discount-history') {
+        setData(await shopErpApi.getReportDiscountHistory({ from, to, page, limit, paginate: true }));
       } else if (tab === 'financial') {
         const [pSummary, pByProd, pPurch] = await Promise.all([
           canProfit ? shopErpApi.getReportProfit({ from, to }) : Promise.resolve(null),
@@ -171,6 +177,52 @@ export const ErpReportsPage: React.FC = () => {
           resolveAmountRupees(r.sellingValuationPaise, r.sellingValuation).toFixed(2),
         ])
       );
+    } else if (tab === 'gst-summary' && data?.hsnSlabs) {
+      downloadCsvFromRows(
+        `gst-summary-${from}-to-${to}.csv`,
+        ['HSN Code', 'GST %', 'Items', 'Taxable Value (INR)', 'CGST (INR)', 'SGST (INR)', 'Total GST (INR)', 'Invoice Total (INR)'],
+        data.hsnSlabs.map((r: any) => [
+          r.hsnCode || 'UNSPECIFIED',
+          r.gstPercent ?? 0,
+          r.itemCount ?? 0,
+          resolveAmountRupees(r.taxablePaise).toFixed(2),
+          resolveAmountRupees(r.cgstPaise).toFixed(2),
+          resolveAmountRupees(r.sgstPaise).toFixed(2),
+          resolveAmountRupees(r.gstPaise).toFixed(2),
+          resolveAmountRupees(r.totalPaise).toFixed(2),
+        ])
+      );
+    } else if (tab === 'discount-history' && data?.items) {
+      const headers = ['Invoice #', 'Date (IST)', 'Mode', 'Staff', 'Customer', 'Original Total (INR)', 'Product Disc (INR)', 'Bill Disc (INR)', 'Total Disc (INR)', 'Disc %', 'Final Total (INR)', 'Reason'];
+      if (isFinancial) headers.push('Pre-Disc Profit (INR)', 'Post-Disc Profit (INR)', 'Post Margin %');
+      downloadCsvFromRows(
+        `discount-history-${from}-to-${to}.csv`,
+        headers,
+        data.items.map((r: any) => {
+          const row: any[] = [
+            r.invoiceNumber,
+            formatDateDMY(r.createdAt),
+            (r.billingMode || 'cash').toUpperCase(),
+            r.staffName || r.createdBy || '',
+            r.customerName || '',
+            resolveAmountRupees(r.originalSubtotalPaise).toFixed(2),
+            resolveAmountRupees(r.productDiscountTotalPaise).toFixed(2),
+            resolveAmountRupees(r.overallDiscountPaise).toFixed(2),
+            resolveAmountRupees(r.discountTotalPaise).toFixed(2),
+            r.additionalDiscountPercent ?? 0,
+            resolveAmountRupees(r.finalAmountPaise ?? r.totalAmountPaise).toFixed(2),
+            r.discountReason || '',
+          ];
+          if (isFinancial) {
+            row.push(
+              resolveAmountRupees(r.profitBeforeDiscountPaise ?? r.preDiscountProfitPaise).toFixed(2),
+              resolveAmountRupees(r.profitAfterDiscountPaise ?? r.grossProfitPaise).toFixed(2),
+              r.postDiscountMarginPercent ?? 0
+            );
+          }
+          return row;
+        })
+      );
     } else if (tab === 'financial' && canProfit && profitProducts?.items) {
       downloadCsvFromRows(
         `profit-by-product-${from}-to-${to}.csv`,
@@ -200,6 +252,8 @@ export const ErpReportsPage: React.FC = () => {
     { id: 'returns', label: 'Returns Summary' },
     { id: 'harvests', label: 'Harvest Summary' },
     { id: 'staff', label: 'Staff Performance' },
+    { id: 'gst-summary', label: 'GST Tax Summary' },
+    { id: 'discount-history', label: 'Discount History' },
     { id: 'financial', label: 'Profit & Purchases (Confidential)', restricted: true },
     { id: 'operating-profit', label: 'Operating Profit & Overhead (Confidential)', restricted: true },
   ];
@@ -242,6 +296,8 @@ export const ErpReportsPage: React.FC = () => {
                 key={t.id}
                 type="button"
                 onClick={() => {
+                  setData(null);
+                  setLoading(true);
                   setTab(t.id);
                   setPage(1);
                 }}
@@ -289,8 +345,11 @@ export const ErpReportsPage: React.FC = () => {
             {profitData && (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                 <div className="p-3 rounded-lg bg-blue-50 border border-blue-200">
-                  <p className="text-slate-600">Revenue</p>
+                  <p className="text-slate-600">Net Revenue (Excl. GST)</p>
                   <p className="text-base font-bold text-blue-950">{formatINRFromPair(profitData.totalRevenuePaise, profitData.totalRevenue)}</p>
+                  {profitData.billedTotalPaise != null && (
+                    <p className="text-[10px] text-slate-500">Billed: {formatINRFromPair(profitData.billedTotalPaise)} (GST {formatINRFromPair(profitData.totalOutputGstPaise)})</p>
+                  )}
                 </div>
                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
                   <p className="text-slate-600">COGS</p>
@@ -432,6 +491,150 @@ export const ErpReportsPage: React.FC = () => {
             </div>
           </div>
         </div>
+      ) : tab === 'gst-summary' ? (
+        !data?.summary ? (
+          <ErpEmptyState title="No GST summary rows in selected window" />
+        ) : (
+          <ErpPrintLetterhead documentTitle="GST TAX & HSN SLAB SUMMARY REPORT" generatedAt={new Date().toISOString()}>
+            <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 text-xs flex flex-wrap justify-between gap-2">
+              <span>
+                Entity: <strong>{data.shopTaxProfile?.name || 'KAKATIYA AQUA NEEDS'}</strong>
+              </span>
+              <span>
+                GST Status:{' '}
+                <strong className={data.shopTaxProfile?.isGstRegistered ? 'text-emerald-700' : 'text-amber-700'}>
+                  {data.shopTaxProfile?.isGstRegistered ? `Registered (${data.shopTaxProfile.gstin})` : 'GSTIN Not Configured (Retail / Bill of Supply)'}
+                </strong>
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                <p className="text-slate-600">Taxable Sales ({data.summary.invoiceCount} Bills)</p>
+                <p className="text-base font-bold">{formatINRFromPair(data.summary.taxableSalesPaise)}</p>
+              </div>
+              <div className="p-3 rounded-lg bg-blue-50 border border-blue-200">
+                <p className="text-slate-600">Output GST (CGST + SGST)</p>
+                <p className="text-base font-bold text-blue-950">{formatINRFromPair(data.summary.outputGstPaise)}</p>
+                <p className="text-[10px] text-slate-500">CGST {formatINRFromPair(data.summary.outputCgstPaise)} · SGST {formatINRFromPair(data.summary.outputSgstPaise)}</p>
+              </div>
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200">
+                <p className="text-slate-600">Sales Returns GST Adj</p>
+                <p className="text-base font-bold text-amber-900">-{formatINRFromPair(data.summary.returnGstPaise)}</p>
+              </div>
+              <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200">
+                <p className="text-slate-600">Input Tax Credit (PO/GRN)</p>
+                <p className="text-base font-bold text-emerald-900">{formatINRFromPair(data.summary.inputGstPaise)}</p>
+              </div>
+              <div className="p-3 rounded-lg bg-blue-950 text-white">
+                <p className="text-blue-200">Net GST Payable</p>
+                <p className="text-base font-bold">{formatINRFromPair(data.summary.netGstPayablePaise)}</p>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="erp-table text-xs">
+                <thead>
+                  <tr>
+                    <th>HSN Code</th>
+                    <th className="text-right">GST Slab %</th>
+                    <th className="text-right">Line Items</th>
+                    <th className="text-right">Taxable Value</th>
+                    <th className="text-right">CGST</th>
+                    <th className="text-right">SGST</th>
+                    <th className="text-right">Total GST</th>
+                    <th className="text-right">Invoice Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(data.hsnSlabs || []).map((row: any, idx: number) => (
+                    <tr key={`${row.hsnCode}-${row.gstPercent}-${idx}`}>
+                      <td className="font-mono font-bold">{row.hsnCode || 'UNSPECIFIED'}</td>
+                      <td className="text-right">{row.gstPercent ?? 0}%</td>
+                      <td className="text-right">{row.itemCount ?? 0}</td>
+                      <td className="text-right">{formatINRFromPair(row.taxablePaise)}</td>
+                      <td className="text-right">{formatINRFromPair(row.cgstPaise)}</td>
+                      <td className="text-right">{formatINRFromPair(row.sgstPaise)}</td>
+                      <td className="text-right font-semibold">{formatINRFromPair(row.gstPaise)}</td>
+                      <td className="text-right font-bold">{formatINRFromPair(row.totalPaise)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </ErpPrintLetterhead>
+        )
+      ) : tab === 'discount-history' ? (
+        !data ? (
+          <ErpEmptyState title="No discount activity in selected window" />
+        ) : (
+          <ErpPrintLetterhead documentTitle="DISCOUNT HISTORY & APPROVAL GOVERNANCE REPORT" generatedAt={new Date().toISOString()}>
+            {data.summary && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                  <p className="text-slate-600">Discounted Bills</p>
+                  <p className="text-base font-bold">{data.summary.totalBills ?? 0}</p>
+                </div>
+                <div className="p-3 rounded-lg bg-amber-50 border border-amber-200">
+                  <p className="text-slate-600">Total Additional Discount</p>
+                  <p className="text-base font-bold text-amber-900">{formatINRFromPair(data.summary.totalDiscountPaise)}</p>
+                  <p className="text-[10px] text-slate-500">Product {formatINRFromPair(data.summary.totalProductDiscountPaise)} · Bill {formatINRFromPair(data.summary.totalOverallDiscountPaise)}</p>
+                </div>
+                <div className="p-3 rounded-lg bg-blue-50 border border-blue-200">
+                  <p className="text-slate-600">Original -&gt; Final Sales</p>
+                  <p className="text-sm font-bold text-blue-950">{formatINRFromPair(data.summary.totalOriginalPaise)} -&gt; {formatINRFromPair(data.summary.totalFinalPaise)}</p>
+                </div>
+                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200">
+                  <p className="text-slate-600">Approved Requests</p>
+                  <p className="text-base font-bold text-emerald-900">{data.summary.approvedCount ?? 0}</p>
+                </div>
+              </div>
+            )}
+            <div className="overflow-x-auto min-w-0">
+              <table className="erp-table text-xs w-full">
+                <thead>
+                  <tr>
+                    <th>Invoice # / Date</th>
+                    <th>Mode</th>
+                    <th>Customer</th>
+                    <th>Staff / Approver</th>
+                    <th className="text-right">Original</th>
+                    <th className="text-right">Prod + Bill Disc</th>
+                    <th className="text-right">Final Payable</th>
+                    {isFinancial && <th className="text-right">Profit After Disc</th>}
+                    <th>Reason</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(data.items || []).map((row: any, idx: number) => (
+                    <tr key={`${row._id || row.invoiceNumber || 'disc'}-${idx}`}>
+                      <td className="whitespace-nowrap">
+                        <p className="font-mono font-bold">{row.invoiceNumber}</p>
+                        <p className="text-[10px] text-slate-500">{formatDateDMY(row.createdAt)}</p>
+                      </td>
+                      <td className="uppercase font-bold">{row.billingMode || 'cash'}</td>
+                      <td>{row.customerName || row.customerType}</td>
+                      <td>
+                        <p>{row.staffName || row.createdBy}</p>
+                        {row.approvedByName && row.approvedByName !== '—' && <p className="text-[10px] text-emerald-700">Approved: {row.approvedByName}</p>}
+                      </td>
+                      <td className="text-right whitespace-nowrap">{formatINRFromPair(row.originalSubtotalPaise)}</td>
+                      <td className="text-right text-amber-800 font-semibold whitespace-nowrap">
+                        -{formatINRFromPair(row.discountTotalPaise)} ({row.additionalDiscountPercent ?? 0}%)
+                      </td>
+                      <td className="text-right font-bold whitespace-nowrap">{formatINRFromPair(row.finalAmountPaise ?? row.totalAmountPaise)}</td>
+                      {isFinancial && (
+                        <td className={`text-right font-bold whitespace-nowrap ${(row.profitAfterDiscountPaise ?? row.grossProfitPaise ?? 0) < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                          {(row.profitAfterDiscountPaise ?? row.grossProfitPaise) != null ? `${formatINRFromPair(row.profitAfterDiscountPaise ?? row.grossProfitPaise)}${row.postDiscountMarginPercent != null ? ` (${row.postDiscountMarginPercent}%)` : ''}` : '—'}
+                        </td>
+                      )}
+                      <td className="max-w-[180px] truncate" title={row.discountReason}>{row.discountReason || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <ErpPaginationBar page={data.page || 1} totalPages={data.totalPages || 1} total={data.total || 0} limit={limit} onPageChange={setPage} />
+            </div>
+          </ErpPrintLetterhead>
+        )
       ) : tab === 'stock' && data ? (
         <div className="space-y-4">
           <div className="erp-card overflow-x-auto">
@@ -482,7 +685,7 @@ export const ErpReportsPage: React.FC = () => {
                 </thead>
                 <tbody>
                   {data.items.map((row: any, i: number) => (
-                    <tr key={row._id || row.periodKey || row.key || row.farmerId || row.userId || i}>
+                    <tr key={`${tab}-${row._id || row.periodKey || row.key || row.farmerId || row.userId || i}-${i}`}>
                       {tab === 'sales-periods' && (
                         <>
                           <td className="font-mono text-xs font-bold">{row.periodKey}</td>

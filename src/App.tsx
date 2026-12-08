@@ -52,6 +52,7 @@ import { ErpFarmersPage } from './erp/pages/ErpFarmersPage';
 import { ErpFarmerDetailPage } from './erp/pages/ErpFarmerDetailPage';
 import { ErpCulturesPage } from './erp/pages/ErpCulturesPage';
 import { ErpSalesBillingPage } from './erp/pages/ErpSalesBillingPage';
+import { ErpDiscountSettingsPage } from './erp/pages/ErpDiscountSettingsPage';
 import { ErpSalesCalendarPage } from './erp/pages/ErpSalesCalendarPage';
 import { ErpPurchaseCalendarPage } from './erp/pages/ErpPurchaseCalendarPage';
 import { ErpWholesaleAnalysisPage } from './erp/pages/ErpWholesaleAnalysisPage';
@@ -175,6 +176,7 @@ const App = () => {
         <Route path="/erp/attendance" element={<ErpRoute rule={{ requiredPermissions: ['attendance:view'] }}><ErpAttendancePage /></ErpRoute>} />
         <Route path="/erp/payroll" element={<ErpRoute rule={{ requiredPermissions: ['payroll:view'], requireFinancial: true }}><ErpPayrollPage /></ErpRoute>} />
         <Route path="/erp/staff" element={<ErpRoute rule={{ requiredPermissions: ['staff:manage', 'audit:view'], requireAny: true }}><ErpStaffPage /></ErpRoute>} />
+        <Route path="/erp/discount-settings" element={<ErpRoute rule={{ requiredPermissions: ['sales:discount:override', 'products:pricing:manage', 'roles:manage'], requireAny: true }}><ErpDiscountSettingsPage /></ErpRoute>} />
         <Route path="/erp/reports" element={<ErpRoute rule={{ requiredPermissions: ['finance:reports:view', 'purchases:rates:view', 'finance:profit:view'], requireAny: true }}><ErpReportsPage /></ErpRoute>} />
 
         {/* ── Legacy Shop ERP URL Redirects (Preserve Bookmarks) ──────────────── */}
