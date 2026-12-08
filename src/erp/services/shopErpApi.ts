@@ -477,4 +477,56 @@ export const shopErpApi = {
     limit?: number;
     paginate?: boolean;
   }) => erpGet<any>(`/shop/reports/wholesale-analysis${buildQs(params)}`),
+
+  // ── Billing Preview, Discount Governance, Approvals & GST Reports ─────────
+  previewSale: (body: {
+    billingMode?: 'cash' | 'credit';
+    customerType?: 'shop_farmer' | 'walk_in';
+    farmerId?: string;
+    items: Array<{
+      productId: string;
+      batchId?: string;
+      quantity: number;
+      unit?: string;
+      discountMode?: 'none' | 'percent' | 'amount';
+      discountPercent?: number;
+      discountAmount?: number;
+    }>;
+    overallDiscount?: { mode?: 'none' | 'percent' | 'amount'; value?: number; percent?: number; amount?: number };
+    discountReason?: string;
+    discountApprovalId?: string;
+  }) => erpMutate<any>('/shop/sales/preview', 'POST', body),
+  getMyDiscountLimits: () => erpGet<any>('/shop/discounts/my-limits'),
+  getDiscountSettings: () => erpGet<any>('/shop/discounts/settings'),
+  updateDiscountSettings: (body: Record<string, any>) => erpMutate<any>('/shop/discounts/settings', 'PUT', body),
+  getDiscountSettingsAudit: () => erpGet<any[]>('/shop/discounts/settings/audit'),
+  listDiscountApprovals: (params?: { status?: string; limit?: number }) =>
+    erpGet<any[]>(`/shop/discounts/approvals${buildQs(params)}`, 1500),
+  getDiscountApproval: (id: string) => erpGet<any>(`/shop/discounts/approvals/${id}`),
+  approveDiscountRequest: (id: string, reviewNotes?: string) =>
+    erpMutate<any>(`/shop/discounts/approvals/${id}/approve`, 'POST', { reviewNotes }),
+  rejectDiscountRequest: (id: string, reason: string) =>
+    erpMutate<any>(`/shop/discounts/approvals/${id}/reject`, 'POST', { reason }),
+  getReportDiscountHistory: (params?: {
+    from?: string;
+    to?: string;
+    billingMode?: string;
+    status?: string;
+    q?: string;
+    page?: number;
+    limit?: number;
+    paginate?: boolean;
+  }) => erpGet<any>(`/shop/reports/discount-history${buildQs(params)}`),
+  getReportGstSummary: (params?: { from?: string; to?: string }) =>
+    erpGet<any>(`/shop/reports/gst-summary${buildQs(params)}`),
+  getShopTaxProfile: () => erpGet<any>('/shop/company/shop-profile'),
+  updateShopTaxProfile: (body: {
+    name?: string;
+    legalName?: string;
+    gstin?: string;
+    stateCode?: string;
+    phoneNumber?: string;
+    email?: string;
+    address?: any;
+  }) => erpMutate<any>('/shop/company/shop-profile', 'PUT', body),
 };

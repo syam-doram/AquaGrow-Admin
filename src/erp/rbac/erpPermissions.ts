@@ -257,6 +257,7 @@ export const ERP_ROUTE_RULES: ErpNavRule[] = [
   { path: '/erp/farmers', labelKey: 'nav.farmers', section: 'sales', requiredPermissions: ['farmers:view'] },
   { path: '/erp/cultures', labelKey: 'nav.cultures', section: 'sales', requiredPermissions: ['cultures:manage'] },
   { path: '/erp/sales', labelKey: 'nav.sales', section: 'sales', requiredPermissions: ['sales:view'] },
+  { path: '/erp/discount-settings', labelKey: 'nav.discountSettings', section: 'sales', requiredPermissions: ['sales:discount:override', 'products:pricing:manage', 'roles:manage'], requireAny: true },
   { path: '/erp/sales-calendar', labelKey: 'nav.salesCalendar', section: 'sales', requiredPermissions: ['sales:view'] },
   { path: '/erp/ledger', labelKey: 'nav.ledger', section: 'sales', requiredPermissions: ['finance:ledger:view'] },
   { path: '/erp/harvests', labelKey: 'nav.harvests', section: 'operations', requiredPermissions: ['harvests:review', 'harvests:submit'], requireAny: true },

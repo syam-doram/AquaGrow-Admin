@@ -64,8 +64,12 @@ export const ErpSalesBillingPage: React.FC = () => {
     paidBank: '',
     ackChecked: true,
     ackRef: '',
-    items: [{ productId: '', unit: '', quantity: '1', discountPercent: '0' }],
+    overallDiscountMode: 'none' as 'none' | 'percent' | 'amount',
+    overallDiscountValue: '',
+    discountReason: '',
+    items: [{ productId: '', unit: '', quantity: '1', discountMode: 'none' as 'none' | 'percent' | 'amount', discountValue: '' }],
   });
+  const [serverPreview, setServerPreview] = useState<any>(null);
 
   // Additional Payment Modal
   const [payOpen, setPayOpen] = useState(false);
@@ -153,11 +157,18 @@ export const ErpSalesBillingPage: React.FC = () => {
         .filter((i) => i.productId && Number(i.quantity) > 0)
         .map((i) => {
           const matchedProd = products.find((p) => p._id === i.productId);
+          const dVal = Number(i.discountValue || 0);
+          const discPayload =
+            canOverrideDisc && dVal > 0 && i.discountMode !== 'none'
+              ? i.discountMode === 'amount'
+                ? { discountMode: 'amount' as const, discountAmount: dVal }
+                : { discountMode: 'percent' as const, discountPercent: dVal }
+              : {};
           return {
             productId: i.productId,
             unit: i.unit || matchedProd?.packageType || matchedProd?.baseStockUnit || undefined,
             quantity: Number(i.quantity),
-            ...(canOverrideDisc && Number(i.discountPercent) > 0 ? { discountPercent: Number(i.discountPercent) } : {}),
+            ...discPayload,
           };
         });
 
@@ -183,6 +194,11 @@ export const ErpSalesBillingPage: React.FC = () => {
 
       const resolvedBillingMode =
         saleForm.paymentMethod === 'Credit' || saleForm.paymentMethod === 'Mixed' ? 'credit' : 'cash';
+      const overallVal = Number(saleForm.overallDiscountValue || 0);
+      const overallDiscount =
+        canOverrideDisc && saleForm.overallDiscountMode !== 'none' && overallVal > 0
+          ? { mode: saleForm.overallDiscountMode, value: overallVal }
+          : undefined;
 
       const created = await shopErpApi.createSale(
         {
@@ -199,6 +215,8 @@ export const ErpSalesBillingPage: React.FC = () => {
             reference: saleForm.ackRef || undefined,
           },
           items,
+          overallDiscount,
+          discountReason: saleForm.discountReason.trim() || undefined,
           payment: paymentPayload,
         },
         saleKey
@@ -281,8 +299,12 @@ export const ErpSalesBillingPage: React.FC = () => {
                   paidBank: '',
                   ackChecked: true,
                   ackRef: '',
-                  items: [{ productId: eligibleProducts[0]?._id || products[0]?._id || '', unit: (eligibleProducts[0] || products[0])?.packageType || 'Bag', quantity: '1', discountPercent: '0' }],
+                  overallDiscountMode: 'none',
+                  overallDiscountValue: '',
+                  discountReason: '',
+                  items: [{ productId: eligibleProducts[0]?._id || products[0]?._id || '', unit: (eligibleProducts[0] || products[0])?.packageType || 'Bag', quantity: '1', discountMode: 'none', discountValue: '' }],
                 });
+                setServerPreview(null);
                 setCreateOpen(true);
               }}
               className="erp-btn-primary text-xs"
@@ -539,7 +561,7 @@ export const ErpSalesBillingPage: React.FC = () => {
               <span className="text-xs font-bold uppercase text-slate-700">Line Items (Billing-Eligible Products: {eligibleProducts.length})</span>
               <button
                 type="button"
-                onClick={() => setSaleForm((p) => ({ ...p, items: [...p.items, { productId: eligibleProducts[0]?._id || '', unit: eligibleProducts[0]?.packageType || 'Bag', quantity: '1', discountPercent: '0' }] }))}
+                onClick={() => setSaleForm((p) => ({ ...p, items: [...p.items, { productId: eligibleProducts[0]?._id || '', unit: eligibleProducts[0]?.packageType || 'Bag', quantity: '1', discountMode: 'none', discountValue: '' }] }))}
                 className="text-xs font-bold text-blue-700 hover:underline cursor-pointer"
               >
                 + Add Product
@@ -557,7 +579,7 @@ export const ErpSalesBillingPage: React.FC = () => {
                     : Array.from(new Set([pkgUnit, selProd.baseStockUnit].filter(Boolean)))
                 : [pkgUnit];
               return (
-              <div key={idx} className="grid grid-cols-1 sm:grid-cols-5 gap-2 bg-white p-2 rounded border border-slate-200">
+              <div key={idx} className="grid grid-cols-1 sm:grid-cols-6 gap-2 bg-white p-2 rounded border border-slate-200">
                 <select
                   value={line.productId}
                   onChange={(e) => {
@@ -577,7 +599,7 @@ export const ErpSalesBillingPage: React.FC = () => {
                       : (p.cashSellingRatePerPackagePaise ?? p.sellingRatePerPackagePaise ?? p.approvedSellingRatePaise);
                     return (
                       <option key={p._id} value={p._id} disabled={!p.billingEligible}>
-                        {p.code} — {p.name} ({p.billingEligible ? `${formatINRFromPair(activeRatePaise, p.approvedSellingRate)}/${p.packageType || 'Pkg'} (${useCreditRate ? 'Credit' : 'Cash'}), Stock ${p.stockQuantity} ${p.baseStockUnit}` : 'BLOCKED'})
+                        {p.code} — {p.name} ({p.billingEligible ? `${formatINRFromPair(activeRatePaise, p.approvedSellingRate)}/${p.packageType || 'Pkg'} (${useCreditRate ? 'Credit' : 'Cash'} · ${p.sellingTaxBasis === 'exclusive' || (p.cashSellingRatePaise == null && p.gstInclusive === false) ? 'Excl' : 'Incl'} GST), Stock ${p.stockQuantity} ${p.baseStockUnit}` : 'BLOCKED'})
                       </option>
                     );
                   })}
@@ -607,25 +629,162 @@ export const ErpSalesBillingPage: React.FC = () => {
                   className="erp-input text-xs"
                 />
                 {canOverrideDisc && (
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    step="0.5"
-                    value={line.discountPercent}
-                    onChange={(e) => {
-                      const next = [...saleForm.items];
-                      next[idx].discountPercent = e.target.value;
-                      setSaleForm({ ...saleForm, items: next });
-                    }}
-                    placeholder="Override Disc %"
-                    className="erp-input text-xs"
-                  />
+                  <div className="sm:col-span-2 flex gap-1">
+                    <select
+                      value={line.discountMode}
+                      onChange={(e) => {
+                        const next = [...saleForm.items];
+                        next[idx].discountMode = e.target.value as any;
+                        if (e.target.value === 'none') next[idx].discountValue = '';
+                        setSaleForm({ ...saleForm, items: next });
+                      }}
+                      className="erp-input text-xs w-24"
+                    >
+                      <option value="none">No Disc</option>
+                      <option value="percent">Disc %</option>
+                      <option value="amount">Disc ₹</option>
+                    </select>
+                    <input
+                      type="number"
+                      min="0"
+                      max={line.discountMode === 'percent' ? '100' : undefined}
+                      step="0.01"
+                      disabled={line.discountMode === 'none'}
+                      value={line.discountValue}
+                      onChange={(e) => {
+                        const next = [...saleForm.items];
+                        next[idx].discountValue = e.target.value;
+                        setSaleForm({ ...saleForm, items: next });
+                      }}
+                      placeholder={line.discountMode === 'amount' ? '₹' : '%'}
+                      className="erp-input text-xs flex-1"
+                    />
+                  </div>
                 )}
               </div>
               );
             })}
           </div>
+
+          {canOverrideDisc && (
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-amber-50/60 border border-amber-200 rounded-lg p-3">
+              <div>
+                <label className="text-xs font-bold text-slate-700">Overall Bill Discount Mode</label>
+                <select
+                  value={saleForm.overallDiscountMode}
+                  onChange={(e) =>
+                    setSaleForm({
+                      ...saleForm,
+                      overallDiscountMode: e.target.value as any,
+                      overallDiscountValue: e.target.value === 'none' ? '' : saleForm.overallDiscountValue,
+                    })
+                  }
+                  className="erp-input mt-1 text-xs"
+                >
+                  <option value="none">None</option>
+                  <option value="percent">Bill Discount %</option>
+                  <option value="amount">Bill Discount ₹</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-bold text-slate-700">
+                  {saleForm.overallDiscountMode === 'amount' ? 'Overall Discount (₹)' : 'Overall Discount (%)'}
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max={saleForm.overallDiscountMode === 'percent' ? '100' : undefined}
+                  step="0.01"
+                  disabled={saleForm.overallDiscountMode === 'none'}
+                  value={saleForm.overallDiscountValue}
+                  onChange={(e) => setSaleForm({ ...saleForm, overallDiscountValue: e.target.value })}
+                  placeholder="0"
+                  className="erp-input mt-1 text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-slate-700">Discount Reason</label>
+                <input
+                  value={saleForm.discountReason}
+                  onChange={(e) => setSaleForm({ ...saleForm, discountReason: e.target.value })}
+                  placeholder="Required when discount > 0"
+                  className="erp-input mt-1 text-xs"
+                />
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const prevItems = saleForm.items
+                        .filter((i) => i.productId && Number(i.quantity) > 0)
+                        .map((i) => {
+                          const dVal = Number(i.discountValue || 0);
+                          return {
+                            productId: i.productId,
+                            unit: i.unit || undefined,
+                            quantity: Number(i.quantity),
+                            ...(i.discountMode === 'amount' && dVal > 0
+                              ? { discountMode: 'amount' as const, discountAmount: dVal }
+                              : i.discountMode === 'percent' && dVal > 0
+                                ? { discountMode: 'percent' as const, discountPercent: dVal }
+                                : {}),
+                          };
+                        });
+                      const ovVal = Number(saleForm.overallDiscountValue || 0);
+                      const prevRes = await shopErpApi.previewSale({
+                        billingMode:
+                          saleForm.paymentMethod === 'Credit' || saleForm.paymentMethod === 'Mixed' ? 'credit' : 'cash',
+                        customerType: saleForm.customerType,
+                        farmerId: saleForm.customerType === 'shop_farmer' ? saleForm.farmerId : undefined,
+                        items: prevItems,
+                        overallDiscount:
+                          saleForm.overallDiscountMode !== 'none' && ovVal > 0
+                            ? { mode: saleForm.overallDiscountMode, value: ovVal }
+                            : undefined,
+                        discountReason: saleForm.discountReason.trim() || undefined,
+                      });
+                      setServerPreview(prevRes);
+                    } catch (err) {
+                      setError(formatErpError(err));
+                    }
+                  }}
+                  className="erp-btn-secondary text-xs w-full justify-center"
+                >
+                  Calculate Live Preview
+                </button>
+              </div>
+            </div>
+          )}
+
+          {serverPreview && (
+            <div className="p-3 rounded-lg border border-blue-200 bg-blue-50/70 text-xs grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <div>
+                <p className="text-[10px] text-slate-600">Original Total</p>
+                <p className="font-bold">{formatINRFromPair(serverPreview.originalSubtotalPaise)}</p>
+              </div>
+              <div>
+                <p className="text-[10px] text-amber-800">Total Discount</p>
+                <p className="font-bold text-amber-900">-{formatINRFromPair(serverPreview.discountTotalPaise)} ({serverPreview.additionalDiscountPercent}%)</p>
+              </div>
+              <div>
+                <p className="text-[10px] text-slate-600">Taxable / GST</p>
+                <p className="font-semibold">{formatINRFromPair(serverPreview.subtotalPaise)} / {formatINRFromPair(serverPreview.gstTotalPaise)}</p>
+              </div>
+              <div>
+                <p className="text-[10px] text-blue-800">Final Payable</p>
+                <p className="font-extrabold text-blue-950">{formatINRFromPair(serverPreview.totalAmountPaise)}</p>
+              </div>
+              {isFinancial && serverPreview.discountGovernance?.postDiscountProfitPaise != null && (
+                <div>
+                  <p className="text-[10px] text-emerald-800">Est. Gross Profit</p>
+                  <p className={`font-bold ${serverPreview.discountGovernance.belowCost ? 'text-rose-700' : 'text-emerald-800'}`}>
+                    {formatINRFromPair(serverPreview.discountGovernance.postDiscountProfitPaise)} ({serverPreview.discountGovernance.postDiscountMarginPercent}%)
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <div>
@@ -707,58 +866,169 @@ export const ErpSalesBillingPage: React.FC = () => {
       />
 
       {/* Print Bill Modal */}
-      <ErpModal open={printOpen} onClose={() => setPrintOpen(false)} title="Printable Tax Invoice" size="xl">
-        {printData && (
-          <ErpPrintLetterhead documentTitle="TAX INVOICE" documentNumber={printData.invoice?.invoiceNumber} generatedAt={printData.generatedAt}>
-            <div className="grid grid-cols-2 gap-4 text-xs bg-slate-50 p-3 rounded border border-slate-200">
-              <div>
-                <p className="font-bold uppercase text-slate-500">Customer</p>
-                <p className="font-bold text-slate-900">{printData.customer?.name || 'Customer'}</p>
-                <p>{printData.customer?.phoneNumber || ''} {printData.customer?.village ? `· ${printData.customer.village}` : ''}</p>
+      <ErpModal
+        open={printOpen}
+        onClose={() => setPrintOpen(false)}
+        title={printData?.documentTitle || 'Printable Invoice'}
+        subtitle="A4 / Thermal Print Preview — Strict Tax Registration & Discount Audit Compliance"
+        size="xl"
+        printable
+      >
+        {printData && (() => {
+          const inv = printData.invoice || {};
+          const docTitle =
+            printData.documentTitle ||
+            (printData.company?.gstin && (inv.gstTotalPaise || 0) > 0 ? 'TAX INVOICE' : 'RETAIL INVOICE');
+          const dSum = printData.discountSummary || {};
+          const hasDisc = Number(inv.discountTotalPaise ?? dSum.discountTotalPaise ?? 0) > 0;
+          return (
+            <ErpPrintLetterhead documentTitle={docTitle} documentNumber={inv.invoiceNumber} generatedAt={printData.generatedAt}>
+              <div className="flex justify-end no-print">
+                <button type="button" onClick={() => window.print()} className="erp-btn-primary text-xs py-1.5 px-3">
+                  <Printer size={14} /> Print / Save PDF
+                </button>
               </div>
-              <div className="text-right">
-                <p>Mode: <strong>{printData.invoice?.paymentMode}</strong></p>
-                {printData.culture && <p>Culture: <strong className="font-mono">{printData.culture.cultureId}</strong></p>}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs bg-slate-50 p-3 rounded border border-slate-200">
+                <div className="space-y-0.5">
+                  <p className="font-bold uppercase text-slate-500">Customer Details</p>
+                  <p className="font-bold text-slate-900">{printData.customer?.name || 'Customer'}</p>
+                  <p>
+                    {printData.customer?.phoneNumber || '—'}
+                    {printData.customer?.village ? ` · ${printData.customer.village}` : ''}
+                    {printData.customer?.address ? ` · ${printData.customer.address}` : ''}
+                  </p>
+                  {printData.company?.gstin ? (
+                    <p className="text-[11px] font-mono text-emerald-800">Shop GSTIN: {printData.company.gstin}</p>
+                  ) : (
+                    <p className="text-[11px] text-amber-800">GSTIN not registered — printed as {docTitle}</p>
+                  )}
+                </div>
+                <div className="sm:text-right space-y-0.5">
+                  <p>Date: <strong>{formatDateTimeIST(inv.createdAt)}</strong></p>
+                  <p>Billing / Payment Mode: <strong>{(inv.billingMode || 'cash').toUpperCase()} / {inv.paymentMode || 'Cash'}</strong></p>
+                  {printData.culture && <p>Culture: <strong className="font-mono">{printData.culture.cultureId}</strong></p>}
+                  {(inv.paidAmountPaise || 0) > 0 && <p className="text-emerald-800">Paid: <strong>{formatINR(inv.paidAmountPaise, { isPaise: true })}</strong></p>}
+                  {(inv.creditAmountPaise || 0) > 0 && <p className="text-rose-800">Credit Due: <strong>{formatINR(inv.creditAmountPaise, { isPaise: true })}</strong></p>}
+                </div>
               </div>
-            </div>
-            <table className="w-full text-left erp-table border border-slate-200">
-              <thead>
-                <tr>
-                  <th>Product (HSN)</th>
-                  <th className="text-right">Qty</th>
-                  <th className="text-right">Rate</th>
-                  <th className="text-right">GST</th>
-                  <th className="text-right">Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(printData.invoice?.items || []).map((it: any, idx: number) => (
-                  <tr key={idx}>
-                    <td>{it.productName} <span className="text-[10px] font-mono text-slate-500">({it.hsnCode || '—'})</span></td>
-                    <td className="text-right">{it.quantity} {it.unit || ''}</td>
-                    <td className="text-right">{formatINRFromPair(it.unitPricePaise, it.unitPrice)}</td>
-                    <td className="text-right">{it.gstPercent || 0}%</td>
-                    <td className="text-right font-bold">{formatINRFromPair(it.totalPaise, it.total)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {(printData.hsnTaxSummary || []).length > 0 && (
-              <div className="text-xs border border-slate-200 rounded p-3 bg-slate-50 space-y-1">
-                <p className="font-bold uppercase text-slate-600">HSN / GST Split</p>
-                {(printData.hsnTaxSummary || []).map((g: any, idx: number) => (
-                  <div key={idx} className="flex justify-between">
-                    <span>HSN {g.hsnCode} ({g.gstPercent}%): Taxable {formatINRFromPair(g.taxablePaise)}</span>
-                    <span>CGST {formatINRFromPair(g.cgstPaise)} + SGST {formatINRFromPair(g.sgstPaise)}</span>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left erp-table border border-slate-200 text-xs">
+                  <thead>
+                    <tr>
+                      <th>Product (HSN / Batch)</th>
+                      <th className="text-right">Qty / Unit</th>
+                      <th className="text-right">MRP</th>
+                      <th className="text-right">Approved Rate</th>
+                      <th className="text-right">Addl Disc</th>
+                      <th className="text-right">Taxable</th>
+                      <th className="text-right">GST</th>
+                      <th className="text-right">Line Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(inv.items || []).map((it: any, idx: number) => (
+                      <tr key={idx}>
+                        <td>
+                          <strong>{it.productName}</strong>
+                          <p className="text-[10px] font-mono text-slate-500">
+                            HSN {it.hsnCode || '—'} · Batch {it.batchNumber || (it.batchAllocations || []).map((a: any) => a.batchNumber).join(', ') || '—'}
+                          </p>
+                        </td>
+                        <td className="text-right">{it.quantity} {it.unit || ''}</td>
+                        <td className="text-right">{it.mrpPerPackagePaise ? formatINR(it.mrpPerPackagePaise, { isPaise: true }) : '—'}</td>
+                        <td className="text-right">
+                          {formatINRFromPair(it.approvedRatePaise ?? it.unitPricePaise, it.unitPrice)}
+                          <p className="text-[10px] text-slate-500">
+                            {(it.appliedRateMode || inv.billingMode || 'cash').toUpperCase()} · {it.sellingTaxBasis === 'exclusive' || it.gstInclusive === false ? 'Excl.' : 'Incl.'}
+                          </p>
+                        </td>
+                        <td className="text-right text-amber-800">
+                          {(it.discountAmountPaise || 0) > 0 ? `-${formatINR(it.discountAmountPaise, { isPaise: true })}` : '—'}
+                        </td>
+                        <td className="text-right">{it.taxableAmountPaise != null ? formatINR(it.taxableAmountPaise, { isPaise: true }) : '—'}</td>
+                        <td className="text-right">
+                          {it.gstPercent || 0}% ({it.gstAmountPaise != null ? formatINR(it.gstAmountPaise, { isPaise: true }) : '₹0.00'})
+                        </td>
+                        <td className="text-right font-bold">{formatINRFromPair(it.totalPaise, it.total)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                <div>
+                  {(printData.hsnTaxSummary || []).length > 0 && (inv.gstTotalPaise || 0) > 0 && (
+                    <div className="text-xs border border-slate-200 rounded p-3 bg-slate-50 space-y-1">
+                      <p className="font-bold uppercase text-slate-600">HSN / GST Slab Split</p>
+                      {(printData.hsnTaxSummary || []).map((g: any, idx: number) => (
+                        <div key={idx} className="flex justify-between gap-2">
+                          <span>HSN {g.hsnCode} ({g.gstPercent}%): Taxable {formatINRFromPair(g.taxablePaise)}</span>
+                          <span>CGST {formatINRFromPair(g.cgstPaise)} + SGST {formatINRFromPair(g.sgstPaise)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {(printData.dosageSummary || []).length > 0 && (
+                    <div className="mt-2 text-xs border border-blue-200 rounded p-3 bg-blue-50/40 space-y-1">
+                      <p className="font-bold uppercase text-blue-900">Dosage &amp; Usage Advisory</p>
+                      {(printData.dosageSummary || []).map((d: any, idx: number) => (
+                        <p key={idx} className="text-[11px]">
+                          <strong>{d.productName}:</strong> {[d.dosage, d.timing, d.applicationMethod, d.precautions].filter(Boolean).join(' · ')}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="border border-slate-200 rounded p-3 bg-slate-50 text-xs space-y-1.5">
+                  {hasDisc && (
+                    <>
+                      <div className="flex justify-between">
+                        <span>Original Subtotal:</span>
+                        <span>{formatINR(inv.originalSubtotalPaise ?? dSum.originalSubtotalPaise ?? ((inv.totalAmountPaise || 0) + (inv.discountTotalPaise || 0)), { isPaise: true })}</span>
+                      </div>
+                      {(inv.productDiscountTotalPaise || 0) > 0 && (
+                        <div className="flex justify-between text-amber-800">
+                          <span>Product Additional Discount:</span>
+                          <span>-{formatINR(inv.productDiscountTotalPaise, { isPaise: true })}</span>
+                        </div>
+                      )}
+                      {(inv.overallDiscountPaise || 0) > 0 && (
+                        <div className="flex justify-between text-amber-800">
+                          <span>Overall Bill Discount ({inv.overallDiscountMode === 'percent' ? `${inv.overallDiscountValue}%` : 'Fixed'}):</span>
+                          <span>-{formatINR(inv.overallDiscountPaise, { isPaise: true })}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between font-bold text-amber-900 border-t border-amber-200 pt-1">
+                        <span>Total Discount Saved:</span>
+                        <span>-{formatINR(inv.discountTotalPaise, { isPaise: true })}</span>
+                      </div>
+                    </>
+                  )}
+                  <div className="flex justify-between">
+                    <span>Taxable Value:</span>
+                    <span>{formatINR(inv.subtotalPaise, { isPaise: true })}</span>
                   </div>
-                ))}
+                  <div className="flex justify-between">
+                    <span>Total GST:</span>
+                    <span>{formatINR(inv.gstTotalPaise, { isPaise: true })}</span>
+                  </div>
+                  <div className="flex justify-between text-sm font-extrabold text-blue-950 border-t border-slate-300 pt-1.5">
+                    <span>Grand Total Payable:</span>
+                    <span>{formatINR(inv.totalAmountPaise, { isPaise: true })}</span>
+                  </div>
+                  {inv.discountReason && (
+                    <p className="text-[11px] text-slate-600 pt-1">Discount Reason: {inv.discountReason}</p>
+                  )}
+                </div>
               </div>
-            )}
-            <div className="flex justify-end text-sm font-extrabold text-blue-950">
-              Grand Total: {formatINR(printData.invoice?.totalAmountPaise, { isPaise: true })}
-            </div>
-          </ErpPrintLetterhead>
-        )}
+              <div className="flex justify-between items-end pt-6 text-[11px] text-slate-500 border-t border-slate-200">
+                <span>Thank you for choosing KAKATIYA AQUA NEEDS!</span>
+                <span>Authorized Signatory</span>
+              </div>
+            </ErpPrintLetterhead>
+          );
+        })()}
       </ErpModal>
 
       {/* Non-Sending Message Preview Modal */}
