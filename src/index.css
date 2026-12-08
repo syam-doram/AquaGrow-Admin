@@ -326,16 +326,55 @@ body {
   background-color: #f8fafc;
 }
 
+@page {
+  margin: 10mm;
+}
+
+@page erp-landscape {
+  size: A4 landscape;
+  margin: 9mm 9mm 12mm 9mm;
+  @bottom-right {
+    content: "Page " counter(page) " of " counter(pages);
+    font-size: 9px;
+    color: #475569;
+  }
+}
+
+.erp-print-landscape {
+  page: erp-landscape;
+}
+
 @media print {
   .no-print {
     display: none !important;
   }
-  .erp-shell,
-  .erp-print-root {
+  .print-only {
+    display: block !important;
+  }
+  html,
+  body {
     background: #ffffff !important;
     color: #000000 !important;
     height: auto !important;
     overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .erp-shell,
+  .erp-shell > div,
+  .erp-shell main,
+  .erp-print-root {
+    background: #ffffff !important;
+    color: #000000 !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    display: block !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  .erp-shell main > div {
+    max-width: 100% !important;
   }
   .erp-modal-printable {
     position: static !important;
@@ -355,6 +394,38 @@ body {
   .erp-card {
     box-shadow: none !important;
     border-color: #cbd5e1 !important;
-    break-inside: avoid;
   }
+  .erp-table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+  }
+  .erp-table thead {
+    display: table-header-group !important;
+  }
+  .erp-table tfoot {
+    display: table-footer-group !important;
+  }
+  .erp-table tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+  .erp-print-compact-table th,
+  .erp-print-compact-table td {
+    font-size: 9px !important;
+    padding: 3px 4px !important;
+    line-height: 1.25 !important;
+    white-space: normal !important;
+  }
+  .erp-print-compact-table th {
+    background-color: #e2e8f0 !important;
+    color: #0f172a !important;
+    border: 1px solid #94a3b8 !important;
+  }
+  .erp-print-compact-table td {
+    border: 1px solid #cbd5e1 !important;
+  }
+}
+
+.print-only {
+  display: none;
 }

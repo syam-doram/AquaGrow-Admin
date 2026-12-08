@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Eye, Plus, RefreshCw, Search } from 'lucide-react';
+import { Eye, Pencil, Plus, RefreshCw, Search } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
@@ -20,6 +20,7 @@ export const ErpFarmersPage: React.FC = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
   const canCreate = hasErpPermission(user?.role, 'farmers:create', user?.backendRole);
+  const canEdit = hasErpPermission(user?.role, 'farmers:edit', user?.backendRole);
   const canSeeCredit =
     hasErpPermission(user?.role, 'farmers:credit:manage', user?.backendRole) ||
     hasErpPermission(user?.role, 'finance:ledger:view', user?.backendRole);
@@ -37,17 +38,36 @@ export const ErpFarmersPage: React.FC = () => {
   const [success, setSuccess] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [key, setKey] = useState('');
   const [form, setForm] = useState({
     name: '',
     phoneNumber: '',
     alternatePhone: '',
+    whatsappNumber: '',
+    whatsappOptIn: true,
     village: '',
     district: '',
     address: '',
     creditDueDays: '30',
     notes: '',
+  });
+
+  const [editOpen, setEditOpen] = useState(false);
+  const [editTarget, setEditTarget] = useState<any>(null);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editForm, setEditForm] = useState({
+    name: '',
+    phoneNumber: '',
+    alternatePhone: '',
+    whatsappNumber: '',
+    whatsappOptIn: false,
+    village: '',
+    district: '',
+    address: '',
+    notes: '',
+    reason: '',
   });
 
   const loadFarmers = useCallback(async () => {
@@ -81,21 +101,82 @@ export const ErpFarmersPage: React.FC = () => {
     e.preventDefault();
     if (saving) return;
     setSaving(true);
+    setModalError(null);
     setError(null);
     try {
       const created = await shopErpApi.createShopFarmer(
         {
           ...form,
+          whatsappNumber: form.whatsappNumber.trim() || undefined,
+          alternatePhone: form.alternatePhone.trim() || undefined,
           creditDueDays: Number(form.creditDueDays || 30),
         },
         key
       );
       setModalOpen(false);
       setSuccess(`Shop Farmer "${created.name}" (${created.farmerCode || created._id}) registered.`);
-      setForm({ name: '', phoneNumber: '', alternatePhone: '', village: '', district: '', address: '', creditDueDays: '30', notes: '' });
+      setForm({
+        name: '',
+        phoneNumber: '',
+        alternatePhone: '',
+        whatsappNumber: '',
+        whatsappOptIn: true,
+        village: '',
+        district: '',
+        address: '',
+        creditDueDays: '30',
+        notes: '',
+      });
       await loadFarmers();
     } catch (err) {
-      setError(formatErpError(err));
+      setModalError(formatErpError(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openEditModal = (f: any) => {
+    setEditTarget(f);
+    setEditError(null);
+    setEditForm({
+      name: f.name || '',
+      phoneNumber: f.phoneNumber || '',
+      alternatePhone: f.alternatePhone || '',
+      whatsappNumber: f.whatsappNumber || f.phoneNumber || '',
+      whatsappOptIn: Boolean(f.whatsappOptIn),
+      village: f.village || '',
+      district: f.district || '',
+      address: f.address || '',
+      notes: f.notes || '',
+      reason: '',
+    });
+    setEditOpen(true);
+  };
+
+  const handleEditSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget || saving) return;
+    setSaving(true);
+    setEditError(null);
+    setError(null);
+    try {
+      const updated = await shopErpApi.updateShopFarmer(editTarget._id, {
+        name: editForm.name.trim(),
+        phoneNumber: editForm.phoneNumber.trim(),
+        alternatePhone: editForm.alternatePhone.trim(),
+        whatsappNumber: editForm.whatsappNumber.trim(),
+        whatsappOptIn: Boolean(editForm.whatsappOptIn),
+        village: editForm.village.trim(),
+        district: editForm.district.trim(),
+        address: editForm.address.trim(),
+        notes: editForm.notes.trim(),
+        reason: editForm.reason.trim() || 'Farmer contact/profile details corrected via Admin List',
+      });
+      setEditOpen(false);
+      setSuccess(`Updated customer "${updated.name}" (${updated.farmerCode || updated._id}). Past invoices retain their issued snapshot.`);
+      await loadFarmers();
+    } catch (err) {
+      setEditError(formatErpError(err));
     } finally {
       setSaving(false);
     }
@@ -191,6 +272,9 @@ export const ErpFarmersPage: React.FC = () => {
                         <td className="text-xs">
                           <p>{f.phoneNumber}</p>
                           {f.alternatePhone && <p className="text-[11px] text-slate-500">Alt: {f.alternatePhone}</p>}
+                          {f.whatsappNumber && f.whatsappNumber !== f.phoneNumber && (
+                            <p className="text-[11px] text-emerald-700">WA: {f.whatsappNumber}</p>
+                          )}
                         </td>
                         <td className="text-xs">{[f.village, f.district].filter(Boolean).join(', ') || '—'}</td>
                         {canSeeCredit && (
@@ -202,9 +286,16 @@ export const ErpFarmersPage: React.FC = () => {
                         )}
                         <td className="text-xs">{f.creditDueDays ?? 30}d</td>
                         <td>
-                          <button type="button" onClick={() => navigate(`/erp/farmers/${f._id}`)} className="text-xs font-bold text-blue-700 hover:underline inline-flex items-center gap-1 cursor-pointer">
-                            <Eye size={13} /> Profile & Credit
-                          </button>
+                          <div className="flex items-center gap-2.5 flex-wrap">
+                            <button type="button" onClick={() => navigate(`/erp/farmers/${f._id}`)} className="text-xs font-bold text-blue-700 hover:underline inline-flex items-center gap-1 cursor-pointer">
+                              <Eye size={13} /> Profile &amp; Credit
+                            </button>
+                            {canEdit && (
+                              <button type="button" onClick={() => openEditModal(f)} className="text-xs font-semibold text-slate-700 hover:text-blue-700 hover:underline inline-flex items-center gap-1 cursor-pointer">
+                                <Pencil size={12} /> Edit Farmer
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -217,20 +308,25 @@ export const ErpFarmersPage: React.FC = () => {
         </div>
       )}
 
-      <ErpModal open={modalOpen} onClose={() => setModalOpen(false)} title="Register New Shop Farmer">
+      <ErpModal open={modalOpen} onClose={() => { setModalOpen(false); setModalError(null); }} title="Register New Shop Farmer">
         <form onSubmit={handleCreate} className="space-y-3">
+          {modalError && <ErpErrorBanner message={modalError} onDismiss={() => setModalError(null)} />}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="text-xs font-bold text-slate-700">Farmer Name *</label>
               <input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="erp-input mt-1" />
             </div>
             <div>
-              <label className="text-xs font-bold text-slate-700">Phone Number *</label>
+              <label className="text-xs font-bold text-slate-700">Primary Mobile Number *</label>
               <input required value={form.phoneNumber} onChange={(e) => setForm({ ...form, phoneNumber: e.target.value })} className="erp-input mt-1" />
             </div>
             <div>
-              <label className="text-xs font-bold text-slate-700">Alternate Phone</label>
+              <label className="text-xs font-bold text-slate-700">Alternate Mobile Number</label>
               <input value={form.alternatePhone} onChange={(e) => setForm({ ...form, alternatePhone: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-slate-700">WhatsApp Mobile Number</label>
+              <input value={form.whatsappNumber} onChange={(e) => setForm({ ...form, whatsappNumber: e.target.value })} placeholder="Defaults to Primary Mobile" className="erp-input mt-1" />
             </div>
             <div>
               <label className="text-xs font-bold text-slate-700">Credit Due Days</label>
@@ -244,6 +340,12 @@ export const ErpFarmersPage: React.FC = () => {
               <label className="text-xs font-bold text-slate-700">District</label>
               <input value={form.district} onChange={(e) => setForm({ ...form, district: e.target.value })} className="erp-input mt-1" />
             </div>
+            <div className="flex items-end pb-2">
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                <input type="checkbox" checked={form.whatsappOptIn} onChange={(e) => setForm({ ...form, whatsappOptIn: e.target.checked })} />
+                WhatsApp Consent Opt-In
+              </label>
+            </div>
           </div>
           <div>
             <label className="text-xs font-bold text-slate-700">Address / Landmark</label>
@@ -252,6 +354,65 @@ export const ErpFarmersPage: React.FC = () => {
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
             <button type="button" onClick={() => setModalOpen(false)} className="erp-btn-secondary">Cancel</button>
             <button type="submit" disabled={saving} className="erp-btn-primary">Register Farmer</button>
+          </div>
+        </form>
+      </ErpModal>
+
+      <ErpModal
+        open={editOpen}
+        onClose={() => { setEditOpen(false); setEditError(null); }}
+        title={`Edit Farmer / Customer — ${editTarget?.farmerCode || editTarget?.name || ''}`}
+        subtitle="Preserves existing farmer ID, code, purchase history, invoices, cycles & balances."
+      >
+        <form onSubmit={handleEditSave} className="space-y-3">
+          {editError && <ErpErrorBanner message={editError} onDismiss={() => setEditError(null)} />}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div>
+              <label className="font-bold text-slate-700">Farmer / Customer Name *</label>
+              <input required value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div>
+              <label className="font-bold text-slate-700">Primary Mobile Number *</label>
+              <input required value={editForm.phoneNumber} onChange={(e) => setEditForm({ ...editForm, phoneNumber: e.target.value })} className="erp-input mt-1 font-mono" />
+            </div>
+            <div>
+              <label className="font-bold text-slate-700">Alternate Mobile Number</label>
+              <input value={editForm.alternatePhone} onChange={(e) => setEditForm({ ...editForm, alternatePhone: e.target.value })} className="erp-input mt-1 font-mono" />
+            </div>
+            <div>
+              <label className="font-bold text-slate-700">WhatsApp Mobile Number</label>
+              <input value={editForm.whatsappNumber} onChange={(e) => setEditForm({ ...editForm, whatsappNumber: e.target.value })} className="erp-input mt-1 font-mono" />
+            </div>
+            <div>
+              <label className="font-bold text-slate-700">Village</label>
+              <input value={editForm.village} onChange={(e) => setEditForm({ ...editForm, village: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div>
+              <label className="font-bold text-slate-700">District</label>
+              <input value={editForm.district} onChange={(e) => setEditForm({ ...editForm, district: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="font-bold text-slate-700">Address / Landmark</label>
+              <input value={editForm.address} onChange={(e) => setEditForm({ ...editForm, address: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                <input type="checkbox" checked={editForm.whatsappOptIn} onChange={(e) => setEditForm({ ...editForm, whatsappOptIn: e.target.checked })} />
+                WhatsApp Invoices &amp; Reminders Consent Enabled
+              </label>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="font-bold text-slate-700">Notes</label>
+              <textarea rows={2} value={editForm.notes} onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="font-bold text-slate-700">Edit Reason (Audit History)</label>
+              <input value={editForm.reason} onChange={(e) => setEditForm({ ...editForm, reason: e.target.value })} placeholder="e.g., Customer updated primary mobile number" className="erp-input mt-1" />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+            <button type="button" onClick={() => setEditOpen(false)} className="erp-btn-secondary">Cancel</button>
+            <button type="submit" disabled={saving} className="erp-btn-primary">Save Farmer Changes</button>
           </div>
         </form>
       </ErpModal>

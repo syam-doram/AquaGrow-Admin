@@ -7,6 +7,15 @@ import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
 import { formatErpError, formatINR, formatINRFromPair, generateIdempotencyKey } from '../utils/formatters';
 import { computeProductPricingPreview } from '../utils/productPricing';
 import {
+  ALLOWED_BASE_STOCK_UNITS,
+  baseQtyToPackages,
+  computeBaseUnitsPerPackage,
+  isValidStockUnit,
+  normalizePackageType,
+  pluralizePackageType,
+  validateProductUnitConfig,
+} from '../utils/packageConversion';
+import {
   ErpEmptyState,
   ErpErrorBanner,
   ErpLoadingState,
@@ -404,7 +413,21 @@ export const ErpProductsPage: React.FC = () => {
                           <td className="text-xs">
                             <p className="font-semibold">{p.company || '—'} · <span className="text-slate-500 font-normal">{p.category}</span></p>
                             <p className="text-[11px] text-slate-600">
-                              <span className="font-bold">{p.stockQuantity ?? 0} {p.baseStockUnit}</span> · {pkgName} ({p.packSize || 1} {p.unit || p.baseStockUnit}){p.allowLooseSale ? ' · Loose OK' : ''}
+                              {(() => {
+                                const uInfo = validateProductUnitConfig(p);
+                                const factor = computeBaseUnitsPerPackage(p);
+                                const pkgs = baseQtyToPackages(p.stockQuantity ?? 0, factor);
+                                const effUnit = uInfo.effectiveBaseUnit || p.baseStockUnit || p.unit || '';
+                                return (
+                                  <>
+                                    <span className="font-bold">
+                                      {pkgs} {pluralizePackageType(pkgName, pkgs)}
+                                    </span>{' '}
+                                    ({p.stockQuantity ?? 0} {effUnit}) · {pkgName} ({p.packSize || 1} {uInfo.effectivePackUnit || effUnit})
+                                    {p.allowLooseSale ? ' · Loose OK' : ''}
+                                  </>
+                                );
+                              })()}
                             </p>
                           </td>
                           <td className="text-right font-semibold text-xs">
@@ -489,8 +512,11 @@ export const ErpProductsPage: React.FC = () => {
                               </Link>
                             )}
                             {Array.isArray(p.adminReviewFlags) && p.adminReviewFlags.length > 0 && (
-                              <p className="text-[10px] text-amber-800 max-w-[160px] truncate" title={p.adminReviewFlags.join(', ')}>
-                                {p.adminReviewFlags.join(', ')}
+                              <p
+                                className="text-[10px] text-amber-800 max-w-[190px] truncate"
+                                title={p.primaryErrorMessage || p.unitConfigReason || p.adminReviewFlags.join(', ')}
+                              >
+                                {p.unitConfigReason || p.primaryErrorMessage || p.adminReviewFlags.join(', ')}
                               </p>
                             )}
                           </td>
@@ -592,7 +618,38 @@ export const ErpProductsPage: React.FC = () => {
             </div>
             <div>
               <label className="text-xs font-bold text-slate-700">Base Stock Unit *</label>
-              <input required value={form.baseStockUnit} onChange={(e) => setForm({ ...form, baseStockUnit: e.target.value })} placeholder="kg / g / L / ml / pcs / bag" className="erp-input mt-1" />
+              <select
+                required
+                value={form.baseStockUnit}
+                onChange={(e) => setForm({ ...form, baseStockUnit: e.target.value })}
+                className={`erp-input mt-1 ${!isValidStockUnit(form.baseStockUnit) ? 'border-rose-500 bg-rose-50 text-rose-900 font-bold' : ''}`}
+              >
+                {!isValidStockUnit(form.baseStockUnit) && (
+                  <option value={form.baseStockUnit}>
+                    Invalid current: &quot;{form.baseStockUnit || 'empty'}&quot; (Select valid unit below)
+                  </option>
+                )}
+                {ALLOWED_BASE_STOCK_UNITS.map((u) => (
+                  <option key={u} value={u}>{u}</option>
+                ))}
+              </select>
+              {!isValidStockUnit(form.baseStockUnit) && (
+                <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-rose-700 font-semibold">
+                  <span>Legacy invalid unit (&quot;{form.baseStockUnit}&quot;) blocks billing.</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm({
+                        ...form,
+                        baseStockUnit: validateProductUnitConfig(form).suggestedBaseStockUnit || 'kg',
+                      })
+                    }
+                    className="underline text-blue-700 cursor-pointer"
+                  >
+                    Use {validateProductUnitConfig(form).suggestedBaseStockUnit || 'kg'}
+                  </button>
+                </div>
+              )}
             </div>
             <div>
               <label className="text-xs font-bold text-slate-700">Subcategory</label>
