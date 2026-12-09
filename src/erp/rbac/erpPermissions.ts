@@ -272,8 +272,8 @@ export const ERP_ROUTE_RULES: ErpNavRule[] = [
 ];
 
 export function normalizeRoleKey(role?: string | null, backendRole?: string | null): string {
-  const raw = (role || backendRole || '').trim().toLowerCase();
-  if (raw === 'admin') return 'super_admin';
+  const raw = (role || backendRole || '').trim().toLowerCase().replace(/\s+/g, '_');
+  if (raw === 'admin' || raw === 'superadmin') return 'super_admin';
   return raw;
 }
 

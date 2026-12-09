@@ -602,15 +602,24 @@ test('Admin computeAdminCartPreview reconciles exclusive/inclusive rates, pro-ra
   assert.equal(canAccessErpRule('billing_staff', discRule!), false);
 });
 
-test('Phase 4B WhatsApp Cloud Management route & bilingual nav labels enforce RBAC cleanly', () => {
+test('Phase 4B WhatsApp Management route, sidebar navigation & bilingual labels enforce RBAC cleanly', () => {
   const waRule = ERP_ROUTE_RULES.find((r) => r.path === '/erp/whatsapp');
   assert.ok(waRule, '/erp/whatsapp ERP route rule must exist');
+  assert.equal(canAccessErpRule('super_admin', waRule!), true);
+  assert.equal(canAccessErpRule('Super Admin', waRule!), true);
+  assert.equal(canAccessErpRule('superadmin', waRule!), true);
+  assert.equal(canAccessErpRule('admin', waRule!), true);
   assert.equal(canAccessErpRule('owner', waRule!), true);
+  assert.equal(canAccessErpRule('shop_admin', waRule!), true);
   assert.equal(canAccessErpRule('sales_admin', waRule!), true);
   assert.equal(canAccessErpRule('operations_admin', waRule!), true);
   assert.equal(canAccessErpRule('billing_staff', waRule!), false);
   assert.equal(canAccessErpRule('inventory_clerk', waRule!), false);
+  assert.equal(canAccessErpRule('finance_admin', waRule!), false);
 
-  assert.equal(translateErpLabel('en', 'nav.whatsapp'), 'WhatsApp Cloud & Alerts');
-  assert.equal(translateErpLabel('te', 'nav.whatsapp'), 'వాట్సాప్ క్లౌడ్ & అలర్ట్‌లు');
+  assert.equal(translateErpLabel('en', 'nav.whatsapp'), 'WhatsApp Management');
+  assert.equal(translateErpLabel('te', 'nav.whatsapp'), 'వాట్సాప్ మేనేజ్‌మెంట్');
+
+  const layoutSrc = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'components', 'Layout.tsx'), 'utf8');
+  assert.match(layoutSrc, /label:\s*['"]WhatsApp Management['"]\s*,\s*path:\s*['"]\/erp\/whatsapp['"]/);
 });

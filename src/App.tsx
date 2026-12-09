@@ -199,7 +199,7 @@ const App = () => {
 
         {/* ── Existing Shop Order & WhatsApp Legacy Tools ────────────────────── */}
         <Route path="/whatsapp"
-          element={<RoleRoute roles={ERP_ROLES}><Layout><WhatsAppManagement /></Layout></RoleRoute>} />
+          element={<RoleRoute roles={ERP_ROLES}><Layout><div className="bg-zinc-950 text-zinc-100 rounded-2xl p-5 shadow-sm"><WhatsAppManagement /></div></Layout></RoleRoute>} />
         <Route path="/shop-orders"
           element={<RoleRoute roles={ERP_ROLES}><Layout><FarmerOrders /></Layout></RoleRoute>} />
 

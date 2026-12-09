@@ -1265,8 +1265,8 @@ const WhatsAppManagement: React.FC = () => {
             <Smartphone size={18} className="text-emerald-400" />
           </div>
           <div>
-            <h1 className="text-lg font-bold text-zinc-100">WhatsApp Cloud Management</h1>
-            <p className="text-xs text-zinc-500">Invoice PDF dispatch tracking, templates, webhook readiness &amp; automation</p>
+            <h1 className="text-lg font-bold text-zinc-100">WhatsApp Management</h1>
+            <p className="text-xs text-zinc-500">Meta WhatsApp Cloud API · Invoice PDF dispatch tracking, templates &amp; webhook readiness</p>
           </div>
         </div>
       </div>

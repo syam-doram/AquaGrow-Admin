@@ -353,6 +353,9 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
       label: 'Shop ERP Workspace', emoji: '🏪',
       items: [
         { icon: Building2, label: 'Kakatiya Aqua Needs ERP', path: '/erp/dashboard', accent: 'text-blue-400' },
+        ...(canSee(['owner', 'super_admin', 'shop_admin', 'sales_admin', 'operations_admin'])
+          ? [{ icon: MessageSquare, label: 'WhatsApp Management', path: '/erp/whatsapp', accent: 'text-emerald-400' }]
+          : []),
       ],
     }] : []),
     {
