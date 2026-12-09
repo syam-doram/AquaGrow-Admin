@@ -286,6 +286,18 @@ export const shopErpApi = {
     erpGet<any>(`/shop/sales${buildQs(params)}`),
   getSale: (id: string) => erpGet<any>(`/shop/sales/${id}`),
   getSalePrint: (id: string) => erpGet<any>(`/shop/sales/${id}/print`),
+  getSalePdfBlob: async (id: string): Promise<Blob> => {
+    const token = getAdminToken();
+    const res = await fetch(buildApiUrl(`/shop/sales/${id}/pdf?download=1`, BASE_URL), {
+      method: 'GET',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+      throw new ApiError(res.status, (err as any).error || (err as any).message || `PDF download failed: ${res.status}`);
+    }
+    return res.blob();
+  },
   createSale: (body: any, idempotencyKey?: string) => erpMutate<any>('/shop/sales', 'POST', body, idempotencyKey),
   acknowledgeSale: (id: string, body: any) => erpMutate<any>(`/shop/sales/${id}/acknowledge`, 'POST', body),
   recordInvoicePayment: (id: string, body: any, idempotencyKey?: string) =>
