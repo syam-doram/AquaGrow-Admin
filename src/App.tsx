@@ -176,6 +176,7 @@ const App = () => {
         <Route path="/erp/attendance" element={<ErpRoute rule={{ requiredPermissions: ['attendance:view'] }}><ErpAttendancePage /></ErpRoute>} />
         <Route path="/erp/payroll" element={<ErpRoute rule={{ requiredPermissions: ['payroll:view'], requireFinancial: true }}><ErpPayrollPage /></ErpRoute>} />
         <Route path="/erp/staff" element={<ErpRoute rule={{ requiredPermissions: ['staff:manage', 'audit:view'], requireAny: true }}><ErpStaffPage /></ErpRoute>} />
+        <Route path="/erp/whatsapp" element={<ErpRoute rule={{ requiredPermissions: ['whatsapp:manage'] }}><div className="bg-zinc-950 text-zinc-100 rounded-2xl p-5 shadow-sm"><WhatsAppManagement /></div></ErpRoute>} />
         <Route path="/erp/discount-settings" element={<ErpRoute rule={{ requiredPermissions: ['sales:discount:override', 'products:pricing:manage', 'roles:manage'], requireAny: true }}><ErpDiscountSettingsPage /></ErpRoute>} />
         <Route path="/erp/reports" element={<ErpRoute rule={{ requiredPermissions: ['finance:reports:view', 'purchases:rates:view', 'finance:profit:view'], requireAny: true }}><ErpReportsPage /></ErpRoute>} />
 

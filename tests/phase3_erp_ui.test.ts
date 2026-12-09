@@ -601,3 +601,16 @@ test('Admin computeAdminCartPreview reconciles exclusive/inclusive rates, pro-ra
   assert.equal(canAccessErpRule('owner', discRule!), true);
   assert.equal(canAccessErpRule('billing_staff', discRule!), false);
 });
+
+test('Phase 4B WhatsApp Cloud Management route & bilingual nav labels enforce RBAC cleanly', () => {
+  const waRule = ERP_ROUTE_RULES.find((r) => r.path === '/erp/whatsapp');
+  assert.ok(waRule, '/erp/whatsapp ERP route rule must exist');
+  assert.equal(canAccessErpRule('owner', waRule!), true);
+  assert.equal(canAccessErpRule('sales_admin', waRule!), true);
+  assert.equal(canAccessErpRule('operations_admin', waRule!), true);
+  assert.equal(canAccessErpRule('billing_staff', waRule!), false);
+  assert.equal(canAccessErpRule('inventory_clerk', waRule!), false);
+
+  assert.equal(translateErpLabel('en', 'nav.whatsapp'), 'WhatsApp Cloud & Alerts');
+  assert.equal(translateErpLabel('te', 'nav.whatsapp'), 'వాట్సాప్ క్లౌడ్ & అలర్ట్‌లు');
+});

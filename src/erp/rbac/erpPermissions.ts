@@ -267,6 +267,7 @@ export const ERP_ROUTE_RULES: ErpNavRule[] = [
   { path: '/erp/attendance', labelKey: 'nav.attendance', section: 'operations', requiredPermissions: ['attendance:view'] },
   { path: '/erp/payroll', labelKey: 'nav.payroll', section: 'operations', requiredPermissions: ['payroll:view'], requireFinancial: true },
   { path: '/erp/staff', labelKey: 'nav.staffClosing', section: 'operations', requiredPermissions: ['staff:manage', 'audit:view'], requireAny: true },
+  { path: '/erp/whatsapp', labelKey: 'nav.whatsapp', section: 'operations', requiredPermissions: ['whatsapp:manage'] },
   { path: '/erp/reports', labelKey: 'nav.reports', section: 'analytics', requiredPermissions: ['finance:reports:view', 'purchases:rates:view', 'finance:profit:view'], requireAny: true },
 ];
 

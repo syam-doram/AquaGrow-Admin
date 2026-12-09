@@ -17,6 +17,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageCircle,
   Package,
   Percent,
   Receipt,
@@ -67,6 +68,7 @@ const ICON_BY_PATH: Record<string, React.FC<{ size?: number; className?: string 
   '/erp/attendance': Clock,
   '/erp/payroll': Banknote,
   '/erp/staff': UserCog,
+  '/erp/whatsapp': MessageCircle,
   '/erp/reports': BarChart3,
 };
 
