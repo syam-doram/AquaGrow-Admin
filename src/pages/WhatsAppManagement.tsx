@@ -21,10 +21,11 @@ import {
   MessageCircle, RefreshCw, AlertTriangle, CheckCircle2, Clock,
   X, Plus, Search, ChevronDown, Loader2, Bell, FileText,
   Send, XCircle, RotateCcw, Eye, Settings, ToggleLeft, ToggleRight,
-  Smartphone, Calendar, TrendingUp, ShieldCheck, ShieldAlert, CheckCheck, FileCheck2,
+  Smartphone, Calendar, TrendingUp, ShieldCheck, ShieldAlert, CheckCheck, FileCheck2, Activity, Lock, Server,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { apiFetch } from '../services/aquagrowApi';
+import { useAuth } from '../context/AuthContext';
 
 type MsgStatus =
   | 'queued'
@@ -43,8 +44,8 @@ type MsgStatus =
 type TemplateType = 'invoice' | 'expiry_alert' | 'custom' | 'credit_reminder' | 'payment_confirmation';
 type TemplateCategory = 'UTILITY' | 'MARKETING' | 'AUTHENTICATION';
 type TemplateHeaderFormat = 'NONE' | 'TEXT' | 'DOCUMENT';
-type MetaApprovalStatus = 'local_draft' | 'pending_meta_review' | 'approved' | 'rejected';
-type ActiveTab = 'messages' | 'templates' | 'alerts';
+type MetaApprovalStatus = 'local_draft' | 'pending_meta_review' | 'pending' | 'approved' | 'rejected';
+type ActiveTab = 'diagnostics' | 'messages' | 'templates' | 'alerts';
 
 interface StatusTimelineItem {
   status: string;
@@ -99,6 +100,9 @@ interface AlertSettings {
   utilityTemplateName: string;
   utilityTemplateLanguage: string;
   utilityTemplateApproved: boolean;
+  metaTemplateStatus?: string;
+  metaTokenStatus?: string;
+  metaLastCheckedAt?: string | null;
   useDocumentCswFallback: boolean;
   expiryAlerts: {
     enabled: boolean;
@@ -134,13 +138,109 @@ interface WAConfigure {
   configured: boolean;
   provider?: string;
   providerName?: string;
-  status?: string;
+  status?: 'not_configured' | 'configured_not_checked' | 'verified' | 'auth_failed' | string;
+  metaTokenStatus?: 'unconfigured' | 'not_checked' | 'verified' | 'auth_failed' | string;
+  metaLastCheckedAt?: string | null;
+  metaTemplateVerifiedApproved?: boolean;
+  metaTemplateStatus?: string;
+  isSandboxPhoneId?: boolean;
+  isSandboxWabaId?: boolean;
   graphVersion?: string;
   phoneNumberIdMasked?: string;
   wabaIdMasked?: string;
   webhookVerifyTokenConfigured?: boolean;
   webhookAppSecretConfigured?: boolean;
   defaultTemplateConfigured?: boolean;
+}
+
+interface MetaAvailableTemplate {
+  name: string;
+  language: string;
+  status: string;
+  category: string;
+  headerFormat: string;
+  hasDocumentHeader: boolean;
+  bodyParamCount: number;
+  bodyPreview?: string;
+  rejectedReason?: string;
+  invoicePayloadCompatible: boolean;
+}
+
+interface MetaDiagnosticsResult {
+  checkedAt: string;
+  overallStatus: 'unconfigured' | 'verified' | 'auth_failed' | 'partial_error' | string;
+  sandboxPolicyEligible?: boolean;
+  config?: WAConfigure;
+  checks: {
+    token: {
+      status: string;
+      valid: boolean;
+      tokenOwnerName?: string | null;
+      appName?: string;
+      appIdMasked?: string | null;
+      expiresAt?: string | null;
+      expiresNever?: boolean | null;
+      note?: string;
+      metaErrorCode?: string;
+      message?: string;
+      actionableHint?: string;
+    };
+    phoneNumber: {
+      status: string;
+      ok: boolean;
+      phoneNumberIdMasked?: string | null;
+      isSandboxPhoneId?: boolean;
+      displayPhoneNumber?: string | null;
+      verifiedName?: string | null;
+      qualityRating?: string | null;
+      accountMode?: string | null;
+      codeVerificationStatus?: string | null;
+      metaErrorCode?: string;
+      message?: string;
+      actionableHint?: string;
+    };
+    waba: {
+      status: string;
+      ok: boolean;
+      wabaIdMasked?: string | null;
+      isSandboxWabaId?: boolean;
+      name?: string | null;
+      currency?: string | null;
+      accountReviewStatus?: string | null;
+      metaErrorCode?: string;
+      message?: string;
+      actionableHint?: string;
+    };
+    webhookSubscription: {
+      status: string;
+      subscribed: boolean;
+      subscribedCount?: number;
+      apps?: Array<{ name?: string; idMasked?: string | null }>;
+      webhookVerifyTokenConfigured?: boolean;
+      webhookAppSecretConfigured?: boolean;
+      metaErrorCode?: string;
+      message?: string;
+      actionableHint?: string;
+    };
+    template: {
+      status: string;
+      name: string;
+      language?: string;
+      requestedLanguage?: string;
+      category?: string;
+      approved: boolean;
+      headerFormat?: string;
+      hasDocumentHeader: boolean;
+      bodyParamCount: number;
+      expectedInvoiceBodyParams: number;
+      invoicePayloadCompatible: boolean;
+      compatibilityMessage?: string;
+      rejectedReason?: string;
+      metaErrorCode?: string;
+      actionableHint?: string;
+    };
+  };
+  availableTemplates: MetaAvailableTemplate[];
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -496,19 +596,9 @@ const AddTemplateModal = ({
             </div>
 
             <div>
-              <label className="block text-xs text-zinc-400 mb-1.5 font-medium">Meta Approval Status</label>
-              <div className="relative">
-                <select
-                  value={form.metaApprovalStatus}
-                  onChange={e => setForm(f => ({ ...f, metaApprovalStatus: e.target.value as MetaApprovalStatus }))}
-                  className="w-full bg-zinc-800/60 border border-white/8 rounded-xl px-3 py-2 text-sm text-zinc-200 focus:outline-none focus:border-blue-500/50 appearance-none pr-8"
-                >
-                  <option value="local_draft">Local Draft</option>
-                  <option value="pending_meta_review">Submitted to Meta Review</option>
-                  <option value="approved">Approved in Meta Business Manager</option>
-                  <option value="rejected">Rejected</option>
-                </select>
-                <ChevronDown size={12} className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 pointer-events-none" />
+              <label className="block text-xs text-zinc-400 mb-1.5 font-medium">Initial Record Status</label>
+              <div className="px-3 py-2 bg-zinc-800/40 border border-white/8 rounded-xl text-xs text-zinc-400">
+                Local Draft (Meta approval status is synced strictly from Meta Cloud API in Diagnostics)
               </div>
             </div>
 
@@ -771,10 +861,438 @@ const MessagesTab = () => {
   );
 };
 
+// ─── Tab: Meta API Diagnostics & Sandbox Test ─────────────────────────────────
+const DiagnosticsTab = ({ onSynced }: { onSynced: () => void }) => {
+  const [diag, setDiag] = useState<MetaDiagnosticsResult | null>(null);
+  const [loadingDiag, setLoadingDiag] = useState(false);
+  const [diagError, setDiagError] = useState('');
+  const [templateInput, setTemplateInput] = useState('kakatiya_invoice_utility');
+
+  const [selectedTestTpl, setSelectedTestTpl] = useState('');
+  const [confirmSandboxSend, setConfirmSandboxSend] = useState(false);
+  const [sendingTest, setSendingTest] = useState(false);
+  const [testError, setTestError] = useState('');
+  const [testResult, setTestResult] = useState<any>(null);
+  const [sandboxLogs, setSandboxLogs] = useState<WAMessage[]>([]);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+
+  const loadSandboxLogs = useCallback(async () => {
+    setLoadingLogs(true);
+    try {
+      const data = await apiFetch<WAMessage[]>('/whatsapp/messages?farmerId=SANDBOX_TEST&limit=10');
+      setSandboxLogs(Array.isArray(data) ? data : []);
+    } catch {
+      // handled quietly if not yet permitted
+    } finally {
+      setLoadingLogs(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadSandboxLogs();
+  }, [loadSandboxLogs]);
+
+  const runDiagnostics = async (customTpl?: string) => {
+    setLoadingDiag(true);
+    setDiagError('');
+    try {
+      const q = customTpl ?? templateInput.trim();
+      const params = q ? `?templateName=${encodeURIComponent(q)}` : '';
+      const res = await apiFetch<MetaDiagnosticsResult>(`/whatsapp/meta/diagnostics${params}`);
+      setDiag(res);
+      const approvedList = (res.availableTemplates || []).filter(t => t.status === 'APPROVED');
+      if (approvedList.length > 0 && !approvedList.some(t => `${t.name}::${t.language}` === selectedTestTpl)) {
+        const preferred =
+          approvedList.find(t => t.name === (q || 'kakatiya_invoice_utility')) ||
+          approvedList.find(t => t.name === 'hello_world') ||
+          approvedList[0];
+        setSelectedTestTpl(`${preferred.name}::${preferred.language}`);
+      }
+      onSynced();
+    } catch (e: any) {
+      setDiagError(e?.message || 'Failed to check Meta Graph API diagnostics');
+    } finally {
+      setLoadingDiag(false);
+    }
+  };
+
+  const approvedTemplates = (diag?.availableTemplates || []).filter(t => t.status === 'APPROVED');
+  const latestSandbox = sandboxLogs[0] || null;
+
+  const handleSendSandboxTest = async () => {
+    setTestError('');
+    setTestResult(null);
+    if (!selectedTestTpl) {
+      setTestError('Select an APPROVED Meta template first.');
+      return;
+    }
+    const [tplName, tplLang] = selectedTestTpl.split('::');
+    setSendingTest(true);
+    try {
+      const res = await apiFetch<any>('/whatsapp/meta/sandbox-test', {
+        method: 'POST',
+        body: JSON.stringify({
+          recipient: '+917382279533',
+          templateName: tplName,
+          templateLanguage: tplLang,
+          confirmSandboxSend,
+          idempotencyKey: `ui-sb-${tplName}-${Date.now()}`,
+        }),
+      });
+      setTestResult(res);
+      setConfirmSandboxSend(false);
+      await loadSandboxLogs();
+    } catch (e: any) {
+      setTestError(e?.message || 'Sandbox test dispatch failed');
+    } finally {
+      setSendingTest(false);
+    }
+  };
+
+  const indicatorCls = (okState: 'verified' | 'failed' | 'warn' | 'idle') =>
+    okState === 'verified'
+      ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+      : okState === 'failed'
+        ? 'bg-red-500/10 border-red-500/25 text-red-300'
+        : okState === 'warn'
+          ? 'bg-amber-500/10 border-amber-500/25 text-amber-300'
+          : 'bg-zinc-900/60 border-white/8 text-zinc-400';
+
+  return (
+    <div className="space-y-5">
+      {/* Control Header */}
+      <div className="bg-zinc-900/60 backdrop-blur-xl border border-white/8 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-1">
+          <h4 className="font-bold text-zinc-100 flex items-center gap-2">
+            <Activity size={16} className="text-emerald-400" /> Live Meta Graph API Diagnostics
+          </h4>
+          <p className="text-xs text-zinc-400">
+            Validates Render environment credentials directly against Meta Graph API without exposing secrets.
+          </p>
+          {diag?.checkedAt && (
+            <p className="text-[11px] text-zinc-500">Last Checked: {fmtDateTime(diag.checkedAt)}</p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <input
+            type="text"
+            value={templateInput}
+            onChange={e => setTemplateInput(e.target.value)}
+            placeholder="kakatiya_invoice_utility"
+            className="bg-zinc-800/60 border border-white/10 rounded-xl px-3 py-2 text-xs font-mono text-zinc-200 focus:outline-none focus:border-blue-500/50"
+          />
+          <button
+            type="button"
+            disabled={loadingDiag}
+            onClick={() => runDiagnostics()}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl transition disabled:opacity-50"
+          >
+            {loadingDiag ? <Spinner /> : <ShieldCheck size={14} />} Check Meta Connection
+          </button>
+          <button
+            type="button"
+            disabled={loadingDiag}
+            onClick={() => runDiagnostics(templateInput.trim())}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-300 rounded-xl transition disabled:opacity-50"
+          >
+            <RefreshCw size={13} className={loadingDiag ? 'animate-spin' : ''} /> Refresh Template Status
+          </button>
+        </div>
+      </div>
+
+      {diagError && (
+        <div className="p-3 bg-red-500/10 border border-red-500/25 rounded-xl text-xs text-red-300 flex items-center gap-2">
+          <AlertTriangle size={14} /> {diagError}
+        </div>
+      )}
+
+      {!diag && !loadingDiag && (
+        <div className="bg-zinc-900/50 border border-white/8 rounded-2xl p-8 text-center space-y-2">
+          <Server size={32} className="text-zinc-600 mx-auto" />
+          <p className="text-sm font-semibold text-zinc-300">Meta Connection Not Checked in This View</p>
+          <p className="text-xs text-zinc-500 max-w-lg mx-auto">
+            Click <strong>Check Meta Connection</strong> to validate System User token, Test Phone ID, WABA access, webhook subscription, and Meta approval status for <code className="text-zinc-300">{templateInput}</code>.
+          </p>
+        </div>
+      )}
+
+      {diag && (
+        <>
+          {/* 5 Individual Status Indicators */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {/* Token */}
+            <div className={`p-4 rounded-2xl border space-y-1.5 ${indicatorCls(diag.checks.token.valid ? 'verified' : diag.checks.token.status === 'unconfigured' ? 'warn' : 'failed')}`}>
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider">1. System User Token</span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-black/25">{diag.checks.token.status}</span>
+              </div>
+              <p className="text-sm font-semibold text-zinc-100">
+                {diag.checks.token.valid ? `Valid (${diag.checks.token.tokenOwnerName || 'System User'})` : 'Authentication Failed'}
+              </p>
+              {diag.checks.token.appName && (
+                <p className="text-[11px] opacity-80">App: {diag.checks.token.appName} ({diag.checks.token.appIdMasked})</p>
+              )}
+              {diag.checks.token.metaErrorCode && (
+                <p className="text-[11px] font-mono">Meta #{diag.checks.token.metaErrorCode}: {diag.checks.token.message}</p>
+              )}
+              {(diag.checks.token.actionableHint || diag.checks.token.note) && (
+                <p className="text-[11px] opacity-80">{diag.checks.token.actionableHint || diag.checks.token.note}</p>
+              )}
+            </div>
+
+            {/* Phone Number ID */}
+            <div className={`p-4 rounded-2xl border space-y-1.5 ${indicatorCls(diag.checks.phoneNumber.ok ? 'verified' : 'failed')}`}>
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider">2. Phone Number ID</span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-black/25">
+                  {diag.checks.phoneNumber.ok ? 'Verified' : 'Error'}
+                </span>
+              </div>
+              <p className="text-sm font-semibold text-zinc-100">
+                {diag.checks.phoneNumber.displayPhoneNumber || diag.checks.phoneNumber.phoneNumberIdMasked || 'Unconfigured'}
+              </p>
+              <p className="text-[11px] opacity-80">
+                {diag.checks.phoneNumber.ok
+                  ? `${diag.checks.phoneNumber.verifiedName || 'Phone'} · ${diag.checks.phoneNumber.accountMode || 'LIVE'} · Quality: ${diag.checks.phoneNumber.qualityRating || 'N/A'}`
+                  : diag.checks.phoneNumber.actionableHint || diag.checks.phoneNumber.message}
+              </p>
+              {diag.checks.phoneNumber.metaErrorCode && (
+                <p className="text-[11px] font-mono">Meta #{diag.checks.phoneNumber.metaErrorCode}</p>
+              )}
+            </div>
+
+            {/* WABA */}
+            <div className={`p-4 rounded-2xl border space-y-1.5 ${indicatorCls(diag.checks.waba.ok ? 'verified' : 'failed')}`}>
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider">3. WABA Access</span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-black/25">
+                  {diag.checks.waba.ok ? 'Verified' : diag.checks.waba.status}
+                </span>
+              </div>
+              <p className="text-sm font-semibold text-zinc-100">
+                {diag.checks.waba.name || diag.checks.waba.wabaIdMasked || 'Missing WABA ID'}
+              </p>
+              <p className="text-[11px] opacity-80">
+                {diag.checks.waba.ok
+                  ? `Review: ${diag.checks.waba.accountReviewStatus || 'N/A'} · Currency: ${diag.checks.waba.currency || 'N/A'}`
+                  : diag.checks.waba.actionableHint || diag.checks.waba.message}
+              </p>
+            </div>
+
+            {/* Webhook Subscription */}
+            <div className={`p-4 rounded-2xl border space-y-1.5 ${indicatorCls(diag.checks.webhookSubscription.subscribed ? 'verified' : 'warn')}`}>
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider">4. WABA Webhook Subscription</span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-black/25">
+                  {diag.checks.webhookSubscription.subscribed ? 'Subscribed' : diag.checks.webhookSubscription.status}
+                </span>
+              </div>
+              <p className="text-sm font-semibold text-zinc-100">
+                {diag.checks.webhookSubscription.subscribed
+                  ? `${diag.checks.webhookSubscription.subscribedCount || 1} Subscribed Meta App`
+                  : 'Not Subscribed Yet'}
+              </p>
+              <p className="text-[11px] opacity-80">
+                HMAC Secret: {diag.checks.webhookSubscription.webhookAppSecretConfigured ? 'Configured' : 'Missing'} · Verify Token: {diag.checks.webhookSubscription.webhookVerifyTokenConfigured ? 'Configured' : 'Missing'}
+              </p>
+              {diag.checks.webhookSubscription.actionableHint && (
+                <p className="text-[11px] opacity-90">{diag.checks.webhookSubscription.actionableHint}</p>
+              )}
+            </div>
+
+            {/* Invoice Utility Template Compatibility */}
+            <div className={`p-4 rounded-2xl border space-y-1.5 md:col-span-2 ${indicatorCls(diag.checks.template.approved && diag.checks.template.invoicePayloadCompatible ? 'verified' : diag.checks.template.status === 'PENDING' ? 'warn' : 'failed')}`}>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-xs font-bold uppercase tracking-wider">5. Invoice Template Verification ({diag.checks.template.name})</span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-black/25">
+                  Meta Status: {diag.checks.template.status}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-3 text-xs text-zinc-200">
+                <span>Language: <strong>{diag.checks.template.language || diag.checks.template.requestedLanguage}</strong></span>
+                <span>Category: <strong>{diag.checks.template.category || 'N/A'}</strong></span>
+                <span>Header: <strong>{diag.checks.template.headerFormat || 'NONE'}</strong></span>
+                <span>Body Variables: <strong>{diag.checks.template.bodyParamCount} / {diag.checks.template.expectedInvoiceBodyParams}</strong></span>
+                <span>Invoice Compatible: <strong>{diag.checks.template.invoicePayloadCompatible ? 'Yes' : 'No'}</strong></span>
+              </div>
+              <p className="text-[11px] opacity-90">
+                {diag.checks.template.compatibilityMessage}
+                {diag.checks.template.rejectedReason ? ` (Meta Reason: ${diag.checks.template.rejectedReason})` : ''}
+              </p>
+            </div>
+          </div>
+
+          {/* Available WABA Templates List */}
+          <div className="bg-zinc-900/60 border border-white/8 rounded-2xl p-4 space-y-2.5">
+            <h5 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+              Live Templates Found in WABA ({diag.availableTemplates.length})
+            </h5>
+            {diag.availableTemplates.length === 0 ? (
+              <p className="text-xs text-zinc-500">No templates returned from Meta WABA.</p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {diag.availableTemplates.map(tpl => (
+                  <div key={`${tpl.name}-${tpl.language}`} className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-zinc-800/50 border border-white/6 text-xs">
+                    <div>
+                      <p className="font-semibold text-zinc-200">{tpl.name} <span className="text-zinc-500">({tpl.language})</span></p>
+                      <p className="text-[10px] text-zinc-400 font-mono">
+                        {tpl.category} · Header: {tpl.headerFormat} · Params: {tpl.bodyParamCount}
+                      </p>
+                    </div>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                      tpl.status === 'APPROVED'
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                    }`}>
+                      {tpl.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* Isolated Sandbox Test Message Panel */}
+      <div className="bg-zinc-900/60 backdrop-blur-xl border border-white/8 rounded-2xl p-5 space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-3">
+          <div>
+            <h4 className="font-bold text-zinc-100 flex items-center gap-2">
+              <Lock size={15} className="text-blue-400" /> Sandbox Test Message (+917382279533 Only)
+            </h4>
+            <p className="text-xs text-zinc-500">
+              Restricted strictly to Sandbox Phone ID 1492104770655248, WABA 4793462374314104, approved Meta templates, and owner test recipient +917382279533. Never reads or sends farmer invoices.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={loadSandboxLogs}
+            disabled={loadingLogs}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-zinc-300 hover:bg-white/5 border border-white/10 rounded-xl"
+          >
+            <RefreshCw size={12} className={loadingLogs ? 'animate-spin' : ''} /> Refresh Delivery Timeline
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs text-zinc-400 mb-1.5">Verified Test Recipient</label>
+            <input
+              type="text"
+              readOnly
+              value="+917382279533"
+              className="w-full bg-zinc-800/40 border border-white/8 rounded-xl px-3 py-2 text-sm font-mono text-zinc-300"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs text-zinc-400 mb-1.5">Approved Meta Template</label>
+            <select
+              value={selectedTestTpl}
+              onChange={e => setSelectedTestTpl(e.target.value)}
+              className="w-full bg-zinc-800/60 border border-white/8 rounded-xl px-3 py-2 text-sm text-zinc-200 focus:outline-none"
+            >
+              {approvedTemplates.length === 0 ? (
+                <option value="">— Run Check Meta Connection first —</option>
+              ) : (
+                approvedTemplates.map(t => (
+                  <option key={`${t.name}::${t.language}`} value={`${t.name}::${t.language}`}>
+                    {t.name} ({t.language} · {t.headerFormat} · {t.bodyParamCount} params)
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+        </div>
+
+        <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={confirmSandboxSend}
+            onChange={e => setConfirmSandboxSend(e.target.checked)}
+            className="mt-0.5 accent-emerald-500 w-4 h-4"
+          />
+          <span>
+            I confirm sending one isolated Sandbox test template message to verified test recipient <strong>+917382279533</strong> using Sandbox Test Phone ID 1492104770655248.
+          </span>
+        </label>
+
+        {testError && (
+          <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-xs text-red-300 flex items-center gap-2">
+            <AlertTriangle size={13} /> {testError}
+          </div>
+        )}
+
+        {testResult && (
+          <div className="p-3 bg-emerald-500/10 border border-emerald-500/25 rounded-xl text-xs text-emerald-200 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <strong>Latest Sandbox Dispatch Result</strong>
+              <MsgStatusBadge status={testResult.status} />
+            </div>
+            <p>{testResult.message}</p>
+            {testResult.providerMessageId && <p className="font-mono text-[11px] opacity-85">WAMID: {testResult.providerMessageId}</p>}
+            {testResult.metaErrorCode && <p className="font-mono text-[11px] text-amber-300">Meta Error #{testResult.metaErrorCode}</p>}
+          </div>
+        )}
+
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            disabled={sendingTest || !confirmSandboxSend || !selectedTestTpl || !diag?.sandboxPolicyEligible}
+            onClick={handleSendSandboxTest}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white rounded-xl transition"
+          >
+            {sendingTest ? <Spinner /> : <Send size={13} />} Sandbox Test Message
+          </button>
+          {diag && !diag.sandboxPolicyEligible && (
+            <span className="text-xs text-amber-400">
+              Sandbox test locked unless active Phone ID = 1492104770655248, WABA = 4793462374314104, and token check passes.
+            </span>
+          )}
+        </div>
+
+        {/* Live Sandbox Delivery Timeline */}
+        {latestSandbox && (
+          <div className="bg-zinc-950/60 border border-white/8 rounded-xl p-4 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-semibold text-zinc-200">
+                Latest Test Delivery ({latestSandbox.templateName}) · {latestSandbox.phone}
+              </span>
+              <MsgStatusBadge status={latestSandbox.status} />
+            </div>
+            {latestSandbox.providerMessageId && (
+              <p className="font-mono text-[11px] text-zinc-500">WAMID: {latestSandbox.providerMessageId}</p>
+            )}
+            {latestSandbox.failureReason && (
+              <p className="text-red-300">Error {latestSandbox.metaErrorCode ? `#${latestSandbox.metaErrorCode}: ` : ''}{latestSandbox.failureReason}</p>
+            )}
+            {Array.isArray(latestSandbox.statusTimeline) && latestSandbox.statusTimeline.length > 0 && (
+              <div className="space-y-1.5 pt-1 border-t border-white/6">
+                {latestSandbox.statusTimeline.map((item: any, idx: number) => (
+                  <div key={idx} className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <MsgStatusBadge status={item.status} />
+                      <span className="text-zinc-400">{item.note || item.status}</span>
+                    </div>
+                    <span className="text-[10px] text-zinc-500">{fmtDateTime(item.at || item.timestamp)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
 // ─── Tab: Templates ───────────────────────────────────────────────────────────
-const TemplatesTab = () => {
+const TemplatesTab = ({ onSynced }: { onSynced: () => void }) => {
   const [templates, setTemplates] = useState<WATemplate[]>([]);
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState('');
   const [showAdd, setShowAdd] = useState(false);
 
@@ -793,29 +1311,40 @@ const TemplatesTab = () => {
 
   useEffect(() => { load(); }, [load]);
 
-  const markApproved = async (t: WATemplate) => {
+  const handleSyncFromMeta = async () => {
+    setSyncing(true);
+    setError('');
     try {
-      const nextStatus = t.metaApprovalStatus === 'approved' ? 'local_draft' : 'approved';
-      await apiFetch(`/whatsapp/templates/${t._id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ metaApprovalStatus: nextStatus }),
-      });
-      load();
-    } catch {
-      // handled visually on reload
+      await apiFetch('/whatsapp/meta/diagnostics');
+      await load();
+      onSynced();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to sync template approval status from Meta');
+    } finally {
+      setSyncing(false);
     }
   };
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between flex-wrap gap-2">
         <p className="text-sm text-zinc-500">{templates.length} template{templates.length !== 1 ? 's' : ''} configured</p>
-        <button
-          onClick={() => setShowAdd(true)}
-          className="flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/20 rounded-xl transition-all"
-        >
-          <Plus size={14} /> Add Template
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={handleSyncFromMeta}
+            className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold bg-blue-500/15 hover:bg-blue-500/25 text-blue-300 border border-blue-500/25 rounded-xl transition-all disabled:opacity-50"
+          >
+            <RefreshCw size={13} className={syncing ? 'animate-spin' : ''} /> Refresh Template Status
+          </button>
+          <button
+            onClick={() => setShowAdd(true)}
+            className="flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/20 rounded-xl transition-all"
+          >
+            <Plus size={14} /> Add Draft Template
+          </button>
+        </div>
       </div>
 
       <div className="bg-zinc-900/60 backdrop-blur-xl border border-white/8 rounded-2xl overflow-hidden">
@@ -870,17 +1399,21 @@ const TemplatesTab = () => {
                   <TmplTypeBadge type={t.type} />
                   <span className="text-[10px] text-zinc-500 font-mono">{t.category || 'UTILITY'} / {t.headerFormat || 'DOCUMENT'}</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => markApproved(t)}
+                <span
                   className={`text-[10px] font-bold px-2 py-0.5 rounded-full border w-fit ${
                     t.metaApprovalStatus === 'approved'
                       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                      : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      : t.metaApprovalStatus === 'rejected'
+                        ? 'bg-red-500/15 text-red-300 border-red-500/30'
+                        : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                   }`}
                 >
-                  {t.metaApprovalStatus === 'approved' ? 'Meta Approved' : t.metaApprovalStatus || 'local_draft'}
-                </button>
+                  {t.metaApprovalStatus === 'approved'
+                    ? 'Meta Verified APPROVED'
+                    : t.metaApprovalStatus === 'rejected'
+                      ? 'Rejected by Meta'
+                      : t.metaApprovalStatus || 'local_draft'}
+                </span>
                 <span className="text-xs text-zinc-500">{fmtDate(t.lastUsed)}</span>
                 <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border w-fit ${
                   t.status === 'active'
@@ -1019,18 +1552,24 @@ const AlertSettingsTab = ({ templates }: { templates: WATemplate[] }) => {
           <div className="flex items-center justify-between">
             <div>
               <span className="text-sm text-zinc-200 font-medium block">Automatically send PDF invoice after billing</span>
-              <span className="text-xs text-zinc-500">Applies only when customer opted into WhatsApp updates</span>
+              <span className="text-xs text-zinc-500">
+                {settings.utilityTemplateApproved
+                  ? 'Applies only when customer opted into WhatsApp updates'
+                  : 'Locked until the configured invoice template is verified APPROVED with DOCUMENT header on Meta'}
+              </span>
             </div>
-            <Toggle
-              value={settings.autoSendInvoiceOnBilling}
-              onChange={v =>
-                setSettings(s => ({
-                  ...s,
-                  autoSendInvoiceOnBilling: v,
-                  invoiceAlerts: { ...s.invoiceAlerts, sendOnBillCreation: v },
-                }))
-              }
-            />
+            <div className={!settings.utilityTemplateApproved ? 'opacity-45 pointer-events-none' : ''}>
+              <Toggle
+                value={settings.autoSendInvoiceOnBilling}
+                onChange={v =>
+                  setSettings(s => ({
+                    ...s,
+                    autoSendInvoiceOnBilling: v,
+                    invoiceAlerts: { ...s.invoiceAlerts, sendOnBillCreation: v },
+                  }))
+                }
+              />
+            </div>
           </div>
 
           <div className="flex items-center justify-between">
@@ -1086,13 +1625,20 @@ const AlertSettingsTab = ({ templates }: { templates: WATemplate[] }) => {
 
           <div className="flex items-center justify-between">
             <div>
-              <span className="text-sm text-zinc-300 block">Meta Utility Template Approved</span>
-              <span className="text-xs text-zinc-500">Enable only after Meta approves your UTILITY template with DOCUMENT header</span>
+              <span className="text-sm text-zinc-300 block">Meta Utility Template Approval (Read-Only)</span>
+              <span className="text-xs text-zinc-500">Fetched strictly from Meta Cloud API in Diagnostics (manual override disabled)</span>
             </div>
-            <Toggle
-              value={settings.utilityTemplateApproved}
-              onChange={v => setSettings(s => ({ ...s, utilityTemplateApproved: v }))}
-            />
+            <span
+              className={`text-[11px] font-bold px-2.5 py-1 rounded-full border ${
+                settings.utilityTemplateApproved
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+              }`}
+            >
+              {settings.utilityTemplateApproved
+                ? 'Verified APPROVED (Invoice Compatible)'
+                : `Unverified (${settings.metaTemplateStatus || 'NOT_CHECKED'})`}
+            </span>
           </div>
 
           <div className="flex items-center justify-between">
@@ -1227,34 +1773,53 @@ const AlertSettingsTab = ({ templates }: { templates: WATemplate[] }) => {
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 const WhatsAppManagement: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('messages');
+  const { isSuperAdmin } = useAuth();
+  const [activeTab, setActiveTab] = useState<ActiveTab>(isSuperAdmin ? 'diagnostics' : 'messages');
   const [config, setConfig] = useState<WAConfigure | null>(null);
   const [stats, setStats] = useState<WAStats | null>(null);
   const [templates, setTemplates] = useState<WATemplate[]>([]);
 
-  useEffect(() => {
-    const loadAll = async () => {
-      try {
-        const [cfg, st, tmpl] = await Promise.allSettled([
-          apiFetch<WAConfigure>('/whatsapp/config'),
-          apiFetch<WAStats>('/whatsapp/stats'),
-          apiFetch<WATemplate[]>('/whatsapp/templates'),
-        ]);
-        if (cfg.status === 'fulfilled') setConfig(cfg.value);
-        if (st.status === 'fulfilled') setStats(st.value);
-        if (tmpl.status === 'fulfilled') setTemplates(Array.isArray(tmpl.value) ? tmpl.value : []);
-      } catch {
-        // non-critical
-      }
-    };
-    loadAll();
+  const loadAll = useCallback(async () => {
+    try {
+      const [cfg, st, tmpl] = await Promise.allSettled([
+        apiFetch<WAConfigure>('/whatsapp/config'),
+        apiFetch<WAStats>('/whatsapp/stats'),
+        apiFetch<WATemplate[]>('/whatsapp/templates'),
+      ]);
+      if (cfg.status === 'fulfilled') setConfig(cfg.value);
+      if (st.status === 'fulfilled') setStats(st.value);
+      if (tmpl.status === 'fulfilled') setTemplates(Array.isArray(tmpl.value) ? tmpl.value : []);
+    } catch {
+      // non-critical
+    }
   }, []);
 
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
   const tabs: { key: ActiveTab; label: string; icon: React.ReactNode }[] = [
+    ...(isSuperAdmin ? [{ key: 'diagnostics' as ActiveTab, label: 'Meta API Diagnostics', icon: <Activity size={14} /> }] : []),
     { key: 'messages',  label: 'Messages & Delivery', icon: <MessageCircle size={14} /> },
     { key: 'templates', label: 'Templates',            icon: <FileText size={14} /> },
     { key: 'alerts',    label: 'Automation & Alerts',  icon: <Bell size={14} /> },
   ];
+
+  const configTone = !config?.configured
+    ? 'bg-amber-500/10 border-amber-500/20 text-amber-300'
+    : config.status === 'verified'
+      ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
+      : config.status === 'auth_failed'
+        ? 'bg-red-500/10 border-red-500/20 text-red-300'
+        : 'bg-sky-500/10 border-sky-500/20 text-sky-300';
+
+  const configHeadline = !config?.configured
+    ? 'Not Configured — WhatsApp Cloud credentials not active in this environment (manual share fallback remains enabled)'
+    : config.status === 'verified'
+      ? `Verified: ${config.providerName || 'Meta WhatsApp Cloud API'}`
+      : config.status === 'auth_failed'
+        ? `Authentication Failed: ${config.providerName || 'Meta WhatsApp Cloud API'} — open Meta API Diagnostics to review error code`
+        : `Configured (Not Checked): Credentials present for ${config.providerName || 'Meta Cloud API'} — click Check Meta Connection to verify`;
 
   return (
     <div className="space-y-6 pb-10">
@@ -1266,33 +1831,30 @@ const WhatsAppManagement: React.FC = () => {
           </div>
           <div>
             <h1 className="text-lg font-bold text-zinc-100">WhatsApp Management</h1>
-            <p className="text-xs text-zinc-500">Meta WhatsApp Cloud API · Invoice PDF dispatch tracking, templates &amp; webhook readiness</p>
+            <p className="text-xs text-zinc-500">Meta WhatsApp Cloud API · Diagnostics, sandbox testing, invoice PDFs &amp; webhook tracking</p>
           </div>
         </div>
       </div>
 
-      {/* Status Banner (non-secret masked summary only) */}
+      {/* Status Banner (strictly distinguishes Not Configured vs Configured Not Checked vs Verified vs Auth Failed) */}
       {config !== null && (
         <motion.div
           initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }}
-          className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl border text-sm ${
-            config.configured
-              ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
-              : 'bg-amber-500/10 border-amber-500/20 text-amber-300'
-          }`}
+          className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl border text-sm ${configTone}`}
         >
           <div className="flex items-center gap-3">
-            {config.configured ? (
+            {config.status === 'verified' ? (
               <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
+            ) : config.status === 'auth_failed' ? (
+              <XCircle size={16} className="text-red-400 shrink-0" />
             ) : (
               <AlertTriangle size={16} className="text-amber-400 shrink-0" />
             )}
             <span>
-              {config.configured
-                ? `Connected: ${config.providerName || 'Meta WhatsApp Cloud API'}`
-                : 'WhatsApp Cloud credentials not active in this environment — manual Share fallback remains enabled.'}
+              {configHeadline}
               {config.phoneNumberIdMasked ? ` · Phone ID ${config.phoneNumberIdMasked}` : ''}
               {config.wabaIdMasked ? ` · WABA ${config.wabaIdMasked}` : ''}
+              {config.metaLastCheckedAt ? ` · Checked ${fmtDateTime(config.metaLastCheckedAt)}` : ''}
             </span>
           </div>
           <div className="flex items-center gap-2 text-[11px]">
@@ -1384,9 +1946,10 @@ const WhatsAppManagement: React.FC = () => {
           initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
           transition={{ duration: 0.15 }}
         >
-          {activeTab === 'messages'  && <MessagesTab />}
-          {activeTab === 'templates' && <TemplatesTab />}
-          {activeTab === 'alerts'    && <AlertSettingsTab templates={templates} />}
+          {activeTab === 'diagnostics' && isSuperAdmin && <DiagnosticsTab onSynced={loadAll} />}
+          {activeTab === 'messages'    && <MessagesTab />}
+          {activeTab === 'templates'   && <TemplatesTab onSynced={loadAll} />}
+          {activeTab === 'alerts'      && <AlertSettingsTab templates={templates} />}
         </motion.div>
       </AnimatePresence>
     </div>

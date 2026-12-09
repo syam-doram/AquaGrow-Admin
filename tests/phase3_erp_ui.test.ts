@@ -622,4 +622,13 @@ test('Phase 4B WhatsApp Management route, sidebar navigation & bilingual labels 
 
   const layoutSrc = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'components', 'Layout.tsx'), 'utf8');
   assert.match(layoutSrc, /label:\s*['"]WhatsApp Management['"]\s*,\s*path:\s*['"]\/erp\/whatsapp['"]/);
+
+  const waMgmtSrc = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'pages', 'WhatsAppManagement.tsx'), 'utf8');
+  assert.match(waMgmtSrc, /Meta API Diagnostics/);
+  assert.match(waMgmtSrc, /Check Meta Connection/);
+  assert.match(waMgmtSrc, /Refresh Template Status/);
+  assert.match(waMgmtSrc, /Sandbox Test Message/);
+  assert.match(waMgmtSrc, /Configured \(Not Checked\)/);
+  assert.match(waMgmtSrc, /Authentication Failed/);
+  assert.doesNotMatch(waMgmtSrc, /markApproved/);
 });
