@@ -9,6 +9,7 @@ import {
   validateProductUnitConfig,
 } from '../src/erp/utils/packageConversion.ts';
 import { computeReceiptDisplaySummary } from '../src/erp/utils/billingPreview.ts';
+import { validateBuyerFormInput } from '../src/erp/utils/buyerHelpers.ts';
 
 test('Admin packageConversion rejects numeric baseStockUnit codes and resolves Virkon 500g accurately', () => {
   for (const invalid of ['1', '2', '4', '5', '10', '', '   ']) {
@@ -78,4 +79,35 @@ test('Admin computeReceiptDisplaySummary hides product discount on overall-only 
   assert.equal(s2.itemsSubtotalPaise, 190000);
   assert.equal(s2.billDiscountPaise, 5000);
   assert.equal(s2.itemsSubtotalPaise - s2.billDiscountPaise, s2.grandTotalPaise);
+});
+
+test('Phase 1 Buyer Master validation rejects invalid mobile, GSTIN, commission %, due days, and IFSC/bank digits', () => {
+  const base = {
+    buyerName: 'Sri Sai Marine Exports',
+    companyName: 'Sri Sai Marine Pvt Ltd',
+    mobileNumber: '9876543210',
+    alternateMobileNumber: '',
+    contactPerson: 'Suresh',
+    location: 'Bhimavaram',
+    officeAddress: '',
+    factoryAddress: '',
+    gstin: '36ABCDE1234F1Z5',
+    defaultCommissionPercent: '2.5',
+    paymentDueDays: '15',
+    accountHolderName: 'Sri Sai Marine',
+    bankName: 'SBI',
+    accountNumber: '123456789012',
+    ifscCode: 'SBIN0001234',
+    notes: '',
+  };
+
+  assert.equal(validateBuyerFormInput(base, { includeFinance: true }), null);
+  assert.match(validateBuyerFormInput({ ...base, buyerName: '' }, { includeFinance: true }) || '', /required/i);
+  assert.match(validateBuyerFormInput({ ...base, mobileNumber: '12345' }, { includeFinance: true }) || '', /Indian mobile/i);
+  assert.match(validateBuyerFormInput({ ...base, alternateMobileNumber: '9876543210' }, { includeFinance: true }) || '', /differ/i);
+  assert.match(validateBuyerFormInput({ ...base, gstin: 'INVALID123' }, { includeFinance: true }) || '', /GSTIN/i);
+  assert.match(validateBuyerFormInput({ ...base, defaultCommissionPercent: '105' }, { includeFinance: true }) || '', /0% and 100%/i);
+  assert.match(validateBuyerFormInput({ ...base, paymentDueDays: '10.5' }, { includeFinance: true }) || '', /whole number/i);
+  assert.match(validateBuyerFormInput({ ...base, accountNumber: '123' }, { includeFinance: true }) || '', /9 to 18 digits/i);
+  assert.match(validateBuyerFormInput({ ...base, ifscCode: 'BADIFSC' }, { includeFinance: true }) || '', /IFSC/i);
 });

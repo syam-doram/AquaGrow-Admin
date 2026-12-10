@@ -60,6 +60,8 @@ import { ErpExpensesPage } from './erp/pages/ErpExpensesPage';
 import { ErpAttendancePage } from './erp/pages/ErpAttendancePage';
 import { ErpPayrollPage } from './erp/pages/ErpPayrollPage';
 import { ErpCreditLedgerPage } from './erp/pages/ErpCreditLedgerPage';
+import { ErpBuyersPage } from './erp/pages/ErpBuyersPage';
+import { ErpBuyerDetailPage } from './erp/pages/ErpBuyerDetailPage';
 import { ErpHarvestSettlementPage } from './erp/pages/ErpHarvestSettlementPage';
 import { ErpReturnsConsignmentPage } from './erp/pages/ErpReturnsConsignmentPage';
 import { ErpDayClosePage } from './erp/pages/ErpDayClosePage';
@@ -169,6 +171,8 @@ const App = () => {
         <Route path="/erp/sales" element={<ErpRoute rule={{ requiredPermissions: ['sales:view'] }}><ErpSalesBillingPage /></ErpRoute>} />
         <Route path="/erp/sales-calendar" element={<ErpRoute rule={{ requiredPermissions: ['sales:view'] }}><ErpSalesCalendarPage /></ErpRoute>} />
         <Route path="/erp/ledger" element={<ErpRoute rule={{ requiredPermissions: ['finance:ledger:view'] }}><ErpCreditLedgerPage /></ErpRoute>} />
+        <Route path="/erp/buyers" element={<ErpRoute rule={{ requiredPermissions: ['buyers:view'] }}><ErpBuyersPage /></ErpRoute>} />
+        <Route path="/erp/buyers/:id" element={<ErpRoute rule={{ requiredPermissions: ['buyers:view'] }}><ErpBuyerDetailPage /></ErpRoute>} />
         <Route path="/erp/harvests" element={<ErpRoute rule={{ requiredPermissions: ['harvests:review', 'harvests:submit'], requireAny: true }}><ErpHarvestSettlementPage /></ErpRoute>} />
         <Route path="/erp/returns-consignment" element={<ErpRoute rule={{ requiredPermissions: ['sales:view', 'purchases:view'], requireAny: true }}><ErpReturnsConsignmentPage /></ErpRoute>} />
         <Route path="/erp/dayclose" element={<ErpRoute rule={{ requiredPermissions: ['dayclose:approve', 'dayclose:submit'], requireAny: true }}><ErpDayClosePage /></ErpRoute>} />

@@ -531,6 +531,32 @@ export const shopErpApi = {
   }) => erpGet<any>(`/shop/reports/discount-history${buildQs(params)}`),
   getReportGstSummary: (params?: { from?: string; to?: string }) =>
     erpGet<any>(`/shop/reports/gst-summary${buildQs(params)}`),
+
+  // ── Buyer Master (Phase 1) ────────────────────────────────────────────────
+  listBuyers: (params?: { q?: string; isActive?: string; location?: string; page?: number; limit?: number }) =>
+    erpGet<any>(`/shop/buyers${buildQs(params)}`),
+  checkBuyerDuplicates: (params: {
+    excludeId?: string;
+    buyerName?: string;
+    companyName?: string;
+    location?: string;
+    mobileNumber?: string;
+    alternateMobileNumber?: string;
+    gstin?: string;
+  }) => erpGet<any>(`/shop/buyers/check-duplicates${buildQs(params)}`, 0),
+  getBuyer: (id: string) => erpGet<any>(`/shop/buyers/${id}`),
+  getBuyerAuditHistory: (id: string, limit = 100) =>
+    erpGet<any>(`/shop/buyers/${id}/audit-history${buildQs({ limit })}`),
+  createBuyer: (body: Record<string, any>, idempotencyKey?: string) =>
+    erpMutate<any>('/shop/buyers', 'POST', body, idempotencyKey),
+  updateBuyer: (id: string, body: Record<string, any>) =>
+    erpMutate<any>(`/shop/buyers/${id}`, 'PUT', body),
+  updateBuyerFinance: (id: string, body: Record<string, any>) =>
+    erpMutate<any>(`/shop/buyers/${id}/finance`, 'PATCH', body),
+  updateBuyerStatus: (id: string, body: { isActive: boolean; reason?: string }) =>
+    erpMutate<any>(`/shop/buyers/${id}/status`, 'PATCH', body),
+  addBuyerAgreement: (id: string, body: Record<string, any>) =>
+    erpMutate<any>(`/shop/buyers/${id}/agreements`, 'POST', body),
   getShopTaxProfile: () => erpGet<any>('/shop/company/shop-profile'),
   updateShopTaxProfile: (body: {
     name?: string;

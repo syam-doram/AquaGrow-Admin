@@ -306,7 +306,8 @@ export const ErpConfirmDialog: React.FC<{
   loading?: boolean;
   onConfirm: () => void | Promise<void>;
   onCancel: () => void;
-}> = ({ open, title, description, confirmLabel = 'Confirm Action', tone = 'royal', loading = false, onConfirm, onCancel }) => {
+  children?: React.ReactNode;
+}> = ({ open, title, description, confirmLabel = 'Confirm Action', tone = 'royal', loading = false, onConfirm, onCancel, children }) => {
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 no-print" role="alertdialog" aria-modal="true" aria-label={title}>
@@ -320,6 +321,7 @@ export const ErpConfirmDialog: React.FC<{
             <p className="text-xs sm:text-sm text-slate-600 mt-1">{description}</p>
           </div>
         </div>
+        {children}
         <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
           <button type="button" disabled={loading} onClick={onCancel} className="erp-btn-secondary">
             Cancel

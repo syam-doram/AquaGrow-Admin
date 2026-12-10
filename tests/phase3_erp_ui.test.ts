@@ -80,7 +80,8 @@ test('HTTP 401, 403, 409, and 422 error mapping returns clear operational messag
 });
 
 test('Canonical RBAC permission matrix separates financial and non-financial roles', () => {
-  assert.equal(ALL_ERP_PERMISSIONS.length, 40);
+  // Canonical permission count includes 4 Phase 1 Buyer Master permissions
+  assert.equal(ALL_ERP_PERMISSIONS.length, 44);
   assert.equal(normalizeRoleKey('admin'), 'super_admin');
 
   // Financial roles
@@ -139,6 +140,11 @@ test('Navigation & route guards expose role-appropriate Shop ERP items and block
   const salesNav = ERP_ROUTE_RULES.filter((r) => canAccessErpRule('sales_admin', r)).map((r) => r.path);
   assert.ok(!salesNav.includes('/erp/staff'));
   assert.ok(!salesNav.includes('/erp/purchases'));
+
+  const opsRules = ERP_ROUTE_RULES.filter((r) => r.section === 'operations').map((r) => r.path);
+  const buyersIdx = opsRules.indexOf('/erp/buyers');
+  const harvestsIdx = opsRules.indexOf('/erp/harvests');
+  assert.ok(buyersIdx >= 0 && harvestsIdx === buyersIdx + 1, 'Buyers menu item must appear directly above Harvest Settlements');
 });
 
 test('Existing AquaGrow mobile, IoT, provider, and platform routes remain preserved separately from /erp/*', () => {
@@ -170,6 +176,7 @@ test('Existing AquaGrow mobile, IoT, provider, and platform routes remain preser
     'path="/erp/sales"',
     'path="/erp/sales-calendar"',
     'path="/erp/ledger"',
+    'path="/erp/buyers"',
     'path="/erp/harvests"',
     'path="/erp/returns-consignment"',
     'path="/erp/dayclose"',
@@ -275,6 +282,11 @@ test('Confidential financial redaction and workflow guards are wired across ERP 
 
   const reportsPage = fs.readFileSync(path.join(erpDir, 'pages/ErpReportsPage.tsx'), 'utf8');
   assert.ok(reportsPage.includes('ErpRestrictedPanel'), 'Reports page must restrict financial profit/purchases tabs');
+
+  const buyersPage = fs.readFileSync(path.join(erpDir, 'pages/ErpBuyersPage.tsx'), 'utf8');
+  assert.ok(buyersPage.includes('isFinancial'), 'Buyers page must gate commission & bank fields behind isFinancialRole');
+  const buyerDetailPage = fs.readFileSync(path.join(erpDir, 'pages/ErpBuyerDetailPage.tsx'), 'utf8');
+  assert.ok(buyerDetailPage.includes('isFinancial'), 'Buyer detail page must gate commission, terms & bank fields behind isFinancialRole');
 });
 
 test('Harvest settlement preview honors proceeds authorization, caps deduction, and preserves unpaid debt', () => {
