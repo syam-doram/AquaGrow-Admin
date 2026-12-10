@@ -1,6 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { CheckCircle2, FileText, Plus, Printer, RefreshCw, ShieldAlert, Wheat } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Eye,
+  FileText,
+  Lock,
+  Plus,
+  Printer,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  UserCheck,
+  Wheat,
+} from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import {
   ErpEmptyState,
@@ -13,35 +26,47 @@ import {
   ErpStatusBadge,
   ErpSuccessBanner,
 } from '../components/ErpUi';
-import { hasErpPermission } from '../rbac/erpPermissions';
+import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
 import { shopErpApi } from '../services/shopErpApi';
 import {
   computeHarvestSettlementPreview,
   formatDateDMY,
   formatErpError,
   formatIndianNumber,
-  formatINRFromPair,
   formatINR,
+  formatINRFromPair,
   generateIdempotencyKey,
   getIstDateKey,
   resolveAmountRupees,
 } from '../utils/formatters';
 
+function formatHarvestTypeLabel(type?: string): string {
+  return type === 'final' ? 'Final Harvest' : 'Parcel Harvest';
+}
+
 export const ErpHarvestSettlementPage: React.FC = () => {
   const { user } = useAuth();
+  const [searchParams] = useSearchParams();
   const canReview = hasErpPermission(user?.role, 'harvests:review', user?.backendRole);
+  const canViewBuyers = hasErpPermission(user?.role, 'buyers:view', user?.backendRole);
+  const canManageCultures = hasErpPermission(user?.role, 'cultures:manage', user?.backendRole);
+  const isFinancial = isFinancialRole(user?.role, user?.backendRole);
 
   const [tab, setTab] = useState<'settlements' | 'drafts'>('settlements');
   const [settlements, setSettlements] = useState<any[]>([]);
   const [drafts, setDrafts] = useState<any[]>([]);
   const [farmers, setFarmers] = useState<any[]>([]);
   const [cultures, setCultures] = useState<any[]>([]);
+  const [buyers, setBuyers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
-  const [statusFilter, setStatusFilter] = useState('');
 
-  // Create settlement modal
+  const [statusFilter, setStatusFilter] = useState('');
+  const [typeFilter, setTypeFilter] = useState('');
+  const [buyerFilter, setBuyerFilter] = useState(() => searchParams.get('buyerId') || '');
+
+  // Create settlement modal (financial safety: proceeds authorization & settleImmediately default FALSE)
   const [createOpen, setCreateOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState(() => generateIdempotencyKey('harv'));
@@ -50,55 +75,63 @@ export const ErpHarvestSettlementPage: React.FC = () => {
   const [harvestDraftId, setHarvestDraftId] = useState('');
   const [settlementType, setSettlementType] = useState<'partial' | 'final'>('partial');
   const [closeCulture, setCloseCulture] = useState(false);
-  const [shopAuthorized, setShopAuthorized] = useState(true);
+  const [shopAuthorized, setShopAuthorized] = useState(false);
   const [harvestDate, setHarvestDate] = useState(getIstDateKey());
   const [species, setSpecies] = useState('Vannamei');
   const [countPerKg, setCountPerKg] = useState('');
   const [weightKg, setWeightKg] = useState('');
   const [ratePerKg, setRatePerKg] = useState('');
+  const [selectedBuyerId, setSelectedBuyerId] = useState('');
+  const [buyerSearchQuery, setBuyerSearchQuery] = useState('');
   const [commissionPercent, setCommissionPercent] = useState('0');
+  const [commissionOverrideReason, setCommissionOverrideReason] = useState('');
   const [expenses, setExpenses] = useState<Array<{ description: string; category: string; amount: string }>>([]);
   const [creditDeducted, setCreditDeducted] = useState('');
   const [payoutMethod, setPayoutMethod] = useState<'Bank' | 'Cash' | 'UPI' | 'Credit Adjustment'>('Bank');
   const [payoutReference, setPayoutReference] = useState('');
-  const [buyerName, setBuyerName] = useState('');
-  const [buyerPhone, setBuyerPhone] = useState('');
-  const [settleImmediately, setSettleImmediately] = useState(true);
+  const [settleImmediately, setSettleImmediately] = useState(false);
   const [notes, setNotes] = useState('');
 
   // Live farmer/culture context inside modal
   const [selectedFarmerData, setSelectedFarmerData] = useState<any>(null);
+  const [selectedFarmerCultures, setSelectedFarmerCultures] = useState<any[]>([]);
   const [selectedCultureSummary, setSelectedCultureSummary] = useState<any>(null);
 
-  // Approve draft modal
+  // Detail, Approve draft & Print Statement modals
+  const [detailModal, setDetailModal] = useState<any>(null);
   const [approveModal, setApproveModal] = useState<any>(null);
   const [approvePayoutMethod, setApprovePayoutMethod] = useState<'Bank' | 'Cash' | 'UPI' | 'Credit Adjustment'>('Bank');
   const [approvePayoutRef, setApprovePayoutRef] = useState('');
+  const [approveAuthorized, setApproveAuthorized] = useState(false);
   const [approveCloseCulture, setApproveCloseCulture] = useState(false);
-
-  // Print Statement modal
   const [statementDoc, setStatementDoc] = useState<any>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [sRes, dRes, fRes, cRes] = await Promise.all([
-        shopErpApi.listHarvestSettlements(statusFilter ? { status: statusFilter } : undefined),
+      const [sRes, dRes, fRes, cRes, bRes] = await Promise.all([
+        shopErpApi.listHarvestSettlements({
+          ...(statusFilter ? { status: statusFilter } : {}),
+          ...(typeFilter ? { settlementType: typeFilter } : {}),
+          ...(buyerFilter ? { buyerId: buyerFilter } : {}),
+        }),
         shopErpApi.listHarvestDrafts(),
         shopErpApi.listShopFarmers({ limit: 200, paginate: true }),
         shopErpApi.listCultures({ limit: 200, paginate: true }),
+        canViewBuyers ? shopErpApi.listBuyers({ limit: 500 }) : Promise.resolve({ items: [] }),
       ]);
       setSettlements(Array.isArray(sRes) ? sRes : (sRes as any)?.items || []);
       setDrafts(Array.isArray(dRes) ? dRes : (dRes as any)?.items || []);
       setFarmers(Array.isArray(fRes) ? fRes : fRes?.items || []);
       setCultures(Array.isArray(cRes) ? cRes : cRes?.items || []);
+      setBuyers(Array.isArray(bRes) ? bRes : bRes?.items || []);
     } catch (e) {
       setError(formatErpError(e));
     } finally {
       setLoading(false);
     }
-  }, [statusFilter]);
+  }, [statusFilter, typeFilter, buyerFilter, canViewBuyers]);
 
   useEffect(() => {
     void loadAll();
@@ -107,13 +140,28 @@ export const ErpHarvestSettlementPage: React.FC = () => {
   useEffect(() => {
     if (!farmerId) {
       setSelectedFarmerData(null);
+      setSelectedFarmerCultures([]);
       return;
     }
     shopErpApi
       .getShopFarmer(farmerId)
       .then((res) => setSelectedFarmerData(res))
       .catch(() => setSelectedFarmerData(farmers.find((f) => f._id === farmerId) || null));
-  }, [farmerId, farmers]);
+
+    shopErpApi
+      .listCultures({ farmerId, limit: 100 })
+      .then((res) => {
+        const list = Array.isArray(res) ? res : res?.items || [];
+        setSelectedFarmerCultures(list.filter((c: any) => c.status !== 'cancelled'));
+      })
+      .catch(() => {
+        setSelectedFarmerCultures(
+          cultures.filter(
+            (c) => String(c.farmerId?._id || c.farmerId) === farmerId && c.status !== 'cancelled'
+          )
+        );
+      });
+  }, [farmerId, farmers, cultures]);
 
   useEffect(() => {
     if (!cultureId) {
@@ -126,10 +174,47 @@ export const ErpHarvestSettlementPage: React.FC = () => {
       .catch(() => setSelectedCultureSummary(null));
   }, [cultureId]);
 
-  const farmerCultures = useMemo(
-    () => cultures.filter((c) => String(c.farmerId?._id || c.farmerId) === farmerId),
-    [cultures, farmerId]
+  const activeBuyers = useMemo(() => buyers.filter((b) => b.isActive !== false), [buyers]);
+
+  const filteredActiveBuyers = useMemo(() => {
+    const q = buyerSearchQuery.trim().toLowerCase();
+    if (!q) return activeBuyers;
+    return activeBuyers.filter((b) =>
+      [b.buyerCode, b.buyerName, b.companyName, b.mobileNumber, b.location]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q))
+    );
+  }, [activeBuyers, buyerSearchQuery]);
+
+  const selectedBuyer = useMemo(
+    () => activeBuyers.find((b) => b._id === selectedBuyerId) || null,
+    [activeBuyers, selectedBuyerId]
   );
+
+  const buyerDefaultCommissionPct = useMemo(() => {
+    if (!selectedBuyer || !isFinancial) return 0;
+    return selectedBuyer.defaultCommissionPercent != null
+      ? Math.round(Number(selectedBuyer.defaultCommissionPercent) * 100) / 100
+      : 0;
+  }, [selectedBuyer, isFinancial]);
+
+  const isCommissionOverridden = useMemo(() => {
+    if (!isFinancial || !selectedBuyer) return false;
+    const applied = Number(commissionPercent === '' ? buyerDefaultCommissionPct : commissionPercent);
+    return Math.round(applied * 100) / 100 !== buyerDefaultCommissionPct;
+  }, [isFinancial, selectedBuyer, commissionPercent, buyerDefaultCommissionPct]);
+
+  const hasCommissionConflict = useMemo(() => {
+    if (!isFinancial) return Number(buyerDefaultCommissionPct) > 0;
+    return Number(commissionPercent || 0) > 0;
+  }, [isFinancial, commissionPercent, buyerDefaultCommissionPct]);
+
+  const farmerCultures = useMemo(() => {
+    if (selectedFarmerCultures.length > 0) return selectedFarmerCultures;
+    return cultures.filter(
+      (c) => String(c.farmerId?._id || c.farmerId) === farmerId && c.status !== 'cancelled'
+    );
+  }, [selectedFarmerCultures, cultures, farmerId]);
 
   const currentCreditRupees = useMemo(() => {
     if (!selectedFarmerData) return 0;
@@ -142,12 +227,12 @@ export const ErpHarvestSettlementPage: React.FC = () => {
         weightKg,
         ratePerKg,
         shopAuthorized,
-        commissionPercent,
+        commissionPercent: isFinancial ? commissionPercent : '0',
         expenses,
         currentCreditRupees,
         creditDeducted,
       }),
-    [weightKg, ratePerKg, shopAuthorized, commissionPercent, expenses, currentCreditRupees, creditDeducted]
+    [weightKg, ratePerKg, shopAuthorized, isFinancial, commissionPercent, expenses, currentCreditRupees, creditDeducted]
   );
 
   const totalsSummary = useMemo(() => {
@@ -162,56 +247,113 @@ export const ErpHarvestSettlementPage: React.FC = () => {
     );
   }, [settlements]);
 
-  const openFromDraft = (draft: any) => {
+  const resetCreateForm = useCallback(() => {
     setIdempotencyKey(generateIdempotencyKey('harv'));
+    setFarmerId('');
+    setCultureId('');
+    setHarvestDraftId('');
+    setSettlementType('partial');
+    setCloseCulture(false);
+    setShopAuthorized(false);
+    setHarvestDate(getIstDateKey());
+    setSpecies('Vannamei');
+    setCountPerKg('');
+    setWeightKg('');
+    setRatePerKg('');
+    setSelectedBuyerId('');
+    setBuyerSearchQuery('');
+    setCommissionPercent('0');
+    setCommissionOverrideReason('');
+    setExpenses([]);
+    setCreditDeducted('');
+    setPayoutMethod('Bank');
+    setPayoutReference('');
+    setSettleImmediately(false);
+    setNotes('');
+  }, []);
+
+  const handleSelectBuyer = (nextId: string) => {
+    setSelectedBuyerId(nextId);
+    const match = activeBuyers.find((b) => b._id === nextId);
+    if (match && isFinancial) {
+      const defPct = match.defaultCommissionPercent != null ? Number(match.defaultCommissionPercent) : 0;
+      setCommissionPercent(String(defPct));
+      if (defPct > 0) setSettleImmediately(false);
+    } else {
+      setCommissionPercent('0');
+    }
+    setCommissionOverrideReason('');
+  };
+
+  const openFromDraft = (draft: any) => {
+    resetCreateForm();
     setFarmerId(String(draft.farmerId || ''));
     setCultureId(String(draft.cultureId || ''));
     setHarvestDraftId(draft._id);
+    setSettlementType(draft.settlementType === 'final' ? 'final' : 'partial');
     setWeightKg(String(draft.weightKg || ''));
     setHarvestDate(draft.date ? getIstDateKey(new Date(draft.date)) : getIstDateKey());
     setNotes(draft.notes || '');
-    setShopAuthorized(true);
-    setExpenses([]);
-    setCreditDeducted('');
+    if (draft.buyerId && activeBuyers.some((b) => b._id === String(draft.buyerId))) {
+      const match = activeBuyers.find((b) => b._id === String(draft.buyerId));
+      setSelectedBuyerId(String(draft.buyerId));
+      if (match && isFinancial) {
+        const defPct = match.defaultCommissionPercent != null ? Number(match.defaultCommissionPercent) : 0;
+        setCommissionPercent(String(defPct));
+      }
+    }
     setCreateOpen(true);
   };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!farmerId || Number(weightKg) <= 0) return;
+    if (!farmerId || !cultureId || !selectedBuyerId || Number(weightKg) <= 0) return;
+    if (isCommissionOverridden && !commissionOverrideReason.trim()) {
+      setError('Commission override reason is required when modifying buyer default commission %.');
+      return;
+    }
     setSaving(true);
     setError(null);
     setSuccess(null);
     try {
-      const created = await shopErpApi.createHarvestSettlement(
-        {
-          farmerId,
-          cultureId: cultureId || undefined,
-          harvestDraftId: harvestDraftId || undefined,
-          settlementType,
-          closeCulture: settlementType === 'final' ? closeCulture : false,
-          shopAuthorizedToHandleProceeds: shopAuthorized,
-          harvestDate,
-          species: species.trim() || undefined,
-          countPerKg: countPerKg ? Number(countPerKg) : undefined,
-          weightKg: Number(weightKg),
-          ratePerKg: Number(ratePerKg) || 0,
-          commissionPercent: shopAuthorized ? Number(commissionPercent) || 0 : 0,
-          authorizedExpenses: shopAuthorized
-            ? expenses
-                .filter((x) => x.description.trim() && Number(x.amount) > 0)
-                .map((x) => ({ description: x.description.trim(), category: x.category || 'handling', amount: Number(x.amount) }))
-            : [],
-          creditDeducted: shopAuthorized ? Number(creditDeducted) || 0 : 0,
-          payoutMethod: settleImmediately ? payoutMethod : 'Pending',
-          payoutReference: payoutReference.trim() || undefined,
-          buyerName: buyerName.trim() || undefined,
-          buyerPhone: buyerPhone.trim() || undefined,
-          settleImmediately,
-          notes: notes.trim() || undefined,
-        },
-        idempotencyKey
-      );
+      const canSettleNow = Boolean(settleImmediately && shopAuthorized && !hasCommissionConflict);
+      const payload: Record<string, any> = {
+        farmerId,
+        cultureId,
+        buyerId: selectedBuyerId,
+        harvestDraftId: harvestDraftId || undefined,
+        settlementType,
+        closeCulture: settlementType === 'final' && canSettleNow ? closeCulture : false,
+        shopAuthorizedToHandleProceeds: shopAuthorized,
+        harvestDate,
+        species: species.trim() || undefined,
+        countPerKg: countPerKg ? Number(countPerKg) : undefined,
+        weightKg: Number(weightKg),
+        ratePerKg: Number(ratePerKg) || 0,
+        authorizedExpenses: shopAuthorized
+          ? expenses
+              .filter((x) => x.description.trim() && Number(x.amount) > 0)
+              .map((x) => ({
+                description: x.description.trim(),
+                category: x.category || 'handling',
+                amount: Number(x.amount),
+              }))
+          : [],
+        creditDeducted: shopAuthorized ? Number(creditDeducted) || 0 : 0,
+        payoutMethod: canSettleNow ? payoutMethod : 'Pending',
+        payoutReference: payoutReference.trim() || undefined,
+        settleImmediately: canSettleNow,
+        notes: notes.trim() || undefined,
+      };
+
+      if (isFinancial) {
+        payload.commissionPercent = Number(commissionPercent || 0);
+        if (isCommissionOverridden) {
+          payload.commissionOverrideReason = commissionOverrideReason.trim();
+        }
+      }
+
+      const created = await shopErpApi.createHarvestSettlement(payload, idempotencyKey);
       setCreateOpen(false);
       setSuccess(`Harvest Settlement ${created.settlementNumber || ''} (${created.status}) saved successfully.`);
       await loadAll();
@@ -231,7 +373,9 @@ export const ErpHarvestSettlementPage: React.FC = () => {
       const res = await shopErpApi.approveHarvestSettlement(approveModal._id, {
         payoutMethod: approvePayoutMethod,
         payoutReference: approvePayoutRef.trim() || undefined,
-        closeCulture: approveCloseCulture,
+        shopAuthorizedToHandleProceeds:
+          approveModal.shopAuthorizedToHandleProceeds === true || approveAuthorized,
+        closeCulture: approveModal.settlementType === 'final' ? approveCloseCulture : false,
       });
       setSuccess(`Settlement ${res.settlementNumber} approved and settled atomically.`);
       setApproveModal(null);
@@ -240,6 +384,16 @@ export const ErpHarvestSettlementPage: React.FC = () => {
       setError(formatErpError(err));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openDetailModal = async (s: any) => {
+    setDetailModal(s);
+    try {
+      const full = await shopErpApi.getHarvestSettlement(s._id);
+      setDetailModal(full);
+    } catch {
+      // keep row snapshot fallback
     }
   };
 
@@ -252,11 +406,17 @@ export const ErpHarvestSettlementPage: React.FC = () => {
     }
   };
 
+  const approveHasCommissionConflict = Boolean(
+    approveModal?.buyerId &&
+      (Number(approveModal.commissionAmountPaise || 0) > 0 ||
+        Number(approveModal.appliedCommissionPercent ?? approveModal.commissionPercent ?? 0) > 0)
+  );
+
   return (
     <div className="space-y-5">
       <ErpPageHeader
         title="Harvest Settlements & Drafts"
-        subtitle="Partial & final pond-optional settlements with authorized proceeds deduction, credit recovery, and remaining debt preservation"
+        subtitle="Parcel & Final Harvest settlements linked to registered Buyer Master records, culture cycles, credit recovery, and remaining debt preservation"
         badge="HARV-*"
         breadcrumbs={[{ label: 'KAKATIYA AQUA NEEDS' }, { label: 'Harvest Settlements' }]}
         actions={
@@ -267,10 +427,9 @@ export const ErpHarvestSettlementPage: React.FC = () => {
             {canReview && (
               <button
                 type="button"
+                data-testid="new-harvest-btn"
                 onClick={() => {
-                  setIdempotencyKey(generateIdempotencyKey('harv'));
-                  setHarvestDraftId('');
-                  setShopAuthorized(true);
+                  resetCreateForm();
                   setCreateOpen(true);
                 }}
                 className="erp-btn-primary"
@@ -286,8 +445,8 @@ export const ErpHarvestSettlementPage: React.FC = () => {
       {success && <ErpSuccessBanner message={success} onDismiss={() => setSuccess(null)} />}
 
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-        <ErpKpiCard label="Total Settlements" value={settlements.length} sublabel="Partial & Final statements" tone="royal" icon={<Wheat size={18} />} />
-        <ErpKpiCard label="Gross Harvest Value" value={formatINR(totalsSummary.gross)} sublabel="Proceeds handled" tone="slate" />
+        <ErpKpiCard label="Total Harvests" value={settlements.length} sublabel="Parcel & Final entries" tone="royal" icon={<Wheat size={18} />} />
+        <ErpKpiCard label="Gross Harvest Value" value={formatINR(totalsSummary.gross)} sublabel="Registered harvest value" tone="slate" />
         <ErpKpiCard label="Credit Recovered" value={formatINR(totalsSummary.recovered)} sublabel="Atomic ledger offset" tone="emerald" />
         <ErpKpiCard
           label="Pending Draft Submissions"
@@ -305,7 +464,7 @@ export const ErpHarvestSettlementPage: React.FC = () => {
             onClick={() => setTab('settlements')}
             className={tab === 'settlements' ? 'erp-btn-primary py-1.5 text-xs' : 'erp-btn-secondary py-1.5 text-xs'}
           >
-            Settlements ({settlements.length})
+            Harvest Settlements ({settlements.length})
           </button>
           <button
             type="button"
@@ -317,11 +476,54 @@ export const ErpHarvestSettlementPage: React.FC = () => {
         </div>
 
         {tab === 'settlements' && (
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="erp-input w-auto text-xs">
-            <option value="">All Statuses</option>
-            <option value="draft">Draft</option>
-            <option value="settled">Settled</option>
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value)}
+              aria-label="Filter by harvest type"
+              className="erp-input w-auto text-xs"
+            >
+              <option value="">All Harvest Types</option>
+              <option value="partial">Parcel Harvest</option>
+              <option value="final">Final Harvest</option>
+            </select>
+            <select
+              value={buyerFilter}
+              onChange={(e) => setBuyerFilter(e.target.value)}
+              aria-label="Filter by registered buyer"
+              className="erp-input w-auto text-xs max-w-xs"
+            >
+              <option value="">All Buyers</option>
+              {buyers.map((b) => (
+                <option key={b._id} value={b._id}>
+                  {b.buyerCode} — {b.buyerName}
+                </option>
+              ))}
+            </select>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter by settlement status"
+              className="erp-input w-auto text-xs"
+            >
+              <option value="">All Statuses</option>
+              <option value="draft">Draft</option>
+              <option value="settled">Settled</option>
+            </select>
+            {(statusFilter || typeFilter || buyerFilter) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('');
+                  setTypeFilter('');
+                  setBuyerFilter('');
+                }}
+                className="erp-btn-secondary py-1.5 px-2.5 text-xs"
+              >
+                Reset
+              </button>
+            )}
+          </div>
         )}
       </div>
 
@@ -331,81 +533,127 @@ export const ErpHarvestSettlementPage: React.FC = () => {
         settlements.length === 0 ? (
           <ErpEmptyState
             title="No harvest settlements recorded yet"
-            description="Create a partial or final harvest settlement against a registered farmer and optional culture cycle."
+            description="Create a Parcel Harvest or Final Harvest linked to a farmer, culture cycle, and active registered buyer."
           />
         ) : (
-          <div className="erp-card overflow-x-auto">
+        <div className="erp-card overflow-x-auto">
             <table className="erp-table">
               <thead>
                 <tr>
-                  <th>Settlement #</th>
+                  <th>Harvest Ref &amp; Type</th>
                   <th>Date (IST)</th>
-                  <th>Farmer / Culture</th>
-                  <th>Weight / Gross</th>
-                  <th>Proceeds Auth</th>
-                  <th>Charges</th>
-                  <th>Credit Deducted</th>
-                  <th>Net to Farmer</th>
-                  <th>Remaining Debt</th>
+                  <th>Farmer &amp; Culture</th>
+                  <th>Registered Buyer</th>
+                  <th className="text-right">Count / Weight</th>
+                  <th className="text-right">Rate / Gross</th>
+                  <th className="text-right">Recovery / Net</th>
                   <th>Status</th>
                   <th className="text-right no-print">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {settlements.map((s) => (
-                  <tr key={s._id}>
-                    <td className="font-mono text-xs font-bold text-blue-900">
-                      {s.settlementNumber}
-                      <div className="text-[11px] font-sans font-normal text-slate-500 uppercase">{s.settlementType || 'partial'}</div>
-                    </td>
-                    <td className="text-xs whitespace-nowrap">{formatDateDMY(s.harvestDate || s.createdAt)}</td>
-                    <td>
-                      <div className="font-semibold text-slate-900">{s.farmerId?.name || 'Farmer'}</div>
-                      <div className="text-xs text-slate-500">{s.cultureId?.cultureId || 'No Cycle Linked'}</div>
-                    </td>
-                    <td className="text-xs">
-                      <div>{formatIndianNumber(s.weightKg)} kg @ {formatINRFromPair(s.ratePerKgPaise, s.ratePerKg)}</div>
-                      <div className="font-bold text-slate-900">{formatINRFromPair(s.grossValuePaise, s.grossValue)}</div>
-                    </td>
-                    <td>
-                      {s.shopAuthorizedToHandleProceeds === false ? (
-                        <ErpStatusBadge status="blocked" label="NOT AUTHORIZED" />
-                      ) : (
-                        <ErpStatusBadge status="approved" label="AUTHORIZED" />
-                      )}
-                    </td>
-                    <td className="text-xs">
-                      {formatINRFromPair((s.commissionAmountPaise || 0) + (s.totalExpensesPaise || 0), undefined)}
-                    </td>
-                    <td className="font-semibold text-emerald-700">{formatINRFromPair(s.creditDeductedPaise, s.creditDeducted)}</td>
-                    <td className="font-semibold text-blue-900">{formatINRFromPair(s.netPayableToFarmerPaise, s.netPayableToFarmer)}</td>
-                    <td className="font-semibold text-rose-700">
-                      {formatINRFromPair(s.remainingRecoverableCreditPaise, s.remainingRecoverableCredit)}
-                    </td>
-                    <td><ErpStatusBadge status={s.status} /></td>
-                    <td className="text-right no-print">
-                      <div className="inline-flex items-center gap-1.5">
-                        {canReview && s.status === 'draft' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setApproveModal(s);
-                              setApprovePayoutMethod((s.payoutMethod && s.payoutMethod !== 'Pending' ? s.payoutMethod : 'Bank') as any);
-                              setApprovePayoutRef('');
-                              setApproveCloseCulture(s.settlementType === 'final');
-                            }}
-                            className="erp-btn-primary py-1 px-2 text-xs"
-                          >
-                            <CheckCircle2 size={13} /> Approve
-                          </button>
+                {settlements.map((s) => {
+                  const linkedBuyerId = s.buyerId?._id ? String(s.buyerId._id) : s.buyerId ? String(s.buyerId) : '';
+                  const buyerCode = s.buyerCodeSnapshot || s.buyerId?.buyerCode;
+                  const buyerDisplayName = s.buyerName || s.buyerId?.buyerName;
+                  return (
+                    <tr key={s._id}>
+                      <td className="font-mono text-xs font-bold text-blue-900">
+                        <div>{s.settlementNumber}</div>
+                        <div className="mt-0.5 font-sans">
+                          <ErpStatusBadge
+                            status={s.settlementType === 'final' ? 'completed' : 'active'}
+                            label={formatHarvestTypeLabel(s.settlementType)}
+                          />
+                        </div>
+                      </td>
+                      <td className="text-xs whitespace-nowrap">{formatDateDMY(s.harvestDate || s.createdAt)}</td>
+                      <td>
+                        <div className="font-semibold text-slate-900 text-xs">{s.farmerId?.name || s.farmerName || 'Farmer'}</div>
+                        <div className="text-[11px] font-mono text-slate-600">{s.cultureId?.cultureId || 'Historical (No Cycle)'}</div>
+                      </td>
+                      <td className="text-xs">
+                        {linkedBuyerId ? (
+                          <div>
+                            {canViewBuyers ? (
+                              <Link
+                                to={`/erp/buyers/${linkedBuyerId}`}
+                                className="font-mono text-[11px] font-bold text-blue-700 hover:underline"
+                              >
+                                {buyerCode}
+                              </Link>
+                            ) : (
+                              <span className="font-mono text-[11px] font-bold text-slate-700">{buyerCode}</span>
+                            )}
+                            <div className="font-semibold text-slate-900">{buyerDisplayName}</div>
+                            {s.buyerLocationSnapshot && <div className="text-[11px] text-slate-500">{s.buyerLocationSnapshot}</div>}
+                          </div>
+                        ) : (
+                          <div>
+                            <div className="font-semibold text-slate-800">{buyerDisplayName || 'Unlinked'}</div>
+                            {s.buyerPhone && <div className="text-[11px] font-mono text-slate-500">{s.buyerPhone}</div>}
+                            {buyerDisplayName && <span className="text-[10px] text-slate-400">Historical entry</span>}
+                          </div>
                         )}
-                        <button type="button" onClick={() => void openPrintStatement(s._id)} className="erp-btn-secondary py-1 px-2 text-xs">
-                          <Printer size={13} /> Statement
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="text-xs text-right">
+                        <div className="font-semibold">{formatIndianNumber(s.weightKg)} kg</div>
+                        <div className="text-[11px] text-slate-500">
+                          Count: {s.countPerKg != null ? formatIndianNumber(s.countPerKg) : '—'}
+                        </div>
+                      </td>
+                      <td className="text-xs text-right">
+                        <div>{formatINRFromPair(s.ratePerKgPaise, s.ratePerKg)}/kg</div>
+                        <div className="font-bold text-slate-900">{formatINRFromPair(s.grossValuePaise, s.grossValue)}</div>
+                      </td>
+                      <td className="text-xs text-right">
+                        <div className="font-semibold text-blue-900">
+                          {formatINRFromPair(s.netPayableToFarmerPaise, s.netPayableToFarmer)}
+                        </div>
+                        <div className="text-[11px] text-emerald-700">
+                          Cr: {formatINRFromPair(s.creditDeductedPaise, s.creditDeducted)}
+                        </div>
+                      </td>
+                      <td>
+                        <div className="space-y-0.5">
+                          <ErpStatusBadge status={s.status} />
+                          <div>
+                            {s.shopAuthorizedToHandleProceeds === false ? (
+                              <span className="text-[10px] font-semibold text-rose-700">Proceeds Unauth</span>
+                            ) : (
+                              <span className="text-[10px] font-semibold text-emerald-700">Authorized</span>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="text-right no-print">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1">
+                          <button type="button" onClick={() => void openDetailModal(s)} className="erp-btn-secondary py-1 px-2 text-xs">
+                            <Eye size={13} /> Details
+                          </button>
+                          {canReview && s.status === 'draft' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setApproveModal(s);
+                                setApprovePayoutMethod((s.payoutMethod && s.payoutMethod !== 'Pending' ? s.payoutMethod : 'Bank') as any);
+                                setApprovePayoutRef('');
+                                setApproveAuthorized(s.shopAuthorizedToHandleProceeds === true);
+                                setApproveCloseCulture(false);
+                              }}
+                              className="erp-btn-primary py-1 px-2 text-xs"
+                            >
+                              <CheckCircle2 size={13} /> Approve
+                            </button>
+                          )}
+                          <button type="button" onClick={() => void openPrintStatement(s._id)} className="erp-btn-secondary py-1 px-2 text-xs">
+                            <Printer size={13} /> Statement
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -419,6 +667,7 @@ export const ErpHarvestSettlementPage: React.FC = () => {
               <tr>
                 <th>Date (IST)</th>
                 <th>Farmer</th>
+                <th>Type / Buyer</th>
                 <th>Pond (Optional)</th>
                 <th>Weight (kg)</th>
                 <th>Submitted By</th>
@@ -430,9 +679,13 @@ export const ErpHarvestSettlementPage: React.FC = () => {
               {drafts.map((d) => (
                 <tr key={d._id}>
                   <td className="text-xs">{formatDateDMY(d.date || d.createdAt)}</td>
-                  <td className="font-semibold">{d.farmerName || d.farmerId}</td>
+                  <td className="font-semibold text-xs">{d.farmerName || d.farmerId}</td>
+                  <td className="text-xs">
+                    <div>{formatHarvestTypeLabel(d.settlementType)}</div>
+                    {d.buyerName && <div className="text-[11px] text-slate-500">{d.buyerCodeSnapshot ? `${d.buyerCodeSnapshot} · ` : ''}{d.buyerName}</div>}
+                  </td>
                   <td className="text-xs">{d.pondId || 'Optional / Not Specified'}</td>
-                  <td className="font-semibold">{formatIndianNumber(d.weightKg)} kg</td>
+                  <td className="font-semibold text-xs">{formatIndianNumber(d.weightKg)} kg</td>
                   <td className="text-xs">{d.submittedByName || 'Staff'}</td>
                   <td><ErpStatusBadge status={d.status} /></td>
                   <td className="text-right">
@@ -456,14 +709,23 @@ export const ErpHarvestSettlementPage: React.FC = () => {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="Create Harvest Settlement"
-        subtitle="Pond optional • Partial or Final • Medicine vs Feed credit context without double-counting"
+        subtitle="Pond optional • Parcel or Final Harvest • Registered Active Buyer • Medicine vs Feed credit context without double-counting"
         size="xl"
       >
         <form onSubmit={handleCreate} className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Shop Farmer *</label>
-              <select required value={farmerId} onChange={(e) => { setFarmerId(e.target.value); setCultureId(''); }} className="erp-input">
+              <select
+                required
+                data-testid="harvest-farmer-select"
+                value={farmerId}
+                onChange={(e) => {
+                  setFarmerId(e.target.value);
+                  setCultureId('');
+                }}
+                className="erp-input"
+              >
                 <option value="">Select farmer...</option>
                 {farmers.map((f) => (
                   <option key={f._id} value={f._id}>
@@ -473,9 +735,16 @@ export const ErpHarvestSettlementPage: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Culture Cycle (Optional)</label>
-              <select value={cultureId} onChange={(e) => setCultureId(e.target.value)} className="erp-input">
-                <option value="">All / No Specific Cycle</option>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Culture Cycle *</label>
+              <select
+                required
+                data-testid="harvest-culture-select"
+                value={cultureId}
+                onChange={(e) => setCultureId(e.target.value)}
+                disabled={!farmerId}
+                className="erp-input"
+              >
+                <option value="">{farmerId ? 'Select eligible culture cycle...' : 'Select farmer first'}</option>
                 {farmerCultures.map((c) => (
                   <option key={c._id} value={c._id}>
                     {c.cultureId} — {c.cropType} ({c.status})
@@ -484,10 +753,19 @@ export const ErpHarvestSettlementPage: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Settlement Type *</label>
-              <select value={settlementType} onChange={(e) => setSettlementType(e.target.value as any)} className="erp-input">
-                <option value="partial">Partial Harvest Settlement</option>
-                <option value="final">Final Harvest Settlement</option>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Harvest Type *</label>
+              <select
+                data-testid="harvest-type-select"
+                value={settlementType}
+                onChange={(e) => {
+                  const nextType = e.target.value as 'partial' | 'final';
+                  setSettlementType(nextType);
+                  if (nextType !== 'final') setCloseCulture(false);
+                }}
+                className="erp-input"
+              >
+                <option value="partial">Parcel Harvest</option>
+                <option value="final">Final Harvest</option>
               </select>
             </div>
           </div>
@@ -507,7 +785,7 @@ export const ErpHarvestSettlementPage: React.FC = () => {
                     </p>
                   </div>
                   <div>
-                    <p className="text-slate-500">Repayments & Returns (Context)</p>
+                    <p className="text-slate-500">Repayments &amp; Returns (Context)</p>
                     <p className="font-bold text-emerald-700">
                       {formatINR(
                         resolveAmountRupees(selectedCultureSummary.totals?.totalPaidPaise, selectedCultureSummary.totals?.totalPaid) +
@@ -529,29 +807,83 @@ export const ErpHarvestSettlementPage: React.FC = () => {
             </div>
           )}
 
-          <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 space-y-2">
-            <label className="flex items-center gap-2 text-xs font-bold text-slate-900 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={shopAuthorized}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  setShopAuthorized(checked);
-                  if (!checked) {
-                    setCommissionPercent('0');
-                    setExpenses([]);
-                    setCreditDeducted('0');
-                  }
-                }}
-              />
-              Shop is authorized by farmer & buyer to handle harvest proceeds (`shopAuthorizedToHandleProceeds`)
-            </label>
-            {!shopAuthorized && (
-              <div className="flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">
-                <ShieldAlert size={15} className="shrink-0 mt-0.5" />
-                <span>
-                  Because the shop is NOT authorized to handle harvest proceeds, commission, authorized expenses, and credit deductions must remain ₹0.00 (enforced by server 422 policy).
-                </span>
+          {/* Registered Active Buyer Selection (Phase 2) */}
+          <div className="p-3.5 rounded-lg border border-blue-200 bg-blue-50/40 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold uppercase text-blue-950 flex items-center gap-1.5">
+                <UserCheck size={14} /> Registered Buyer Selection (Active Buyers Only) *
+              </span>
+              {canViewBuyers && (
+                <Link to="/erp/buyers" className="text-xs font-semibold text-blue-700 hover:underline">
+                  Buyer not registered? Add in Buyer Management →
+                </Link>
+              )}
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Filter Active Buyers</label>
+                <div className="relative">
+                  <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={buyerSearchQuery}
+                    onChange={(e) => setBuyerSearchQuery(e.target.value)}
+                    placeholder="Code, name, company, mobile or location..."
+                    style={{ paddingLeft: '2.1rem' }}
+                    className="erp-input text-xs"
+                  />
+                </div>
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Select Registered Buyer *</label>
+                <select
+                  required
+                  data-testid="harvest-buyer-select"
+                  value={selectedBuyerId}
+                  onChange={(e) => handleSelectBuyer(e.target.value)}
+                  className="erp-input text-xs"
+                >
+                  <option value="">Select active registered buyer ({filteredActiveBuyers.length} available)...</option>
+                  {filteredActiveBuyers.map((b) => (
+                    <option key={b._id} value={b._id}>
+                      {b.buyerCode} — {b.buyerName}
+                      {b.companyName ? ` (${b.companyName})` : ''} · {b.mobileNumber}
+                      {b.location ? ` · ${b.location}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {selectedBuyer && (
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 bg-white border border-blue-100 rounded p-2.5 text-xs">
+                <div>
+                  <span className="text-[10px] uppercase text-slate-500 block">Buyer Code</span>
+                  <strong className="font-mono text-blue-900">{selectedBuyer.buyerCode}</strong>
+                </div>
+                <div>
+                  <span className="text-[10px] uppercase text-slate-500 block">Buyer / Company</span>
+                  <strong className="text-slate-900">{selectedBuyer.buyerName}</strong>
+                  {selectedBuyer.companyName && <p className="text-[11px] text-slate-500">{selectedBuyer.companyName}</p>}
+                </div>
+                <div>
+                  <span className="text-[10px] uppercase text-slate-500 block">Mobile</span>
+                  <span className="font-mono text-slate-800">{selectedBuyer.mobileNumber}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] uppercase text-slate-500 block">Location</span>
+                  <span className="text-slate-800">{selectedBuyer.location || '—'}</span>
+                </div>
+                {isFinancial ? (
+                  <div>
+                    <span className="text-[10px] uppercase text-slate-500 block">Default Terms</span>
+                    <strong className="text-slate-900">{buyerDefaultCommissionPct}% comm · {selectedBuyer.paymentDueDays ?? 0}d due</strong>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1 text-[11px] text-amber-800">
+                    <Lock size={12} /> Commission Terms Confidential
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -567,7 +899,7 @@ export const ErpHarvestSettlementPage: React.FC = () => {
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Count / kg</label>
-              <input type="number" step="1" value={countPerKg} onChange={(e) => setCountPerKg(e.target.value)} className="erp-input" placeholder="e.g. 40" />
+              <input type="number" step="1" min="0" value={countPerKg} onChange={(e) => setCountPerKg(e.target.value)} className="erp-input" placeholder="e.g. 40" />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Weight (kg) *</label>
@@ -579,28 +911,92 @@ export const ErpHarvestSettlementPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Buyer Name</label>
-              <input value={buyerName} onChange={(e) => setBuyerName(e.target.value)} className="erp-input" />
+          {/* Commission Handling (Authorized Finance Only + Buyer-Paid Conflict Guard) */}
+          {isFinancial ? (
+            <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 space-y-2.5 text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-start">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Applied Commission % {selectedBuyer ? `(Buyer Default: ${buyerDefaultCommissionPct}%)` : ''}
+                  </label>
+                  <input
+                    type="number"
+                    data-testid="harvest-commission-input"
+                    step="0.01"
+                    min="0"
+                    max="100"
+                    value={commissionPercent}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCommissionPercent(val);
+                      if (Number(val || 0) > 0) setSettleImmediately(false);
+                    }}
+                    className="erp-input"
+                  />
+                </div>
+                {isCommissionOverridden && (
+                  <div className="md:col-span-2">
+                    <label className="block font-semibold text-amber-900 mb-1">
+                      Commission Override Reason * (Override: {buyerDefaultCommissionPct}% → {commissionPercent}%)
+                    </label>
+                    <input
+                      required
+                      data-testid="harvest-commission-reason-input"
+                      value={commissionOverrideReason}
+                      onChange={(e) => setCommissionOverrideReason(e.target.value)}
+                      placeholder="Explain why buyer default commission % is overridden for this harvest"
+                      className="erp-input"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {hasCommissionConflict && (
+                <div className="flex items-start gap-2 text-xs text-rose-900 bg-rose-50 border border-rose-200 rounded p-2.5">
+                  <AlertTriangle size={15} className="shrink-0 mt-0.5 text-rose-700" />
+                  <span>
+                    <strong>Buyer-Paid Commission Calculation Blocker:</strong> Current settlement math deducts commission (
+                    {commissionPercent}%, {formatINR(Math.round((previewCalc.gross * Number(commissionPercent || 0))) / 100)}) from the farmer&apos;s harvest proceeds, which conflicts with buyer-paid commission requirements. Financial settlement (<code>Settle Immediately</code> / <code>Approve &amp; Post Ledger</code>) is blocked until owner approves the corrected calculation. Save as <strong>Draft</strong> to preserve linked buyer and commission override snapshots safely.
+                  </span>
+                </div>
+              )}
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Buyer Phone</label>
-              <input value={buyerPhone} onChange={(e) => setBuyerPhone(e.target.value)} className="erp-input" />
+          ) : (
+            <div className="p-3 rounded-lg border border-amber-200 bg-amber-50/70 text-xs text-amber-900 flex items-center gap-2">
+              <Lock size={14} className="shrink-0" />
+              <span>
+                Buyer commission rate and payment terms are resolved confidentially on the server from Buyer Master. Commission visibility and overrides are restricted to Authorized Finance roles.
+              </span>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Commission %</label>
+          )}
+
+          {/* Proceeds Authorization (Unchecked by Default) */}
+          <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 space-y-2">
+            <label className="flex items-center gap-2 text-xs font-bold text-slate-900 cursor-pointer">
               <input
-                type="number"
-                step="0.01"
-                min="0"
-                max="100"
-                disabled={!shopAuthorized}
-                value={commissionPercent}
-                onChange={(e) => setCommissionPercent(e.target.value)}
-                className="erp-input"
+                type="checkbox"
+                data-testid="shop-authorized-checkbox"
+                checked={shopAuthorized}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setShopAuthorized(checked);
+                  if (!checked) {
+                    setExpenses([]);
+                    setCreditDeducted('0');
+                    setSettleImmediately(false);
+                  }
+                }}
               />
-            </div>
+              Shop is explicitly authorized by farmer &amp; buyer to handle harvest proceeds (`shopAuthorizedToHandleProceeds`)
+            </label>
+            {!shopAuthorized && (
+              <div className="flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">
+                <ShieldAlert size={15} className="shrink-0 mt-0.5" />
+                <span>
+                  Unchecked by default for financial safety. Draft harvest entries can be saved without posting ledger transactions. Expenses, credit deduction, and financial settlement require explicit authorization.
+                </span>
+              </div>
+            )}
           </div>
 
           {shopAuthorized && (
@@ -681,7 +1077,12 @@ export const ErpHarvestSettlementPage: React.FC = () => {
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Payout Method</label>
-              <select value={payoutMethod} onChange={(e) => setPayoutMethod(e.target.value as any)} className="erp-input">
+              <select
+                value={payoutMethod}
+                disabled={!settleImmediately}
+                onChange={(e) => setPayoutMethod(e.target.value as any)}
+                className="erp-input"
+              >
                 <option value="Bank">Bank</option>
                 <option value="UPI">UPI</option>
                 <option value="Cash">Cash</option>
@@ -690,7 +1091,7 @@ export const ErpHarvestSettlementPage: React.FC = () => {
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Payout / UTR Reference</label>
-              <input value={payoutReference} onChange={(e) => setPayoutReference(e.target.value)} className="erp-input" />
+              <input value={payoutReference} disabled={!settleImmediately} onChange={(e) => setPayoutReference(e.target.value)} className="erp-input" />
             </div>
           </div>
 
@@ -700,8 +1101,8 @@ export const ErpHarvestSettlementPage: React.FC = () => {
               <p className="text-sm font-bold">{formatINR(previewCalc.gross)}</p>
             </div>
             <div>
-              <p className="text-slate-300">Charges (Comm + Exp)</p>
-              <p className="text-sm font-bold">{formatINR(previewCalc.commAmt + previewCalc.expTotal)}</p>
+              <p className="text-slate-300">{isFinancial ? 'Legacy Charges (Comm + Exp)' : 'Handling Expenses'}</p>
+              <p className="text-sm font-bold">{formatINR(isFinancial ? previewCalc.commAmt + previewCalc.expTotal : previewCalc.expTotal)}</p>
             </div>
             <div>
               <p className="text-slate-300">Net Payable to Farmer</p>
@@ -714,14 +1115,31 @@ export const ErpHarvestSettlementPage: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-4 text-xs">
-            <label className="flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
-              <input type="checkbox" checked={settleImmediately} onChange={(e) => setSettleImmediately(e.target.checked)} />
-              Settle immediately (post atomic credit recovery ledger entry now)
+            <label
+              className={`flex items-center gap-2 font-semibold ${
+                shopAuthorized && !hasCommissionConflict ? 'text-slate-800 cursor-pointer' : 'text-slate-400 cursor-not-allowed'
+              }`}
+            >
+              <input
+                type="checkbox"
+                data-testid="settle-immediately-checkbox"
+                disabled={!shopAuthorized || hasCommissionConflict}
+                checked={settleImmediately}
+                onChange={(e) => {
+                  setSettleImmediately(e.target.checked);
+                  if (!e.target.checked) setCloseCulture(false);
+                }}
+              />
+              Settle immediately (disabled by default; requires authorization &amp; 0% commission conflict)
             </label>
-            {settlementType === 'final' && cultureId && (
+            {settlementType === 'final' && settleImmediately && cultureId && canManageCultures && (
               <label className="flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
-                <input type="checkbox" checked={closeCulture} onChange={(e) => setCloseCulture(e.target.checked)} />
-                Mark linked Culture Cycle completed on final settlement
+                <input
+                  type="checkbox"
+                  checked={closeCulture}
+                  onChange={(e) => setCloseCulture(e.target.checked)}
+                />
+                Separately confirm closing linked Culture Cycle after final settlement
               </label>
             )}
           </div>
@@ -735,13 +1153,102 @@ export const ErpHarvestSettlementPage: React.FC = () => {
             <button type="button" onClick={() => setCreateOpen(false)} className="erp-btn-secondary">Cancel</button>
             <button
               type="submit"
-              disabled={saving || previewCalc.overMax || previewCalc.chargesExceedGross}
+              data-testid="submit-harvest-btn"
+              disabled={
+                saving ||
+                !farmerId ||
+                !cultureId ||
+                !selectedBuyerId ||
+                Number(weightKg) <= 0 ||
+                previewCalc.overMax ||
+                previewCalc.chargesExceedGross
+              }
               className="erp-btn-primary"
             >
-              {saving ? 'Saving...' : settleImmediately ? 'Create & Settle Harvest' : 'Save Settlement Draft'}
+              {saving ? 'Saving...' : settleImmediately ? 'Create & Settle Harvest' : 'Save Harvest Draft'}
             </button>
           </div>
         </form>
+      </ErpModal>
+
+      {/* Harvest Settlement Detail Modal */}
+      <ErpModal
+        open={Boolean(detailModal)}
+        onClose={() => setDetailModal(null)}
+        title={`Harvest Details — ${detailModal?.settlementNumber || ''}`}
+        subtitle={`${formatHarvestTypeLabel(detailModal?.settlementType)} • ${detailModal?.status?.toUpperCase() || ''}`}
+        size="lg"
+      >
+        {detailModal && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70 space-y-1">
+                <p className="font-bold uppercase text-slate-500 text-[10px]">Farmer &amp; Culture Cycle</p>
+                <p className="font-semibold text-slate-900 text-sm">{detailModal.farmerId?.name || detailModal.farmerName}</p>
+                <p className="font-mono text-slate-700">Culture: {detailModal.cultureId?.cultureId || 'Historical (No Cycle Linked)'}</p>
+                <p>Harvest Date: {formatDateDMY(detailModal.harvestDate || detailModal.createdAt)}</p>
+                <p>Type: <strong>{formatHarvestTypeLabel(detailModal.settlementType)}</strong></p>
+              </div>
+              <div className="p-3 rounded-lg border border-blue-200 bg-blue-50/40 space-y-1">
+                <p className="font-bold uppercase text-blue-900 text-[10px]">Buyer Snapshot</p>
+                {detailModal.buyerId ? (
+                  <>
+                    <p className="font-mono font-bold text-blue-900">
+                      {detailModal.buyerCodeSnapshot || detailModal.buyerId?.buyerCode}
+                    </p>
+                    <p className="font-semibold text-slate-900 text-sm">{detailModal.buyerName}</p>
+                    {detailModal.buyerCompanyNameSnapshot && <p className="text-slate-600">{detailModal.buyerCompanyNameSnapshot}</p>}
+                    <p className="font-mono text-slate-700">{detailModal.buyerPhone}</p>
+                    {detailModal.buyerLocationSnapshot && <p className="text-slate-600">{detailModal.buyerLocationSnapshot}</p>}
+                    {canViewBuyers && (
+                      <Link
+                        to={`/erp/buyers/${detailModal.buyerId?._id || detailModal.buyerId}`}
+                        className="inline-block font-semibold text-blue-700 hover:underline pt-1"
+                      >
+                        Open Buyer Details →
+                      </Link>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <p className="font-semibold text-slate-900">{detailModal.buyerName || 'Historical / Free-text'}</p>
+                    {detailModal.buyerPhone && <p className="font-mono text-slate-600">{detailModal.buyerPhone}</p>}
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 rounded-lg border border-slate-200 bg-white">
+              <div><span className="text-slate-500 block">Count (/kg)</span><strong>{detailModal.countPerKg ?? '—'}</strong></div>
+              <div><span className="text-slate-500 block">Weight</span><strong>{formatIndianNumber(detailModal.weightKg)} kg</strong></div>
+              <div><span className="text-slate-500 block">Rate (/kg)</span><strong>{formatINRFromPair(detailModal.ratePerKgPaise, detailModal.ratePerKg)}</strong></div>
+              <div><span className="text-slate-500 block">Gross Value</span><strong className="text-blue-950">{formatINRFromPair(detailModal.grossValuePaise, detailModal.grossValue)}</strong></div>
+            </div>
+
+            {isFinancial && !detailModal.commissionRestricted && (
+              <div className="p-3 rounded-lg border border-amber-200 bg-amber-50/50 space-y-1">
+                <p className="font-bold uppercase text-amber-900 text-[10px]">Commission Snapshot Audit (Finance Only)</p>
+                <div className="flex flex-wrap gap-4">
+                  <span>Buyer Default Snapshot: <strong>{detailModal.defaultCommissionPercentSnapshot ?? 0}%</strong></span>
+                  <span>Applied Commission: <strong>{detailModal.appliedCommissionPercent ?? detailModal.commissionPercent ?? 0}%</strong></span>
+                  <span>Payment Due Days Snapshot: <strong>{detailModal.paymentDueDaysSnapshot ?? 0} days</strong></span>
+                </div>
+                {detailModal.commissionOverridden && (
+                  <p className="text-amber-900">
+                    Override Reason: <strong>{detailModal.commissionOverrideReason}</strong> (by {detailModal.commissionAuthorizedByName || detailModal.commissionAuthorizedBy})
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button type="button" onClick={() => setDetailModal(null)} className="erp-btn-secondary">Close</button>
+              <button type="button" onClick={() => { const id = detailModal._id; setDetailModal(null); void openPrintStatement(id); }} className="erp-btn-primary">
+                <Printer size={14} /> View Statement
+              </button>
+            </div>
+          </div>
+        )}
       </ErpModal>
 
       {/* Approve Draft Modal */}
@@ -753,10 +1260,35 @@ export const ErpHarvestSettlementPage: React.FC = () => {
       >
         <form onSubmit={handleApproveDraft} className="space-y-4">
           <div className="text-xs bg-blue-50 border border-blue-200 rounded-lg p-3 space-y-1">
+            <div>Harvest Type: <strong>{formatHarvestTypeLabel(approveModal?.settlementType)}</strong></div>
+            {approveModal?.buyerName && (
+              <div>Buyer: <strong>{approveModal.buyerCodeSnapshot ? `${approveModal.buyerCodeSnapshot} — ` : ''}{approveModal.buyerName}</strong></div>
+            )}
             <div>Gross Proceeds: <strong>{formatINRFromPair(approveModal?.grossValuePaise)}</strong></div>
             <div>Credit to Recover: <strong>{formatINRFromPair(approveModal?.creditDeductedPaise)}</strong></div>
             <div>Net Farmer Payout: <strong>{formatINRFromPair(approveModal?.netPayableToFarmerPaise)}</strong></div>
           </div>
+
+          {approveHasCommissionConflict && (
+            <div className="flex items-start gap-2 text-xs text-rose-900 bg-rose-50 border border-rose-200 rounded p-2.5">
+              <AlertTriangle size={15} className="shrink-0 mt-0.5 text-rose-700" />
+              <span>
+                <strong>Settlement Blocked:</strong> Buyer commission &gt; 0% currently deducts from Farmer proceeds under legacy math, conflicting with Buyer-paid commission requirements pending owner approval.
+              </span>
+            </div>
+          )}
+
+          {approveModal && approveModal.shopAuthorizedToHandleProceeds !== true && !approveHasCommissionConflict && (
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={approveAuthorized}
+                onChange={(e) => setApproveAuthorized(e.target.checked)}
+              />
+              Confirm explicit shop proceeds handling authorization before posting settlement
+            </label>
+          )}
+
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Payout Method</label>
             <select value={approvePayoutMethod} onChange={(e) => setApprovePayoutMethod(e.target.value as any)} className="erp-input">
@@ -770,15 +1302,23 @@ export const ErpHarvestSettlementPage: React.FC = () => {
             <label className="block text-xs font-semibold text-slate-700 mb-1">Payout Reference / UTR</label>
             <input value={approvePayoutRef} onChange={(e) => setApprovePayoutRef(e.target.value)} className="erp-input" />
           </div>
-          {approveModal?.cultureId && (
+          {approveModal?.cultureId && approveModal?.settlementType === 'final' && canManageCultures && (
             <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
               <input type="checkbox" checked={approveCloseCulture} onChange={(e) => setApproveCloseCulture(e.target.checked)} />
-              Complete linked culture cycle
+              Separately confirm closing linked culture cycle on settlement
             </label>
           )}
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setApproveModal(null)} className="erp-btn-secondary">Cancel</button>
-            <button type="submit" disabled={saving} className="erp-btn-primary">
+            <button
+              type="submit"
+              disabled={
+                saving ||
+                approveHasCommissionConflict ||
+                (approveModal?.shopAuthorizedToHandleProceeds !== true && !approveAuthorized)
+              }
+              className="erp-btn-primary"
+            >
               {saving ? 'Settling...' : 'Confirm & Post Ledger'}
             </button>
           </div>
@@ -794,24 +1334,28 @@ export const ErpHarvestSettlementPage: React.FC = () => {
       >
         {statementDoc && (
           <ErpPrintLetterhead
-            documentTitle={`HARVEST SETTLEMENT (${statementDoc.settlementType?.toUpperCase() || 'PARTIAL'})`}
+            documentTitle={`HARVEST SETTLEMENT (${statementDoc.harvestTypeLabel?.toUpperCase() || formatHarvestTypeLabel(statementDoc.settlementType).toUpperCase()})`}
             documentNumber={statementDoc.settlementNumber}
             generatedAt={statementDoc.generatedAt}
           >
             <div className="grid grid-cols-2 gap-4 text-xs border-b border-slate-200 pb-3">
               <div>
-                <p className="font-bold text-slate-800 uppercase">Farmer & Cycle</p>
+                <p className="font-bold text-slate-800 uppercase">Farmer &amp; Cycle</p>
                 <p className="font-semibold text-sm">{statementDoc.farmer?.name}</p>
                 <p>{statementDoc.farmer?.farmerCode} • {statementDoc.farmer?.village || statementDoc.farmer?.phoneNumber}</p>
-                <p>Cycle: {statementDoc.culture?.cultureId || 'Standalone / All Cycles'}</p>
+                <p>Cycle: {statementDoc.culture?.cultureId || 'Standalone / Historical'}</p>
               </div>
               <div className="text-right">
-                <p className="font-bold text-slate-800 uppercase">Buyer & Produce</p>
-                <p>Buyer: {statementDoc.buyer?.buyerName || 'Direct / Unspecified'}</p>
+                <p className="font-bold text-slate-800 uppercase">Buyer &amp; Produce</p>
+                <p>
+                  Buyer: {statementDoc.buyer?.buyerCode ? `${statementDoc.buyer.buyerCode} — ` : ''}
+                  {statementDoc.buyer?.buyerName || 'Direct / Unspecified'}
+                </p>
                 <p>Harvest Date: {formatDateDMY(statementDoc.harvestDate)}</p>
                 <p>
-                  {statementDoc.produce?.species || 'Aquaculture'} • {formatIndianNumber(statementDoc.produce?.weightKg)} kg @{' '}
-                  {formatINRFromPair(statementDoc.produce?.ratePerKgPaise)}/kg
+                  {statementDoc.produce?.species || 'Aquaculture'}
+                  {statementDoc.produce?.countPerKg ? ` · Count ${statementDoc.produce.countPerKg}/kg` : ''} •{' '}
+                  {formatIndianNumber(statementDoc.produce?.weightKg)} kg @ {formatINRFromPair(statementDoc.produce?.ratePerKgPaise)}/kg
                 </p>
               </div>
             </div>
@@ -819,11 +1363,11 @@ export const ErpHarvestSettlementPage: React.FC = () => {
             <div className="grid grid-cols-2 gap-4 text-xs bg-slate-50 p-3 rounded border border-slate-200">
               <div>
                 <p className="font-bold text-slate-800 uppercase mb-1">Credit Breakdown (Informational Context)</p>
-                <div className="flex justify-between"><span>Medicine & Health Inputs:</span><span>{formatINRFromPair(statementDoc.creditContext?.medicineTotalPaise)}</span></div>
+                <div className="flex justify-between"><span>Medicine &amp; Health Inputs:</span><span>{formatINRFromPair(statementDoc.creditContext?.medicineTotalPaise)}</span></div>
                 <div className="flex justify-between"><span>Feed Inputs:</span><span>{formatINRFromPair(statementDoc.creditContext?.feedTotalPaise)}</span></div>
                 <div className="flex justify-between"><span>Other Inputs:</span><span>{formatINRFromPair(statementDoc.creditContext?.otherCategoryTotalPaise)}</span></div>
                 <div className="flex justify-between border-t border-slate-200 mt-1 pt-1 font-semibold">
-                  <span>Previous Repayments & Returns:</span>
+                  <span>Previous Repayments &amp; Returns:</span>
                   <span>
                     {formatINR(
                       resolveAmountRupees(statementDoc.creditContext?.previousRepaymentsPaise) +
@@ -835,7 +1379,12 @@ export const ErpHarvestSettlementPage: React.FC = () => {
               <div>
                 <p className="font-bold text-slate-800 uppercase mb-1">Settlement Waterfall</p>
                 <div className="flex justify-between"><span>Gross Harvest Proceeds:</span><span className="font-semibold">{formatINRFromPair(statementDoc.produce?.grossValuePaise)}</span></div>
-                <div className="flex justify-between"><span>Less Commission ({statementDoc.deductions?.commissionPercent || 0}%):</span><span>-{formatINRFromPair(statementDoc.deductions?.commissionAmountPaise)}</span></div>
+                {isFinancial && !statementDoc.deductions?.commissionRestricted && (
+                  <div className="flex justify-between">
+                    <span>Less Commission ({statementDoc.deductions?.commissionPercent || 0}%):</span>
+                    <span>-{formatINRFromPair(statementDoc.deductions?.commissionAmountPaise)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between"><span>Less Authorized Expenses:</span><span>-{formatINRFromPair(statementDoc.deductions?.totalExpensesPaise)}</span></div>
                 <div className="flex justify-between"><span>Less Credit Recovery Applied:</span><span>-{formatINRFromPair(statementDoc.deductions?.creditDeductedPaise)}</span></div>
                 <div className="flex justify-between border-t border-slate-300 mt-1 pt-1 font-bold text-blue-950 text-sm">

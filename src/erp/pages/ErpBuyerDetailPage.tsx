@@ -15,14 +15,21 @@ import {
   Plus,
   UserCheck,
   UserX,
+  Wheat,
 } from 'lucide-react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useErpI18n } from '../i18n/erpLabels';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
 import { shopErpApi } from '../services/shopErpApi';
 import { validateBuyerFormInput, type BuyerFormFields } from '../utils/buyerHelpers';
-import { formatDateDMY, formatDateTimeIST, formatErpError } from '../utils/formatters';
+import {
+  formatDateDMY,
+  formatDateTimeIST,
+  formatErpError,
+  formatIndianNumber,
+  formatINRFromPair,
+} from '../utils/formatters';
 import {
   ErpConfirmDialog,
   ErpErrorBanner,
@@ -47,9 +54,12 @@ export const ErpBuyerDetailPage: React.FC = () => {
   const canViewAudit =
     hasErpPermission(user?.role, 'buyers:view', user?.backendRole) ||
     hasErpPermission(user?.role, 'audit:view', user?.backendRole);
+  const canViewHarvests = hasErpPermission(user?.role, 'harvests:review', user?.backendRole);
 
   const [buyer, setBuyer] = useState<any>(null);
   const [audits, setAudits] = useState<any[]>([]);
+  const [harvests, setHarvests] = useState<any[]>([]);
+  const [activeTab, setActiveTab] = useState<'profile' | 'harvests'>('profile');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -114,15 +124,19 @@ export const ErpBuyerDetailPage: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const [bRes, auRes] = await Promise.allSettled([
+      const [bRes, auRes, hvRes] = await Promise.allSettled([
         shopErpApi.getBuyer(id),
         canViewAudit ? shopErpApi.getBuyerAuditHistory(id) : Promise.resolve(null),
+        shopErpApi.getBuyerHarvests(id),
       ]);
       if (bRes.status === 'fulfilled') setBuyer(bRes.value);
       else setError(formatErpError(bRes.reason));
 
       if (auRes.status === 'fulfilled' && auRes.value) {
         setAudits(Array.isArray(auRes.value?.logs) ? auRes.value.logs : []);
+      }
+      if (hvRes.status === 'fulfilled' && hvRes.value) {
+        setHarvests(Array.isArray(hvRes.value?.items) ? hvRes.value.items : []);
       }
     } finally {
       setLoading(false);
@@ -369,12 +383,96 @@ export const ErpBuyerDetailPage: React.FC = () => {
       {error && <ErpErrorBanner message={error} onDismiss={() => setError(null)} />}
       {success && <ErpSuccessBanner message={success} onDismiss={() => setSuccess(null)} />}
 
-      {/* Phase 1 explicit non-fabrication scope banner */}
+      {/* Phase 2 explicit non-fabrication scope banner */}
       <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-4 py-2.5 text-xs text-blue-950 flex items-center gap-2">
         <Info size={15} className="shrink-0 text-blue-700" />
         <span>{t('buyers.phase1Notice')}</span>
       </div>
 
+      {/* Buyer Detail Navigation Tabs */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
+        <button
+          type="button"
+          onClick={() => setActiveTab('profile')}
+          className={activeTab === 'profile' ? 'erp-btn-primary text-xs py-1.5' : 'erp-btn-secondary text-xs py-1.5'}
+        >
+          <Building2 size={14} /> Profile &amp; Agreements
+        </button>
+        <button
+          type="button"
+          data-testid="buyer-harvest-history-tab"
+          onClick={() => setActiveTab('harvests')}
+          className={activeTab === 'harvests' ? 'erp-btn-primary text-xs py-1.5' : 'erp-btn-secondary text-xs py-1.5'}
+        >
+          <Wheat size={14} /> {t('buyers.harvestHistory')} ({harvests.length})
+        </button>
+      </div>
+
+      {activeTab === 'harvests' ? (
+        <div className="erp-card overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
+            <div>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                <Wheat size={14} className="text-blue-700" /> Linked Harvest History ({harvests.length})
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Read-only real database harvest records linked to {buyer.buyerCode}. Buyer receivable, commission ledger, and payment totals remain excluded in Phase 2.
+              </p>
+            </div>
+            {canViewHarvests && (
+              <Link to={`/erp/harvests?buyerId=${buyer._id}`} className="erp-btn-secondary text-xs py-1 px-2.5">
+                Open in Harvest Settlements →
+              </Link>
+            )}
+          </div>
+          {harvests.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500">
+              No harvest settlements linked to {buyer.buyerName} ({buyer.buyerCode}) yet.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left erp-table">
+                <thead>
+                  <tr>
+                    <th>Harvest Date</th>
+                    <th>Harvest Ref</th>
+                    <th>Farmer</th>
+                    <th>Culture ID</th>
+                    <th>Harvest Type</th>
+                    <th className="text-right">Count (/kg)</th>
+                    <th className="text-right">Weight (kg)</th>
+                    <th className="text-right">Rate (/kg)</th>
+                    <th className="text-right">Gross Value</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {harvests.map((h: any) => (
+                    <tr key={h._id}>
+                      <td className="text-xs whitespace-nowrap">{formatDateDMY(h.harvestDate || h.createdAt)}</td>
+                      <td className="font-mono text-xs font-bold text-blue-900">{h.settlementNumber}</td>
+                      <td className="text-xs font-semibold text-slate-900">{h.farmerId?.name || h.farmerName || '—'}</td>
+                      <td className="font-mono text-xs text-slate-700">{h.cultureId?.cultureId || '—'}</td>
+                      <td className="text-xs">
+                        <ErpStatusBadge
+                          status={h.settlementType === 'final' ? 'completed' : 'active'}
+                          label={h.settlementType === 'final' ? t('harvest.typeFinal') : t('harvest.typeParcel')}
+                        />
+                      </td>
+                      <td className="text-xs text-right font-mono">{h.countPerKg != null ? formatIndianNumber(h.countPerKg) : '—'}</td>
+                      <td className="text-xs text-right font-semibold">{formatIndianNumber(h.weightKg)}</td>
+                      <td className="text-xs text-right font-mono">{formatINRFromPair(h.ratePerKgPaise, h.ratePerKg)}</td>
+                      <td className="text-xs text-right font-bold text-slate-900">{formatINRFromPair(h.grossValuePaise, h.grossValue)}</td>
+                      <td><ErpStatusBadge status={h.status} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : (
+      <>
       {/* Main Details Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Registered Buyer Information */}
@@ -590,6 +688,8 @@ export const ErpBuyerDetailPage: React.FC = () => {
             </div>
           )}
         </div>
+      )}
+      </>
       )}
 
       {/* Edit Profile Modal */}

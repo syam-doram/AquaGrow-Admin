@@ -186,7 +186,10 @@ const DICTIONARY: Record<ErpLocale, Record<string, string>> = {
     'buyers.auditHistory': 'Buyer Audit History',
     'buyers.financeRestrictedTitle': 'Commission & Bank Details Restricted',
     'buyers.financeRestrictedDesc': 'Default commission percentage, payment terms, and bank account details are restricted to Authorized Finance roles.',
-    'buyers.phase1Notice': 'Phase 1 Buyer Master only: harvest procurement ledgers & settlement history will link here once Harvest Settlements integration is approved.',
+    'buyers.phase1Notice': 'Linked harvests show actual Buyer Master records only. Buyer financial ledgers, commission receivables, and payment balances will be added in later phases.',
+    'buyers.harvestHistory': 'Harvest History',
+    'harvest.typeParcel': 'Parcel Harvest',
+    'harvest.typeFinal': 'Final Harvest',
   },
   te: {
     'brand.name': 'కాకతీయ ఆక్వా నీడ్స్',
@@ -371,7 +374,10 @@ const DICTIONARY: Record<ErpLocale, Record<string, string>> = {
     'buyers.auditHistory': 'మార్పుల ఆడిట్ చరిత్ర',
     'buyers.financeRestrictedTitle': 'కమిషన్ & బ్యాంకు వివరాలు పరిమితం',
     'buyers.financeRestrictedDesc': 'డిఫాల్ట్ కమిషన్ %, చెల్లింపు నిబంధనలు మరియు బ్యాంకు ఖాతా వివరాలు ఆర్థిక అధికారం ఉన్న పాత్రలకు మాత్రమే కనిపిస్తాయి.',
-    'buyers.phase1Notice': 'దశ 1 బయ్యర్ మాస్టర్ మాత్రమే: హార్వెస్ట్ సెటిల్మెంట్ అనుసంధానం ఆమోదించబడిన తర్వాత పంట సేకరణ మరియు బాకీల చరిత్ర ఇక్కడ కనిపిస్తుంది.',
+    'buyers.phase1Notice': 'అనుసంధానిత హార్వెస్ట్ రికార్డులు మాత్రమే కనిపిస్తాయి. కొనుగోలుదారు బకాయిలు, కమిషన్ లెడ్జర్ మరియు చెల్లింపుల గణన తదుపరి దశలలో జతచేయబడతాయి.',
+    'buyers.harvestHistory': 'హార్వెస్ట్ చరిత్ర',
+    'harvest.typeParcel': 'పార్శిల్ హార్వెస్ట్',
+    'harvest.typeFinal': 'ఫైనల్ హార్వెస్ట్',
   },
 };
 

@@ -312,8 +312,9 @@ export const shopErpApi = {
   // ── Harvest Drafts & Settlements ──────────────────────────────────────────
   listHarvestDrafts: (params?: { status?: string; farmerId?: string; from?: string; to?: string }) =>
     erpGet<any[]>(`/harvests${buildQs(params)}`),
-  listHarvestSettlements: (params?: { farmerId?: string; cultureId?: string; status?: string }) =>
+  listHarvestSettlements: (params?: { farmerId?: string; cultureId?: string; status?: string; buyerId?: string; settlementType?: string }) =>
     erpGet<any[]>(`/harvests/settlements${buildQs(params)}`),
+  getHarvestSettlement: (id: string) => erpGet<any>(`/harvests/settlements/${id}`),
   getHarvestSettlementStatement: (id: string) => erpGet<any>(`/harvests/settlements/${id}/statement`),
   createHarvestSettlement: (body: any, idempotencyKey?: string) =>
     erpMutate<any>('/harvests/settlements', 'POST', body, idempotencyKey),
@@ -545,6 +546,8 @@ export const shopErpApi = {
     gstin?: string;
   }) => erpGet<any>(`/shop/buyers/check-duplicates${buildQs(params)}`, 0),
   getBuyer: (id: string) => erpGet<any>(`/shop/buyers/${id}`),
+  getBuyerHarvests: (id: string, limit = 200) =>
+    erpGet<any>(`/shop/buyers/${id}/harvests${buildQs({ limit })}`),
   getBuyerAuditHistory: (id: string, limit = 100) =>
     erpGet<any>(`/shop/buyers/${id}/audit-history${buildQs({ limit })}`),
   createBuyer: (body: Record<string, any>, idempotencyKey?: string) =>

@@ -236,6 +236,14 @@ test('Confidential financial redaction and workflow guards are wired across ERP 
   assert.ok(harvestPage.includes('shopAuthorizedToHandleProceeds'));
   assert.ok(harvestPage.includes('getHarvestSettlementStatement'));
   assert.ok(harvestPage.includes('without double-counting'));
+  assert.ok(harvestPage.includes('Parcel Harvest'), 'Harvest settlements must display Parcel Harvest');
+  assert.ok(harvestPage.includes('Final Harvest'), 'Harvest settlements must display Final Harvest');
+  assert.equal(/Partial Harvest/.test(harvestPage), false, 'Partial Harvest label must be replaced with Parcel Harvest');
+  assert.ok(harvestPage.includes('isFinancialRole'), 'Harvest page must gate commission controls behind financial RBAC');
+  assert.ok(harvestPage.includes('useState(false)'), 'Proceeds auth & settleImmediately must default to false');
+
+  const buyerDetail = fs.readFileSync(path.join(erpDir, 'pages/ErpBuyerDetailPage.tsx'), 'utf8');
+  assert.ok(buyerDetail.includes('getBuyerHarvests'), 'Buyer detail page must load linked harvest history');
 
   const dayClosePage = fs.readFileSync(path.join(erpDir, 'pages/ErpDayClosePage.tsx'), 'utf8');
   assert.ok(dayClosePage.includes('applyStockAdjustment'));
