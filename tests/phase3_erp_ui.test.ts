@@ -295,6 +295,13 @@ test('Confidential financial redaction and workflow guards are wired across ERP 
   assert.ok(buyersPage.includes('isFinancial'), 'Buyers page must gate commission & bank fields behind isFinancialRole');
   const buyerDetailPage = fs.readFileSync(path.join(erpDir, 'pages/ErpBuyerDetailPage.tsx'), 'utf8');
   assert.ok(buyerDetailPage.includes('isFinancial'), 'Buyer detail page must gate commission, terms & bank fields behind isFinancialRole');
+
+  const farmersPage = fs.readFileSync(path.join(erpDir, 'pages/ErpFarmersPage.tsx'), 'utf8');
+  assert.ok(farmersPage.includes('activeCultureCount') && farmersPage.includes('completedCultureCount'), 'Farmer list must render active/completed culture counts');
+  const farmerDetailPage = fs.readFileSync(path.join(erpDir, 'pages/ErpFarmerDetailPage.tsx'), 'utf8');
+  assert.ok(farmerDetailPage.includes('/erp/cultures/') && farmerDetailPage.includes('getFarmerHarvests'), 'Farmer detail must link clickable cultures and load real harvests');
+  const cultureDetailPage = fs.readFileSync(path.join(erpDir, 'pages/ErpCultureDetailPage.tsx'), 'utf8');
+  assert.ok(cultureDetailPage.includes('getCultureDetails') && cultureDetailPage.includes('End Culture'), 'Culture detail must wire 6 tabs and End Culture action');
 });
 
 test('Harvest settlement preview separates buyer-paid commission, caps recovery, and supports all 3 payment arrangements', () => {

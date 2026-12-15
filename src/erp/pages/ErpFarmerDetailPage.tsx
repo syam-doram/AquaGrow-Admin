@@ -1,13 +1,31 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, FileCheck2, Lock, PauseCircle, Pencil, PlayCircle, Plus, Printer, Search, ShieldCheck, Sprout } from 'lucide-react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  ExternalLink,
+  FileCheck2,
+  FileText,
+  Lock,
+  PauseCircle,
+  Pencil,
+  PlayCircle,
+  Plus,
+  Printer,
+  Search,
+  ShieldCheck,
+  Sprout,
+  Wallet,
+  Wheat,
+} from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
 import { useErpI18n } from '../i18n/erpLabels';
-import { formatDateDMY, formatDateTimeIST, formatErpError, formatINR, formatINRFromPair } from '../utils/formatters';
+import { formatDateDMY, formatDateTimeIST, formatErpError, formatIndianNumber, formatINR, formatINRFromPair, generateIdempotencyKey } from '../utils/formatters';
 import {
   ErpConfirmDialog,
+  ErpEmptyState,
   ErpErrorBanner,
   ErpKpiCard,
   ErpLoadingState,
@@ -19,6 +37,15 @@ import {
   ErpSuccessBanner,
 } from '../components/ErpUi';
 
+type FarmerDetailTab =
+  | 'overview'
+  | 'active_cultures'
+  | 'completed_cultures'
+  | 'purchases'
+  | 'harvests'
+  | 'ledger'
+  | 'agreements';
+
 export const ErpFarmerDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -26,6 +53,10 @@ export const ErpFarmerDetailPage: React.FC = () => {
   const { t } = useErpI18n();
   const isFinancial = isFinancialRole(user?.role, user?.backendRole);
   const canCreditManage = isFinancial && hasErpPermission(user?.role, 'farmers:credit:manage', user?.backendRole);
+  const canSeeCredit =
+    hasErpPermission(user?.role, 'farmers:credit:manage', user?.backendRole) ||
+    hasErpPermission(user?.role, 'finance:ledger:view', user?.backendRole);
+  const canViewLedger = hasErpPermission(user?.role, 'finance:ledger:view', user?.backendRole);
   const canEditFarmer = hasErpPermission(user?.role, 'farmers:edit', user?.backendRole);
   const canViewAgreements =
     isFinancial ||
@@ -37,8 +68,11 @@ export const ErpFarmerDetailPage: React.FC = () => {
     hasErpPermission(user?.role, 'farmers:credit:manage', user?.backendRole) ||
     hasErpPermission(user?.role, 'farmers:edit', user?.backendRole);
 
+  const [activeTab, setActiveTab] = useState<FarmerDetailTab>('overview');
   const [farmer, setFarmer] = useState<any>(null);
   const [purchases, setPurchases] = useState<any>(null);
+  const [harvestData, setHarvestData] = useState<any>(null);
+  const [ledgerData, setLedgerData] = useState<any>(null);
   const [pFrom, setPFrom] = useState('');
   const [pTo, setPTo] = useState('');
   const [pCultureId, setPCultureId] = useState('all');
@@ -68,6 +102,10 @@ export const ErpFarmerDetailPage: React.FC = () => {
   const [agrOpen, setAgrOpen] = useState(false);
   const [agrForm, setAgrForm] = useState({ documentType: 'credit_agreement', documentNumber: '', title: '', validUntil: '', notes: '', verifyImmediately: true });
 
+  const [startCultureOpen, setStartCultureOpen] = useState(false);
+  const [cultureKey, setCultureKey] = useState('');
+  const [cultureForm, setCultureForm] = useState({ cropType: 'Vannamei', pondLabel: '', areaAcres: '', startDate: '', expectedHarvestDate: '', notes: '' });
+
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [editProfileError, setEditProfileError] = useState<string | null>(null);
   const [editProfileForm, setEditProfileForm] = useState({
@@ -88,7 +126,7 @@ export const ErpFarmerDetailPage: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const [fRes, pRes, cRes, aRes, chRes, auRes] = await Promise.allSettled([
+      const [fRes, pRes, cRes, hRes, lRes, aRes, chRes, auRes] = await Promise.allSettled([
         shopErpApi.getShopFarmer(id),
         shopErpApi.getFarmerPurchaseHistory(id, {
           from: pFrom || undefined,
@@ -97,7 +135,9 @@ export const ErpFarmerDetailPage: React.FC = () => {
           category: pCategory || 'all',
           q: pSearch.trim() || undefined,
         }),
-        canManageCultures ? shopErpApi.listCultures({ farmerId: id }) : Promise.resolve(null),
+        canManageCultures ? shopErpApi.listCultures({ farmerId: id, limit: 200 }) : Promise.resolve(null),
+        shopErpApi.getFarmerHarvests(id),
+        canViewLedger ? shopErpApi.getFarmerLedger(id) : Promise.resolve(null),
         canViewAgreements ? shopErpApi.getFarmerAgreements(id) : Promise.resolve(null),
         isFinancial ? shopErpApi.getFarmerCheques(id) : Promise.resolve(null),
         canViewAudit ? shopErpApi.getFarmerAuditHistory(id) : Promise.resolve(null),
@@ -108,6 +148,8 @@ export const ErpFarmerDetailPage: React.FC = () => {
 
       if (pRes.status === 'fulfilled') setPurchases(pRes.value);
       if (cRes.status === 'fulfilled' && cRes.value) setCultures(Array.isArray(cRes.value) ? cRes.value : cRes.value?.items || []);
+      if (hRes.status === 'fulfilled' && hRes.value) setHarvestData(hRes.value);
+      if (lRes.status === 'fulfilled' && lRes.value) setLedgerData(lRes.value);
       if (aRes.status === 'fulfilled' && aRes.value) setAgreements(aRes.value?.agreementDocs || []);
       if (chRes.status === 'fulfilled' && chRes.value) setCheques(chRes.value?.chequeReferences || []);
       if (auRes.status === 'fulfilled' && auRes.value) setAudits(auRes.value?.logs || []);
@@ -116,7 +158,23 @@ export const ErpFarmerDetailPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [id, isFinancial, canViewAudit, canViewAgreements, canManageCultures]);
+  }, [id, isFinancial, canViewAudit, canViewAgreements, canManageCultures, canViewLedger]);
+
+  const refreshPurchases = useCallback(async () => {
+    if (!id) return;
+    try {
+      const pRes = await shopErpApi.getFarmerPurchaseHistory(id, {
+        from: pFrom || undefined,
+        to: pTo || undefined,
+        cultureId: pCultureId || 'all',
+        category: pCategory || 'all',
+        q: pSearch.trim() || undefined,
+      });
+      setPurchases(pRes);
+    } catch (err) {
+      setError(formatErpError(err));
+    }
+  }, [id, pFrom, pTo, pCultureId, pCategory, pSearch]);
 
   useEffect(() => {
     loadProfile();
@@ -218,6 +276,35 @@ export const ErpFarmerDetailPage: React.FC = () => {
     }
   };
 
+  const handleStartCulture = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!id || saving) return;
+    setSaving(true);
+    try {
+      const created = await shopErpApi.createCulture(
+        {
+          farmerId: id,
+          cropType: cultureForm.cropType.trim() || 'Vannamei',
+          pondLabel: cultureForm.pondLabel.trim() || undefined,
+          areaAcres: cultureForm.areaAcres ? Number(cultureForm.areaAcres) : undefined,
+          startDate: cultureForm.startDate || undefined,
+          expectedHarvestDate: cultureForm.expectedHarvestDate || undefined,
+          notes: cultureForm.notes.trim() || undefined,
+          allowMultiple: true,
+        },
+        cultureKey
+      );
+      setStartCultureOpen(false);
+      setCultureForm({ cropType: 'Vannamei', pondLabel: '', areaAcres: '', startDate: '', expectedHarvestDate: '', notes: '' });
+      setSuccess(`Culture cycle ${created.cultureId} started cleanly.`);
+      await loadProfile();
+    } catch (err) {
+      setError(formatErpError(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const openEditProfileModal = () => {
     if (!farmer) return;
     setEditProfileError(null);
@@ -283,11 +370,39 @@ export const ErpFarmerDetailPage: React.FC = () => {
   };
 
   if (loading) return <ErpLoadingState />;
-  if (error || !farmer) return <ErpErrorBanner message={error || 'Farmer not found'} onRetry={loadProfile} />;
+  if (error && !farmer) return <ErpErrorBanner message={error} onRetry={loadProfile} />;
+  if (!farmer) return <ErpErrorBanner message="Farmer not found" onRetry={loadProfile} />;
 
+  const activeCultures = cultures.filter((c) => c.status === 'active');
+  const completedCultures = cultures.filter((c) => ['completed', 'closed', 'cancelled'].includes(c.status));
   const limitPaise = farmer.creditApproval?.approvedLimitPaise ?? farmer.creditLimitPaise ?? 0;
   const outPaise = farmer.totalCreditPaise ?? 0;
   const utilPct = limitPaise > 0 ? Math.min(100, Math.round((outPaise / limitPaise) * 1000) / 10) : 0;
+
+  const hSummary = harvestData?.summary || {
+    totalCount: 0,
+    confirmedCount: 0,
+    draftCount: 0,
+    confirmedValuePaise: 0,
+    draftValuePaise: 0,
+    confirmedRecoveryPaise: 0,
+    proposedRecoveryPaise: 0,
+  };
+  const hSettlements = harvestData?.settlements || [];
+  const hDrafts = harvestData?.drafts || [];
+  const payments = ledgerData?.payments || [];
+  const returnsList = ledgerData?.returns || [];
+  const ledgerRows = ledgerData?.ledger || [];
+
+  const TABS: Array<{ key: FarmerDetailTab; label: string; badge?: number }> = [
+    { key: 'overview', label: 'Overview' },
+    { key: 'active_cultures', label: 'Active Cultures', badge: activeCultures.length },
+    { key: 'completed_cultures', label: 'Completed Cultures', badge: completedCultures.length },
+    { key: 'purchases', label: 'Purchase History', badge: purchases?.billCount ?? 0 },
+    { key: 'harvests', label: 'Harvest History', badge: hSummary.totalCount },
+    { key: 'ledger', label: 'Payments & Credit Ledger' },
+    { key: 'agreements', label: 'Agreements & Documents', badge: agreements.length },
+  ];
 
   return (
     <div className="space-y-5">
@@ -295,7 +410,7 @@ export const ErpFarmerDetailPage: React.FC = () => {
         title={`${farmer.farmerCode || 'FARMER'} — ${farmer.name}`}
         subtitle={`${farmer.phoneNumber}${farmer.alternatePhone ? ` · Alt: ${farmer.alternatePhone}` : ''}${farmer.whatsappNumber ? ` · WA: ${farmer.whatsappNumber}` : ''}${farmer.whatsappOptIn ? ' (WA Opt-In)' : ''}${farmer.village ? ` · ${farmer.village}` : ''}${farmer.district ? `, ${farmer.district}` : ''} · Due ${farmer.creditDueDays ?? 30} days`}
         badge={String(farmer.creditStatus || 'none').toUpperCase()}
-        breadcrumbs={[{ label: 'Shop ERP' }, { label: 'Farmers', to: '/erp/farmers' }, { label: farmer.name }]}
+        breadcrumbs={[{ label: 'KAKATIYA AQUA NEEDS' }, { label: 'Farmer Master', to: '/erp/farmers' }, { label: farmer.name }]}
         actions={
           <div className="flex items-center gap-2 flex-wrap">
             <button type="button" onClick={() => navigate('/erp/farmers')} className="erp-btn-secondary text-xs">
@@ -306,16 +421,26 @@ export const ErpFarmerDetailPage: React.FC = () => {
                 <Pencil size={13} /> Edit Farmer / Customer
               </button>
             )}
-            <Link to={`/erp/ledger?farmerId=${id}`} className="erp-btn-secondary text-xs">
-              Ledger & Statement
-            </Link>
+            {canManageCultures && (
+              <button
+                type="button"
+                data-testid="farmer-start-culture-btn"
+                onClick={() => {
+                  setCultureKey(generateIdempotencyKey('cult'));
+                  setStartCultureOpen(true);
+                }}
+                className="erp-btn-secondary text-xs text-emerald-800 border-emerald-300"
+              >
+                <Sprout size={14} /> Start Culture
+              </button>
+            )}
             {canCreditManage && (
               <>
                 <button
                   type="button"
                   onClick={() => {
                     setAppForm({
-                      status: farmer.creditStatus === 'approved' ? 'approved' : 'approved',
+                      status: 'approved',
                       approvedLimit: limitPaise ? String(limitPaise / 100) : '',
                       agreementNumber: farmer.creditApproval?.agreementNumber || '',
                       remarks: '',
@@ -345,32 +470,265 @@ export const ErpFarmerDetailPage: React.FC = () => {
       {success && <ErpSuccessBanner message={success} onDismiss={() => setSuccess(null)} />}
 
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-        <ErpKpiCard label="Approved Credit Limit" value={formatINRFromPair(limitPaise, farmer.creditLimit)} sublabel={`Utilization: ${utilPct}%`} tone="royal" />
-        <ErpKpiCard label="Outstanding Balance" value={formatINRFromPair(outPaise, farmer.totalCredit)} sublabel={`Status: ${farmer.creditStatus || 'none'}`} tone="amber" />
-        <ErpKpiCard label="Total Purchased" value={formatINRFromPair(purchases?.totalPurchasedPaise)} sublabel={`${purchases?.billCount ?? 0} bills`} tone="royal" />
-        <ErpKpiCard label="Active Culture Cycles" value={cultures.filter((c) => c.status === 'active').length} sublabel={`${cultures.length} total cycles`} icon={<Sprout size={18} />} tone="emerald" />
+        <ErpKpiCard
+          label="Active / Completed Cultures"
+          value={`${activeCultures.length} / ${completedCultures.length}`}
+          sublabel={`${cultures.length} total culture cycles`}
+          icon={<Sprout size={18} />}
+          tone="emerald"
+        />
+        <ErpKpiCard
+          label="Total Purchased"
+          value={formatINRFromPair(purchases?.totalPurchasedPaise)}
+          sublabel={`${purchases?.billCount ?? 0} bills`}
+          tone="royal"
+        />
+        {canSeeCredit && (
+          <>
+            <ErpKpiCard
+              label="Outstanding Balance"
+              value={formatINRFromPair(outPaise, farmer.totalCredit)}
+              sublabel={`Credit status: ${farmer.creditStatus || 'none'}`}
+              tone="amber"
+            />
+            <ErpKpiCard
+              label="Approved Credit Limit"
+              value={formatINRFromPair(limitPaise, farmer.creditLimit)}
+              sublabel={`Utilization: ${utilPct}%`}
+              tone="royal"
+            />
+          </>
+        )}
       </div>
 
-      {/* Purchase History & Cultures */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="erp-card p-5 space-y-3">
+      {/* Structured 7-Tab Navigation */}
+      <div className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2">
+        {TABS.map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            data-testid={`farmer-tab-${tab.key}`}
+            onClick={() => setActiveTab(tab.key)}
+            className={
+              activeTab === tab.key
+                ? 'erp-btn-primary py-1.5 px-3 text-xs'
+                : 'erp-btn-secondary py-1.5 px-3 text-xs'
+            }
+          >
+            {tab.label}
+            {tab.badge !== undefined && (
+              <span
+                className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] ${
+                  activeTab === tab.key ? 'bg-blue-700 text-white' : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {tab.badge}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+
+      {/* 1. OVERVIEW TAB */}
+      {activeTab === 'overview' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          <div className="erp-card p-5 space-y-3 text-xs">
+            <h3 className="text-xs font-bold uppercase text-slate-600">Farmer Contact &amp; Address</h3>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div><span className="text-slate-500 block">Farmer Code</span><strong className="font-mono text-blue-900">{farmer.farmerCode}</strong></div>
+              <div><span className="text-slate-500 block">Status</span><ErpStatusBadge status={farmer.isActive === false ? 'inactive' : 'active'} label={farmer.isActive === false ? 'Inactive' : 'Active'} /></div>
+              <div><span className="text-slate-500 block">Primary Mobile</span><strong className="font-mono">{farmer.phoneNumber}</strong></div>
+              <div><span className="text-slate-500 block">WhatsApp</span><strong className="font-mono">{farmer.whatsappNumber || farmer.phoneNumber}</strong></div>
+              <div><span className="text-slate-500 block">Location</span><strong>{[farmer.village, farmer.district].filter(Boolean).join(', ') || '—'}</strong></div>
+              <div><span className="text-slate-500 block">Credit Terms</span><strong>{farmer.creditDueDays ?? 30} days due</strong></div>
+              <div className="col-span-2"><span className="text-slate-500 block">Address / Notes</span><span className="text-slate-800">{farmer.address || '—'}{farmer.notes ? ` · ${farmer.notes}` : ''}</span></div>
+            </div>
+          </div>
+
+          <div className="erp-card p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold uppercase text-slate-600">Active Culture Cycles ({activeCultures.length})</h3>
+              <button type="button" onClick={() => setActiveTab('active_cultures')} className="text-blue-700 font-semibold hover:underline">
+                View All →
+              </button>
+            </div>
+            {activeCultures.length === 0 ? (
+              <p className="text-slate-500 py-4 text-center">No active culture cycles.</p>
+            ) : (
+              <div className="space-y-2">
+                {activeCultures.slice(0, 4).map((c) => (
+                  <Link
+                    key={c._id}
+                    to={`/erp/cultures/${c._id}`}
+                    className="block p-3 rounded-lg border border-blue-200 bg-blue-50/40 hover:bg-blue-50 transition"
+                  >
+                    <div className="flex justify-between items-center">
+                      <span className="font-mono font-bold text-blue-900 flex items-center gap-1">
+                        {c.cultureId} <ExternalLink size={11} />
+                      </span>
+                      <span className="font-semibold text-emerald-700">{c.elapsedDays ?? 0}d elapsed</span>
+                    </div>
+                    <div className="flex justify-between text-[11px] text-slate-600 mt-1">
+                      <span>{c.cropType} · Started {formatDateDMY(c.startDate)}</span>
+                      <span className="font-bold text-slate-900">Outstanding: {formatINRFromPair(c.metrics?.outstandingCreditPaise)}</span>
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="erp-card p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold uppercase text-slate-600">Real Activity Snapshot</h3>
+              <button type="button" onClick={() => setActiveTab('harvests')} className="text-blue-700 font-semibold hover:underline">
+                Harvests →
+              </button>
+            </div>
+            <div className="space-y-2">
+              <div className="flex justify-between p-2 rounded bg-slate-50">
+                <span className="text-slate-600">Total Purchased ({purchases?.billCount ?? 0} bills)</span>
+                <strong className="text-slate-900">{formatINRFromPair(purchases?.totalPurchasedPaise)}</strong>
+              </div>
+              <div className="flex justify-between p-2 rounded bg-emerald-50">
+                <span className="text-emerald-800">Confirmed Settled Harvests ({hSummary.confirmedCount})</span>
+                <strong className="text-emerald-900">{formatINRFromPair(hSummary.confirmedValuePaise)}</strong>
+              </div>
+              <div className="flex justify-between p-2 rounded bg-amber-50">
+                <span className="text-amber-800">Draft / Pending Harvests ({hSummary.draftCount})</span>
+                <strong className="text-amber-900">{formatINRFromPair(hSummary.draftValuePaise)}</strong>
+              </div>
+              {canViewLedger && (
+                <div className="flex justify-between p-2 rounded bg-blue-50">
+                  <span className="text-blue-900">Confirmed Payments Recorded</span>
+                  <strong className="text-blue-950">{payments.length} entries</strong>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 2. ACTIVE CULTURES TAB & 3. COMPLETED CULTURES TAB */}
+      {(activeTab === 'active_cultures' || activeTab === 'completed_cultures') && (
+        <div className="erp-card overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
+            <h3 className="text-xs font-bold uppercase text-slate-700">
+              {activeTab === 'active_cultures'
+                ? `Active Cultures (${activeCultures.length})`
+                : `Completed & Historical Cultures (${completedCultures.length})`}
+            </h3>
+            <div className="flex items-center gap-2">
+              <Link to={`/erp/cultures?farmerId=${id}`} className="erp-btn-secondary py-1 px-2.5 text-xs">
+                Open in Culture Management →
+              </Link>
+              {activeTab === 'active_cultures' && canManageCultures && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCultureKey(generateIdempotencyKey('cult'));
+                    setStartCultureOpen(true);
+                  }}
+                  className="erp-btn-primary py-1 px-2.5 text-xs"
+                >
+                  <Plus size={13} /> Start Culture Cycle
+                </button>
+              )}
+            </div>
+          </div>
+          {(activeTab === 'active_cultures' ? activeCultures : completedCultures).length === 0 ? (
+            <ErpEmptyState
+              title={activeTab === 'active_cultures' ? 'No active culture cycles' : 'No completed cultures yet'}
+              description="Click Start Culture Cycle to begin tracking purchases, harvests, and credit per culture."
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left erp-table">
+                <thead>
+                  <tr>
+                    <th>Culture ID</th>
+                    <th>Crop &amp; Location</th>
+                    <th>Start Date / End</th>
+                    <th className="text-right">Elapsed Days</th>
+                    <th className="text-right">Credit Purchases</th>
+                    <th className="text-right">Confirmed Repayments</th>
+                    <th className="text-right">Harvests &amp; Value</th>
+                    <th className="text-right">Outstanding</th>
+                    <th>Status</th>
+                    <th className="text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(activeTab === 'active_cultures' ? activeCultures : completedCultures).map((c) => {
+                    const m = c.metrics || {};
+                    return (
+                      <tr key={c._id} className="hover:bg-blue-50/40">
+                        <td>
+                          <Link
+                            to={`/erp/cultures/${c._id}`}
+                            data-testid={`farmer-culture-link-${c.cultureId}`}
+                            className="font-mono text-xs font-bold text-blue-700 hover:underline inline-flex items-center gap-1"
+                          >
+                            {c.cultureId} <ExternalLink size={11} />
+                          </Link>
+                        </td>
+                        <td className="text-xs">
+                          <div className="font-semibold text-slate-900">{c.cropType}</div>
+                          <div className="text-[11px] text-slate-500">{c.pondLabel || c.pondId || 'Farmer-level'}</div>
+                        </td>
+                        <td className="text-xs">
+                          <div>{formatDateDMY(c.startDate)}</div>
+                          {(c.actualCompletionDate || c.endDate) && (
+                            <div className="text-[11px] text-slate-500">End: {formatDateDMY(c.actualCompletionDate || c.endDate)}</div>
+                          )}
+                        </td>
+                        <td className="text-xs text-right font-mono">{c.elapsedDays ?? m.elapsedDays ?? 0}d</td>
+                        <td className="text-xs text-right font-semibold">{formatINRFromPair(m.creditPurchasesPaise ?? c.totalPurchasedPaise)}</td>
+                        <td className="text-xs text-right text-emerald-700 font-semibold">{formatINRFromPair(m.confirmedRepaymentsPaise ?? c.totalPaidPaise)}</td>
+                        <td className="text-xs text-right">
+                          <div className="font-semibold">{m.harvestCount ?? 0} harvests</div>
+                          <div className="text-[11px] text-slate-600">{formatINRFromPair(m.totalHarvestValuePaise)}</div>
+                        </td>
+                        <td className="text-xs text-right font-bold text-rose-700">{formatINRFromPair(m.outstandingCreditPaise)}</td>
+                        <td><ErpStatusBadge status={c.status} /></td>
+                        <td className="text-right">
+                          <Link to={`/erp/cultures/${c._id}`} className="erp-btn-secondary py-1 px-2 text-xs">
+                            Open Culture
+                          </Link>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 4. PURCHASE HISTORY TAB */}
+      {activeTab === 'purchases' && (
+        <div className="erp-card p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-bold uppercase text-slate-600">Farmer Purchase History ({purchases?.invoices?.length || 0})</h3>
-            <button type="button" onClick={() => void openPrintStatement()} className="erp-btn-secondary text-xs py-1 px-2">
-              <Printer size={12} /> Print Statement
+            <div>
+              <h3 className="text-xs font-bold uppercase text-slate-700">Farmer Purchase History ({purchases?.invoices?.length || 0} invoices)</h3>
+              <p className="text-[11px] text-slate-500">Filter by culture cycle, category, date range, or invoice/product</p>
+            </div>
+            <button type="button" onClick={() => void openPrintStatement()} className="erp-btn-secondary text-xs py-1.5 px-2.5">
+              <Printer size={13} /> Print Statement
             </button>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-            <input type="date" value={pFrom} onChange={(e) => setPFrom(e.target.value)} title={t('common.fromDate')} className="erp-input text-xs py-1" />
-            <input type="date" value={pTo} onChange={(e) => setPTo(e.target.value)} title={t('common.toDate')} className="erp-input text-xs py-1" />
-            <select value={pCultureId} onChange={(e) => setPCultureId(e.target.value)} className="erp-input text-xs py-1">
+            <input type="date" value={pFrom} onChange={(e) => setPFrom(e.target.value)} title={t('common.fromDate')} className="erp-input text-xs py-1.5" />
+            <input type="date" value={pTo} onChange={(e) => setPTo(e.target.value)} title={t('common.toDate')} className="erp-input text-xs py-1.5" />
+            <select value={pCultureId} onChange={(e) => setPCultureId(e.target.value)} className="erp-input text-xs py-1.5">
               <option value="all">{t('common.allCultures')}</option>
               {(purchases?.cultures || cultures).map((c: any) => (
                 <option key={c._id} value={c._id}>{c.cultureId} ({c.cropType || c.species || 'Cycle'})</option>
               ))}
             </select>
-            <select value={pCategory} onChange={(e) => setPCategory(e.target.value)} className="erp-input text-xs py-1">
+            <select value={pCategory} onChange={(e) => setPCategory(e.target.value)} className="erp-input text-xs py-1.5">
               <option value="all">All Categories</option>
               <option value="Feed">Feed</option>
               <option value="Medicine">Medicine</option>
@@ -379,40 +737,59 @@ export const ErpFarmerDetailPage: React.FC = () => {
               <option value="Equipment">Equipment</option>
             </select>
             <div className="flex gap-1">
-              <input value={pSearch} onChange={(e) => setPSearch(e.target.value)} placeholder="Item / Inv..." className="erp-input text-xs py-1" />
-              <button type="button" onClick={() => void loadProfile()} className="erp-btn-primary text-xs py-1 px-2" aria-label="Apply purchase filters">
-                <Search size={12} />
+              <input value={pSearch} onChange={(e) => setPSearch(e.target.value)} placeholder="Item / Inv..." className="erp-input text-xs py-1.5" />
+              <button type="button" onClick={() => void refreshPurchases()} className="erp-btn-primary text-xs py-1.5 px-2.5" aria-label="Apply purchase filters">
+                <Search size={13} />
               </button>
             </div>
           </div>
 
-          <div className="overflow-x-auto max-h-64 border border-slate-200 rounded-lg">
+          <div className="overflow-x-auto border border-slate-200 rounded-lg">
             <table className="w-full text-left erp-table">
               <thead>
                 <tr>
                   <th>Date / Invoice #</th>
+                  <th>Type</th>
                   <th>Culture</th>
                   <th className="text-right">Total</th>
+                  <th className="text-right">Paid</th>
                   <th className="text-right">Credit Due</th>
                   <th>Status</th>
                 </tr>
               </thead>
               <tbody>
                 {(purchases?.invoices || []).length === 0 ? (
-                  <tr><td colSpan={5} className="text-center text-slate-500 py-4">No invoices match current filters.</td></tr>
+                  <tr><td colSpan={7} className="text-center text-slate-500 py-5">No invoices match current filters.</td></tr>
                 ) : (
-                  (purchases?.invoices || []).map((inv: any) => (
-                    <tr key={inv._id}>
-                      <td>
-                        <p className="font-mono font-bold text-xs">{inv.invoiceNumber}</p>
-                        <p className="text-[11px] text-slate-500">{formatDateDMY(inv.dateKey || inv.createdAt)}</p>
-                      </td>
-                      <td className="text-xs font-mono text-slate-600">{inv.cultureCode || 'General'}</td>
-                      <td className="text-right font-bold">{formatINRFromPair(inv.totalAmountPaise, inv.totalAmount)}</td>
-                      <td className="text-right text-rose-700">{formatINRFromPair(inv.creditAmountPaise, inv.creditAmount)}</td>
-                      <td><ErpStatusBadge status={inv.paymentStatus || inv.status} /></td>
-                    </tr>
-                  ))
+                  (purchases?.invoices || []).map((inv: any) => {
+                    const isCred = inv.billingMode === 'credit' || Number(inv.creditAmountPaise || 0) > 0;
+                    return (
+                      <tr key={inv._id}>
+                        <td>
+                          <p className="font-mono font-bold text-xs">{inv.invoiceNumber}</p>
+                          <p className="text-[11px] text-slate-500">{formatDateDMY(inv.dateKey || inv.createdAt)}</p>
+                        </td>
+                        <td>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${isCred ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800'}`}>
+                            {isCred ? 'Credit' : 'Cash'}
+                          </span>
+                        </td>
+                        <td className="text-xs font-mono">
+                          {inv.cultureId ? (
+                            <Link to={`/erp/cultures/${inv.cultureId}`} className="text-blue-700 hover:underline">
+                              {inv.cultureCode || 'View Culture'}
+                            </Link>
+                          ) : (
+                            <span className="text-slate-500">General</span>
+                          )}
+                        </td>
+                        <td className="text-right font-bold">{formatINRFromPair(inv.totalAmountPaise, inv.totalAmount)}</td>
+                        <td className="text-right text-emerald-700">{formatINRFromPair(inv.paidAmountPaise, inv.paidAmount)}</td>
+                        <td className="text-right text-rose-700">{formatINRFromPair(inv.creditAmountPaise, inv.creditAmount)}</td>
+                        <td><ErpStatusBadge status={inv.paymentStatus || inv.status} /></td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -421,11 +798,12 @@ export const ErpFarmerDetailPage: React.FC = () => {
           {(purchases?.productRows || []).length > 0 && (
             <div className="space-y-1.5 pt-2">
               <p className="text-[11px] font-bold uppercase text-slate-500">Date-wise Product Breakdown ({purchases.productRows.length} items)</p>
-              <div className="overflow-x-auto max-h-52 border border-slate-200 rounded-lg">
+              <div className="overflow-x-auto max-h-64 border border-slate-200 rounded-lg">
                 <table className="w-full text-left erp-table">
                   <thead>
                     <tr>
                       <th>Date</th>
+                      <th>Invoice</th>
                       <th>Product (Cat)</th>
                       <th>Cycle</th>
                       <th className="text-right">Qty</th>
@@ -436,6 +814,7 @@ export const ErpFarmerDetailPage: React.FC = () => {
                     {purchases.productRows.map((row: any, rIdx: number) => (
                       <tr key={`${row.invoiceId}-${rIdx}`}>
                         <td className="text-[11px]">{formatDateDMY(row.dateKey)}</td>
+                        <td className="text-[11px] font-mono">{row.invoiceNumber}</td>
                         <td className="text-xs font-medium">{row.productName} <span className="text-[10px] text-slate-500">({row.category})</span></td>
                         <td className="text-[11px] font-mono">{row.cultureCode || '—'}</td>
                         <td className="text-right text-xs">{row.quantity} {row.unit}</td>
@@ -448,135 +827,347 @@ export const ErpFarmerDetailPage: React.FC = () => {
             </div>
           )}
         </div>
+      )}
 
-        <div className="erp-card p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase text-slate-600">Culture Cycles ({cultures.length})</h3>
-            <Link to="/erp/cultures" className="text-xs font-bold text-blue-700 hover:underline">Manage Cultures</Link>
+      {/* 5. HARVEST HISTORY TAB (REAL LINKED RECORDS) */}
+      {activeTab === 'harvests' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+            <ErpKpiCard label="Total Harvest Entries" value={hSummary.totalCount} sublabel={`${hSummary.confirmedCount} confirmed · ${hSummary.draftCount} draft`} icon={<Wheat size={18} />} tone="royal" />
+            <ErpKpiCard label="Confirmed Harvest Value" value={formatINRFromPair(hSummary.confirmedValuePaise)} sublabel="Settled records only" tone="emerald" />
+            <ErpKpiCard label="Draft / Estimated Value" value={formatINRFromPair(hSummary.draftValuePaise)} sublabel="Unposted pending payment" tone="amber" />
+            <ErpKpiCard label="Proposed / Confirmed Recovery" value={`${formatINRFromPair(hSummary.proposedRecoveryPaise)} / ${formatINRFromPair(hSummary.confirmedRecoveryPaise)}`} sublabel="Proposed vs Ledger settled" tone="slate" />
           </div>
-          <div className="space-y-2 max-h-64 overflow-y-auto">
-            {cultures.length === 0 ? (
-              <p className="text-xs text-slate-500 py-4 text-center">No culture cycles started for this farmer.</p>
-            ) : (
-              cultures.map((c) => (
-                <div key={c._id} className="p-3 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
-                  <div>
-                    <p className="font-bold font-mono text-blue-950">{c.cultureId} — {c.cropType}</p>
-                    <p className="text-slate-500">
-                      Started {formatDateDMY(c.startDate)}
-                      {c.pondLabel ? ` · Pond ${c.pondLabel}` : ' · Farmer-level'}
-                      {c.expectedHarvestDate ? ` · Exp Harvest ${formatDateDMY(c.expectedHarvestDate)}` : ''}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <ErpStatusBadge status={c.status} />
-                    <p className="font-bold mt-1">{formatINRFromPair(c.totalPurchasedPaise, c.totalPurchased)}</p>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      </div>
 
-      {/* Agreements & Strictly Financial-Only Cheques */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="erp-card p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase text-slate-600 flex items-center gap-1.5">
-              <FileCheck2 size={14} className="text-blue-700" /> Agreement & KYC References ({agreements.length})
-            </h3>
-            <button type="button" onClick={() => setAgrOpen(true)} className="erp-btn-secondary text-xs py-1 px-2">
-              <Plus size={12} /> Add Agreement Ref
-            </button>
-          </div>
-          {agreements.length === 0 ? (
-            <p className="text-xs text-slate-500">No agreements attached.</p>
-          ) : (
-            <div className="space-y-2">
-              {agreements.map((a, idx) => (
-                <div key={a._id || idx} className="p-2.5 rounded border border-slate-200 text-xs flex justify-between items-center">
-                  <div>
-                    <p className="font-bold">{a.title || a.documentType} ({a.documentNumber || '—'})</p>
-                    <p className="text-slate-500">Valid until: {formatDateDMY(a.validUntil)}</p>
-                  </div>
-                  <ErpStatusBadge status={a.status} />
-                </div>
-              ))}
+          <div className="erp-card overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+              <h3 className="text-xs font-bold uppercase text-slate-700">Linked Harvest Records ({hSettlements.length + hDrafts.length})</h3>
+              <Link to="/erp/harvests" className="text-xs font-semibold text-blue-700 hover:underline">
+                Open Harvest Management →
+              </Link>
             </div>
-          )}
-        </div>
-
-        {isFinancial ? (
-          <div className="erp-card p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold uppercase text-blue-900 flex items-center gap-1.5">
-                <Lock size={14} /> Confidential Cheque Security References ({cheques.length})
-              </h3>
-              {canCreditManage && (
-                <button type="button" onClick={() => setChequeOpen(true)} className="erp-btn-secondary text-xs py-1 px-2">
-                  <Plus size={12} /> Add Cheque Ref
-                </button>
-              )}
-            </div>
-            {cheques.length === 0 ? (
-              <p className="text-xs text-slate-500">No cheque security instruments on file.</p>
+            {hSettlements.length === 0 && hDrafts.length === 0 ? (
+              <ErpEmptyState title="No harvest records yet" description="Harvest settlements and field drafts linked to this farmer will appear here automatically." />
             ) : (
-              <div className="space-y-2">
-                {cheques.map((ch, idx) => (
-                  <div key={ch._id || idx} className="p-2.5 rounded border border-blue-200 bg-blue-50/40 text-xs flex justify-between items-center">
-                    <div>
-                      <p className="font-mono font-bold text-blue-950">{ch.chequeNumber} · {ch.bankName || 'Bank'} {ch.accountLast4 ? `(**${ch.accountLast4})` : ''}</p>
-                      <p className="text-slate-600">{ch.notes || 'Security reference'}</p>
-                    </div>
-                    <div className="text-right">
-                      <p className="font-bold">{ch.amountPaise ? formatINRFromPair(ch.amountPaise) : '—'}</p>
-                      <ErpStatusBadge status={ch.status} />
-                    </div>
-                  </div>
-                ))}
+              <div className="overflow-x-auto">
+                <table className="w-full text-left erp-table">
+                  <thead>
+                    <tr>
+                      <th>Harvest Ref &amp; Type</th>
+                      <th>Date</th>
+                      <th>Culture</th>
+                      <th>Arrangement &amp; Buyer</th>
+                      <th className="text-right">Weight / Rate</th>
+                      <th className="text-right">Gross Value</th>
+                      <th className="text-right">Recovery (Prop / Conf)</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {hSettlements.map((s: any) => (
+                      <tr key={s._id}>
+                        <td className="font-mono text-xs font-bold text-blue-900">
+                          <div>{s.settlementNumber}</div>
+                          <div className="font-sans mt-0.5">
+                            <ErpStatusBadge status={s.settlementType === 'final' ? 'completed' : 'active'} label={s.settlementType === 'final' ? 'Final Harvest' : 'Parcel Harvest'} />
+                          </div>
+                        </td>
+                        <td className="text-xs whitespace-nowrap">{formatDateDMY(s.harvestDate || s.createdAt)}</td>
+                        <td className="text-xs font-mono">
+                          {s.cultureId?._id ? (
+                            <Link to={`/erp/cultures/${s.cultureId._id}`} className="text-blue-700 font-bold hover:underline">
+                              {s.cultureId.cultureId}
+                            </Link>
+                          ) : '—'}
+                        </td>
+                        <td className="text-xs">
+                          <div className="text-[10px] font-semibold text-slate-500">
+                            {s.harvestArrangementType === 'FARMER_ARRANGED' ? 'Farmer Arranged' : s.harvestArrangementType === 'KAKATIYA_ARRANGED' ? 'Kakatiya Arranged' : 'Standard'}
+                          </div>
+                          <div className="font-semibold">{s.buyerName || s.externalBuyerName || 'Direct'}</div>
+                        </td>
+                        <td className="text-xs text-right">
+                          <div>{formatIndianNumber(s.weightKg)} kg</div>
+                          <div className="text-[11px] text-slate-500">{formatINRFromPair(s.ratePerKgPaise, s.ratePerKg)}/kg</div>
+                        </td>
+                        <td className="text-xs text-right font-bold">{formatINRFromPair(s.grossValuePaise, s.grossValue)}</td>
+                        <td className="text-xs text-right">
+                          <div>Prop: {formatINRFromPair(s.proposedCreditRecoveryPaise ?? 0)}</div>
+                          <div className="text-emerald-700 font-semibold">Conf: {s.status === 'settled' ? formatINRFromPair(s.creditDeductedPaise) : '₹0.00'}</div>
+                        </td>
+                        <td><ErpStatusBadge status={s.status} /></td>
+                      </tr>
+                    ))}
+                    {hDrafts.map((d: any) => (
+                      <tr key={d._id} className="bg-amber-50/40">
+                        <td className="text-xs font-semibold text-amber-900">
+                          Field Draft
+                          <div className="text-[11px] font-normal">{d.settlementType === 'final' ? 'Final Harvest' : 'Parcel Harvest'}</div>
+                        </td>
+                        <td className="text-xs">{formatDateDMY(d.date || d.createdAt)}</td>
+                        <td className="text-xs font-mono">
+                          {d.cultureId?._id ? (
+                            <Link to={`/erp/cultures/${d.cultureId._id}`} className="text-blue-700 hover:underline">{d.cultureId.cultureId}</Link>
+                          ) : '—'}
+                        </td>
+                        <td className="text-xs">{d.externalBuyerName || d.buyerName || 'Pending Buyer'}</td>
+                        <td className="text-xs text-right">{formatIndianNumber(d.weightKg)} kg</td>
+                        <td className="text-xs text-right text-slate-500">Pending Rate</td>
+                        <td className="text-xs text-right text-slate-500">—</td>
+                        <td><ErpStatusBadge status={d.status} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </div>
-        ) : (
-          <ErpRestrictedPanel
-            title="Cheque Security References Restricted"
-            description="Cheque security details are confidential financial records visible exclusively to Owner and Finance Admin roles."
-          />
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* Audit History */}
-      {audits.length > 0 && (
-        <div className="erp-card p-5 space-y-2">
-          <h3 className="text-xs font-bold uppercase text-slate-600">Credit & Profile Audit Trail ({audits.length})</h3>
-          <div className="space-y-2 max-h-60 overflow-y-auto text-xs">
-            {audits.map((log) => (
-              <div key={log._id} className="p-2 rounded border border-slate-100 bg-slate-50/70 space-y-1">
-                <div className="flex justify-between gap-2">
-                  <span>
-                    <strong className="font-mono text-blue-950">{log.action}</strong>{' '}
-                    {log.reason ? `— ${log.reason}` : ''}
-                    {log.metadata?.updatedByName ? ` · by ${log.metadata.updatedByName}` : ''}
-                  </span>
-                  <span className="text-slate-500 whitespace-nowrap">{formatDateTimeIST(log.createdAt)}</span>
+      {/* 6. PAYMENTS & CREDIT LEDGER TAB */}
+      {activeTab === 'ledger' && (
+        <div className="space-y-4">
+          {!canViewLedger ? (
+            <ErpRestrictedPanel
+              title="Payments & Credit Ledger Restricted"
+              description="Customer credit ledger and payment history require finance:ledger:view permission."
+            />
+          ) : (
+            <>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="erp-card overflow-hidden">
+                  <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+                    <h3 className="text-xs font-bold uppercase text-slate-700 flex items-center gap-1.5">
+                      <Wallet size={14} className="text-emerald-700" /> Confirmed Payments ({payments.length})
+                    </h3>
+                    <Link to={`/erp/ledger?farmerId=${id}`} className="text-xs font-semibold text-blue-700 hover:underline">
+                      Open Full Ledger &amp; Collect →
+                    </Link>
+                  </div>
+                  {payments.length === 0 ? (
+                    <p className="text-xs text-slate-500 p-5 text-center">No payments recorded yet.</p>
+                  ) : (
+                    <div className="overflow-x-auto max-h-72">
+                      <table className="w-full text-left erp-table">
+                        <thead><tr><th>Payment #</th><th>Date</th><th>Culture</th><th>Method</th><th className="text-right">Amount</th></tr></thead>
+                        <tbody>
+                          {payments.map((p: any) => (
+                            <tr key={p._id}>
+                              <td className="font-mono text-xs font-bold">{p.paymentNumber}</td>
+                              <td className="text-xs">{formatDateDMY(p.createdAt)}</td>
+                              <td className="text-xs font-mono">
+                                {p.cultureId?._id ? (
+                                  <Link to={`/erp/cultures/${p.cultureId._id}`} className="text-blue-700 hover:underline">{p.cultureId.cultureId}</Link>
+                                ) : 'General'}
+                              </td>
+                              <td className="text-xs">{p.method}</td>
+                              <td className="text-xs text-right font-bold text-emerald-700">{formatINRFromPair(p.amountPaise, p.amount)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
-                {Array.isArray(log.metadata?.changedFields) && log.metadata.changedFields.length > 0 && (
-                  <div className="text-[11px] text-slate-600 pl-2 border-l-2 border-blue-200 space-y-0.5">
-                    {log.metadata.changedFields.map((cf: any, idx: number) => (
-                      <div key={idx}>
-                        <strong>{cf.field}:</strong>{' '}
-                        <span className="line-through text-rose-700">{cf.oldValue == null || cf.oldValue === '' ? '—' : String(cf.oldValue)}</span>{' '}
-                        → <span className="font-semibold text-emerald-800">{cf.newValue == null || cf.newValue === '' ? '—' : String(cf.newValue)}</span>
+
+                <div className="erp-card overflow-hidden">
+                  <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/70">
+                    <h3 className="text-xs font-bold uppercase text-slate-700">Sales Returns / Credit Notes ({returnsList.length})</h3>
+                  </div>
+                  {returnsList.length === 0 ? (
+                    <p className="text-xs text-slate-500 p-5 text-center">No sales returns recorded.</p>
+                  ) : (
+                    <div className="overflow-x-auto max-h-72">
+                      <table className="w-full text-left erp-table">
+                        <thead><tr><th>Credit Note #</th><th>Date</th><th>Refund Method</th><th className="text-right">Refund</th></tr></thead>
+                        <tbody>
+                          {returnsList.map((r: any) => (
+                            <tr key={r._id}>
+                              <td className="font-mono text-xs font-bold">{r.creditNoteNumber || String(r._id).slice(-6)}</td>
+                              <td className="text-xs">{formatDateDMY(r.createdAt)}</td>
+                              <td className="text-xs">{r.refundMethod}</td>
+                              <td className="text-xs text-right font-bold">{formatINRFromPair(r.totalRefundPaise, r.totalRefund)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="erp-card overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-100 flex justify-between items-center bg-slate-50/70">
+                  <h3 className="text-xs font-bold uppercase text-slate-700 flex items-center gap-1.5">
+                    <FileText size={14} className="text-blue-700" /> Chronological Credit Ledger ({ledgerRows.length} entries)
+                  </h3>
+                  <span className="text-xs font-bold text-rose-700">Closing Balance: {formatINRFromPair(ledgerData?.outstandingPaise, ledgerData?.outstanding)}</span>
+                </div>
+                {ledgerRows.length === 0 ? (
+                  <p className="text-xs text-slate-500 p-5 text-center">No ledger movements recorded yet.</p>
+                ) : (
+                  <div className="overflow-x-auto max-h-96">
+                    <table className="w-full text-left erp-table">
+                      <thead>
+                        <tr><th>Date</th><th>Type</th><th>Description</th><th className="text-right">Debit (₹)</th><th className="text-right">Credit (₹)</th><th className="text-right">Balance (₹)</th></tr>
+                      </thead>
+                      <tbody>
+                        {ledgerRows.map((row: any, idx: number) => (
+                          <tr key={row._id || idx}>
+                            <td className="text-xs whitespace-nowrap">{formatDateDMY(row.date)}</td>
+                            <td className="text-xs font-semibold">{row.type}</td>
+                            <td className="text-xs">{row.description}</td>
+                            <td className="text-xs text-right text-rose-700">{row.debitPaise ? formatINRFromPair(row.debitPaise) : '—'}</td>
+                            <td className="text-xs text-right text-emerald-700">{row.creditPaise ? formatINRFromPair(row.creditPaise) : '—'}</td>
+                            <td className="text-xs text-right font-bold">{formatINRFromPair(row.balancePaise)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* 7. AGREEMENTS, CHEQUES & AUDIT TRAIL TAB */}
+      {activeTab === 'agreements' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="erp-card p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold uppercase text-slate-600 flex items-center gap-1.5">
+                  <FileCheck2 size={14} className="text-blue-700" /> Agreement &amp; KYC References ({agreements.length})
+                </h3>
+                {canEditFarmer && (
+                  <button type="button" onClick={() => setAgrOpen(true)} className="erp-btn-secondary text-xs py-1 px-2">
+                    <Plus size={12} /> Add Agreement Ref
+                  </button>
+                )}
+              </div>
+              {agreements.length === 0 ? (
+                <p className="text-xs text-slate-500">No agreements attached.</p>
+              ) : (
+                <div className="space-y-2">
+                  {agreements.map((a, idx) => (
+                    <div key={a._id || idx} className="p-2.5 rounded border border-slate-200 text-xs flex justify-between items-center">
+                      <div>
+                        <p className="font-bold">{a.title || a.documentType} ({a.documentNumber || '—'})</p>
+                        <p className="text-slate-500">Valid until: {formatDateDMY(a.validUntil)}</p>
+                      </div>
+                      <ErpStatusBadge status={a.status} />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {isFinancial ? (
+              <div className="erp-card p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold uppercase text-blue-900 flex items-center gap-1.5">
+                    <Lock size={14} /> Confidential Cheque Security References ({cheques.length})
+                  </h3>
+                  {canCreditManage && (
+                    <button type="button" onClick={() => setChequeOpen(true)} className="erp-btn-secondary text-xs py-1 px-2">
+                      <Plus size={12} /> Add Cheque Ref
+                    </button>
+                  )}
+                </div>
+                {cheques.length === 0 ? (
+                  <p className="text-xs text-slate-500">No cheque security instruments on file.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {cheques.map((ch, idx) => (
+                      <div key={ch._id || idx} className="p-2.5 rounded border border-blue-200 bg-blue-50/40 text-xs flex justify-between items-center">
+                        <div>
+                          <p className="font-mono font-bold text-blue-950">{ch.chequeNumber} · {ch.bankName || 'Bank'} {ch.accountLast4 ? `(**${ch.accountLast4})` : ''}</p>
+                          <p className="text-slate-600">{ch.notes || 'Security reference'}</p>
+                        </div>
+                        <div className="text-right">
+                          <p className="font-bold">{ch.amountPaise ? formatINRFromPair(ch.amountPaise) : '—'}</p>
+                          <ErpStatusBadge status={ch.status} />
+                        </div>
                       </div>
                     ))}
                   </div>
                 )}
               </div>
-            ))}
+            ) : (
+              <ErpRestrictedPanel
+                title="Cheque Security References Restricted"
+                description="Cheque security details are confidential financial records visible exclusively to Owner and Finance Admin roles."
+              />
+            )}
           </div>
+
+          {audits.length > 0 && (
+            <div className="erp-card p-5 space-y-2">
+              <h3 className="text-xs font-bold uppercase text-slate-600">Credit &amp; Profile Audit Trail ({audits.length})</h3>
+              <div className="space-y-2 max-h-60 overflow-y-auto text-xs">
+                {audits.map((log) => (
+                  <div key={log._id} className="p-2 rounded border border-slate-100 bg-slate-50/70 space-y-1">
+                    <div className="flex justify-between gap-2">
+                      <span>
+                        <strong className="font-mono text-blue-950">{log.action}</strong>{' '}
+                        {log.reason ? `— ${log.reason}` : ''}
+                        {log.metadata?.updatedByName ? ` · by ${log.metadata.updatedByName}` : ''}
+                      </span>
+                      <span className="text-slate-500 whitespace-nowrap">{formatDateTimeIST(log.createdAt)}</span>
+                    </div>
+                    {Array.isArray(log.metadata?.changedFields) && log.metadata.changedFields.length > 0 && (
+                      <div className="text-[11px] text-slate-600 pl-2 border-l-2 border-blue-200 space-y-0.5">
+                        {log.metadata.changedFields.map((cf: any, idx: number) => (
+                          <div key={idx}>
+                            <strong>{cf.field}:</strong>{' '}
+                            <span className="line-through text-rose-700">{cf.oldValue == null || cf.oldValue === '' ? '—' : String(cf.oldValue)}</span>{' '}
+                            → <span className="font-semibold text-emerald-800">{cf.newValue == null || cf.newValue === '' ? '—' : String(cf.newValue)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
+
+      {/* Start Culture Modal */}
+      <ErpModal open={startCultureOpen} onClose={() => setStartCultureOpen(false)} title={`Start Culture Cycle — ${farmer.name}`} subtitle="Multiple active cycles supported; pond reference optional.">
+        <form onSubmit={handleStartCulture} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div>
+              <label className="font-bold text-slate-700">Species / Crop Type</label>
+              <input value={cultureForm.cropType} onChange={(e) => setCultureForm({ ...cultureForm, cropType: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div>
+              <label className="font-bold text-slate-700">Location / Pond Label (Optional)</label>
+              <input value={cultureForm.pondLabel} onChange={(e) => setCultureForm({ ...cultureForm, pondLabel: e.target.value })} placeholder="Leave blank if farmer-wide" className="erp-input mt-1" />
+            </div>
+            <div>
+              <label className="font-bold text-slate-700">Start Date</label>
+              <input type="date" value={cultureForm.startDate} onChange={(e) => setCultureForm({ ...cultureForm, startDate: e.target.value })} className="erp-input mt-1" />
+            </div>
+            <div>
+              <label className="font-bold text-slate-700">Expected Harvest Date</label>
+              <input type="date" value={cultureForm.expectedHarvestDate} onChange={(e) => setCultureForm({ ...cultureForm, expectedHarvestDate: e.target.value })} className="erp-input mt-1" />
+            </div>
+          </div>
+          <div>
+            <label className="text-xs font-bold text-slate-700">Notes</label>
+            <input value={cultureForm.notes} onChange={(e) => setCultureForm({ ...cultureForm, notes: e.target.value })} className="erp-input mt-1" />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setStartCultureOpen(false)} className="erp-btn-secondary">Cancel</button>
+            <button type="submit" disabled={saving} className="erp-btn-primary"><CheckCircle2 size={14} /> Start Culture Cycle</button>
+          </div>
+        </form>
+      </ErpModal>
 
       {/* Credit Approval Modal */}
       <ErpModal open={approvalOpen} onClose={() => setApprovalOpen(false)} title="Credit Limit & Approval Configuration" size="md">

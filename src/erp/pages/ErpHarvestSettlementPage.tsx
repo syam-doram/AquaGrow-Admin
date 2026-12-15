@@ -242,11 +242,14 @@ export const ErpHarvestSettlementPage: React.FC = () => {
   }, [isFinancial, originalApplicableDefaultPct, effectiveCommissionPct]);
 
   const farmerCultures = useMemo(() => {
-    if (selectedFarmerCultures.length > 0) return selectedFarmerCultures;
-    return cultures.filter(
-      (c) => String(c.farmerId?._id || c.farmerId) === farmerId && c.status !== 'cancelled'
-    );
-  }, [selectedFarmerCultures, cultures, farmerId]);
+    const base =
+      selectedFarmerCultures.length > 0
+        ? selectedFarmerCultures
+        : cultures.filter(
+            (c) => String(c.farmerId?._id || c.farmerId) === farmerId && c.status !== 'cancelled'
+          );
+    return editingSettlementId ? base : base.filter((c) => c.status === 'active');
+  }, [selectedFarmerCultures, cultures, farmerId, editingSettlementId]);
 
   const currentCreditRupees = useMemo(() => {
     if (!selectedFarmerData) return 0;

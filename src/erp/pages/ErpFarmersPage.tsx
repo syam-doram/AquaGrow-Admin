@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Eye, Pencil, Plus, RefreshCw, Search } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { Eye, Pencil, Plus, RefreshCw, Search, Sprout } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
 import { hasErpPermission } from '../rbac/erpPermissions';
@@ -8,6 +8,7 @@ import { formatErpError, formatINRFromPair, generateIdempotencyKey } from '../ut
 import {
   ErpEmptyState,
   ErpErrorBanner,
+  ErpKpiCard,
   ErpLoadingState,
   ErpModal,
   ErpPageHeader,
@@ -26,6 +27,7 @@ export const ErpFarmersPage: React.FC = () => {
     hasErpPermission(user?.role, 'finance:ledger:view', user?.backendRole);
 
   const [q, setQ] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'true' | 'false'>('true');
   const [creditStatus, setCreditStatus] = useState('');
   const [hasOutstanding, setHasOutstanding] = useState('');
   const [page, setPage] = useState(1);
@@ -76,6 +78,7 @@ export const ErpFarmersPage: React.FC = () => {
     try {
       const res = await shopErpApi.listShopFarmers({
         q: q || undefined,
+        isActive: statusFilter,
         creditStatus: creditStatus || undefined,
         hasOutstanding: hasOutstanding || undefined,
         paginate: true,
@@ -91,7 +94,7 @@ export const ErpFarmersPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [q, creditStatus, hasOutstanding, page]);
+  }, [q, statusFilter, creditStatus, hasOutstanding, page]);
 
   useEffect(() => {
     loadFarmers();
@@ -182,12 +185,17 @@ export const ErpFarmersPage: React.FC = () => {
     }
   };
 
+  const activeCultureTotal = farmers.reduce((s, f) => s + Number(f.activeCultureCount || 0), 0);
+  const completedCultureTotal = farmers.reduce((s, f) => s + Number(f.completedCultureCount || 0), 0);
+  const totalPageOutstandingPaise = farmers.reduce((s, f) => s + Number(f.totalCreditPaise || 0), 0);
+
   return (
     <div className="space-y-5">
       <ErpPageHeader
-        title="Shop Farmer Master Directory"
-        subtitle="Isolated Kakatiya Aqua Needs customers, credit approval status, due terms & outstanding balances"
-        breadcrumbs={[{ label: 'Shop ERP' }, { label: 'Farmers' }]}
+        title="Farmer Master Directory"
+        subtitle="Farmer-centric profiles, active & completed culture cycle counts, outstanding credit and customer governance"
+        badge="FRM-*"
+        breadcrumbs={[{ label: 'KAKATIYA AQUA NEEDS' }, { label: 'Farmer Master' }]}
         actions={
           canCreate && (
             <button
@@ -207,18 +215,43 @@ export const ErpFarmersPage: React.FC = () => {
       {error && <ErpErrorBanner message={error} onRetry={loadFarmers} onDismiss={() => setError(null)} />}
       {success && <ErpSuccessBanner message={success} onDismiss={() => setSuccess(null)} />}
 
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+        <ErpKpiCard label="Farmers Listed" value={total} sublabel={`Page ${page} of ${totalPages}`} tone="royal" />
+        <ErpKpiCard label="Active Cultures (Page)" value={activeCultureTotal} sublabel="Live linked crop cycles" icon={<Sprout size={18} />} tone="emerald" />
+        <ErpKpiCard label="Completed Cultures (Page)" value={completedCultureTotal} sublabel="Historical closed cycles" tone="slate" />
+        {canSeeCredit && (
+          <ErpKpiCard label="Outstanding Credit (Page)" value={formatINRFromPair(totalPageOutstandingPaise)} sublabel="Across listed farmers" tone="amber" />
+        )}
+      </div>
+
       <div className="erp-card p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 flex-1">
           <div className="relative">
             <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               value={q}
               onChange={(e) => { setPage(1); setQ(e.target.value); }}
-              placeholder="Search name, FRM code, phone, village..."
-              className="erp-input pl-8 text-xs w-64"
+              placeholder="Search name, FRM code, mobile, location..."
+              data-testid="farmer-search-input"
+              className="erp-input pl-8 text-xs"
             />
           </div>
-          <select value={creditStatus} onChange={(e) => { setPage(1); setCreditStatus(e.target.value); }} className="erp-input text-xs w-40">
+          <select
+            value={statusFilter}
+            onChange={(e) => { setPage(1); setStatusFilter(e.target.value as any); }}
+            aria-label="Filter by farmer active status"
+            className="erp-input text-xs"
+          >
+            <option value="true">Active Farmers</option>
+            <option value="false">Inactive Farmers</option>
+            <option value="all">All Farmers</option>
+          </select>
+          <select
+            value={creditStatus}
+            onChange={(e) => { setPage(1); setCreditStatus(e.target.value); }}
+            aria-label="Filter by credit status"
+            className="erp-input text-xs"
+          >
             <option value="">All Credit Statuses</option>
             <option value="approved">Approved</option>
             <option value="none">Cash Only (None)</option>
@@ -226,14 +259,36 @@ export const ErpFarmersPage: React.FC = () => {
             <option value="suspended">Suspended</option>
             <option value="blocked">Blocked</option>
           </select>
-          <select value={hasOutstanding} onChange={(e) => { setPage(1); setHasOutstanding(e.target.value); }} className="erp-input text-xs w-44">
+          <select
+            value={hasOutstanding}
+            onChange={(e) => { setPage(1); setHasOutstanding(e.target.value); }}
+            aria-label="Filter by outstanding balance"
+            className="erp-input text-xs"
+          >
             <option value="">All Balances</option>
             <option value="true">Has Outstanding Dues</option>
           </select>
         </div>
-        <button type="button" onClick={loadFarmers} className="erp-btn-secondary text-xs">
-          <RefreshCw size={13} /> Refresh
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {(q || statusFilter !== 'true' || creditStatus || hasOutstanding) && (
+            <button
+              type="button"
+              onClick={() => {
+                setQ('');
+                setStatusFilter('true');
+                setCreditStatus('');
+                setHasOutstanding('');
+                setPage(1);
+              }}
+              className="erp-btn-secondary text-xs py-1.5"
+            >
+              Reset
+            </button>
+          )}
+          <button type="button" onClick={loadFarmers} className="erp-btn-secondary text-xs">
+            <RefreshCw size={13} /> Refresh
+          </button>
+        </div>
       </div>
 
       {loading ? (
@@ -245,54 +300,86 @@ export const ErpFarmersPage: React.FC = () => {
           ) : (
             <>
               <div className="overflow-x-auto">
-                <table className="w-full text-left erp-table">
+                <table className="w-full text-left erp-table [&>thead>tr>th]:px-2.5 [&>tbody>tr>td]:px-2.5">
                   <thead>
                     <tr>
-                      <th>Farmer Code & Name</th>
-                      <th>Phone</th>
-                      <th>Village / District</th>
+                      <th>Farmer Code &amp; Name</th>
+                      <th>Mobile Number</th>
+                      <th>Location</th>
+                      <th className="text-center">Active Cultures</th>
+                      <th className="text-center">Completed Cultures</th>
                       {canSeeCredit && (
                         <>
-                          <th>Credit Status</th>
+                          <th className="text-right">Outstanding Credit</th>
                           <th className="text-right">Approved Limit</th>
-                          <th className="text-right">Outstanding</th>
                         </>
                       )}
-                      <th>Due Days</th>
-                      <th>Action</th>
+                      <th>Farmer Status</th>
+                      <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
                     {farmers.map((f) => (
                       <tr key={f._id}>
                         <td>
-                          <p className="font-bold text-slate-900">{f.name}</p>
-                          <p className="text-[11px] font-mono text-blue-800">{f.farmerCode || f._id}</p>
+                          <Link
+                            to={`/erp/farmers/${f._id}`}
+                            className="font-bold text-blue-950 hover:text-blue-700 hover:underline block"
+                          >
+                            {f.name}
+                          </Link>
+                          <p className="text-[11px] font-mono text-blue-700">{f.farmerCode || f._id}</p>
                         </td>
                         <td className="text-xs">
-                          <p>{f.phoneNumber}</p>
+                          <p className="font-mono">{f.phoneNumber}</p>
                           {f.alternatePhone && <p className="text-[11px] text-slate-500">Alt: {f.alternatePhone}</p>}
                           {f.whatsappNumber && f.whatsappNumber !== f.phoneNumber && (
                             <p className="text-[11px] text-emerald-700">WA: {f.whatsappNumber}</p>
                           )}
                         </td>
                         <td className="text-xs">{[f.village, f.district].filter(Boolean).join(', ') || '—'}</td>
+                        <td className="text-center">
+                          <Link
+                            to={`/erp/cultures?farmerId=${f._id}`}
+                            className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
+                          >
+                            {f.activeCultureCount ?? 0}
+                          </Link>
+                        </td>
+                        <td className="text-center">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700">
+                            {f.completedCultureCount ?? 0}
+                          </span>
+                        </td>
                         {canSeeCredit && (
                           <>
-                            <td><ErpStatusBadge status={f.creditStatus || 'none'} /></td>
-                            <td className="text-right text-xs">{formatINRFromPair(f.creditApproval?.approvedLimitPaise ?? f.creditLimitPaise, f.creditLimit)}</td>
                             <td className="text-right font-bold text-rose-700">{formatINRFromPair(f.totalCreditPaise, f.totalCredit)}</td>
+                            <td className="text-right text-xs text-slate-700">
+                              {formatINRFromPair(f.creditApproval?.approvedLimitPaise ?? f.creditLimitPaise, f.creditLimit)}
+                            </td>
                           </>
                         )}
-                        <td className="text-xs">{f.creditDueDays ?? 30}d</td>
+                        <td className="text-xs">
+                          <div className="flex flex-col gap-1 items-start">
+                            <ErpStatusBadge
+                              status={f.isActive === false ? 'inactive' : 'active'}
+                              label={f.isActive === false ? 'Inactive' : 'Active'}
+                            />
+                            {canSeeCredit && <ErpStatusBadge status={f.creditStatus || 'none'} />}
+                          </div>
+                        </td>
                         <td>
                           <div className="flex items-center gap-2.5 flex-wrap">
-                            <button type="button" onClick={() => navigate(`/erp/farmers/${f._id}`)} className="text-xs font-bold text-blue-700 hover:underline inline-flex items-center gap-1 cursor-pointer">
-                              <Eye size={13} /> Profile &amp; Credit
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/erp/farmers/${f._id}`)}
+                              className="erp-btn-secondary py-1 px-2 text-xs text-blue-800"
+                            >
+                              <Eye size={13} /> Details
                             </button>
                             {canEdit && (
                               <button type="button" onClick={() => openEditModal(f)} className="text-xs font-semibold text-slate-700 hover:text-blue-700 hover:underline inline-flex items-center gap-1 cursor-pointer">
-                                <Pencil size={12} /> Edit Farmer
+                                <Pencil size={12} /> Edit
                               </button>
                             )}
                           </div>

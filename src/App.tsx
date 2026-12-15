@@ -51,6 +51,7 @@ import { ErpInventoryPage } from './erp/pages/ErpInventoryPage';
 import { ErpFarmersPage } from './erp/pages/ErpFarmersPage';
 import { ErpFarmerDetailPage } from './erp/pages/ErpFarmerDetailPage';
 import { ErpCulturesPage } from './erp/pages/ErpCulturesPage';
+import { ErpCultureDetailPage } from './erp/pages/ErpCultureDetailPage';
 import { ErpSalesBillingPage } from './erp/pages/ErpSalesBillingPage';
 import { ErpDiscountSettingsPage } from './erp/pages/ErpDiscountSettingsPage';
 import { ErpSalesCalendarPage } from './erp/pages/ErpSalesCalendarPage';
@@ -168,6 +169,7 @@ const App = () => {
         <Route path="/erp/farmers" element={<ErpRoute rule={{ requiredPermissions: ['farmers:view'] }}><ErpFarmersPage /></ErpRoute>} />
         <Route path="/erp/farmers/:id" element={<ErpRoute rule={{ requiredPermissions: ['farmers:view'] }}><ErpFarmerDetailPage /></ErpRoute>} />
         <Route path="/erp/cultures" element={<ErpRoute rule={{ requiredPermissions: ['cultures:manage'] }}><ErpCulturesPage /></ErpRoute>} />
+        <Route path="/erp/cultures/:id" element={<ErpRoute rule={{ requiredPermissions: ['cultures:manage'] }}><ErpCultureDetailPage /></ErpRoute>} />
         <Route path="/erp/sales" element={<ErpRoute rule={{ requiredPermissions: ['sales:view'] }}><ErpSalesBillingPage /></ErpRoute>} />
         <Route path="/erp/sales-calendar" element={<ErpRoute rule={{ requiredPermissions: ['sales:view'] }}><ErpSalesCalendarPage /></ErpRoute>} />
         <Route path="/erp/ledger" element={<ErpRoute rule={{ requiredPermissions: ['finance:ledger:view'] }}><ErpCreditLedgerPage /></ErpRoute>} />

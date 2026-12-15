@@ -261,6 +261,7 @@ export const shopErpApi = {
   getFarmerAgreements: (id: string) => erpGet<any>(`/shop/farmers/${id}/agreements`),
   addFarmerAgreement: (id: string, body: any) => erpMutate<any>(`/shop/farmers/${id}/agreements`, 'POST', body),
   getFarmerPurchases: (id: string, cultureId?: string) => erpGet<any>(`/shop/farmers/${id}/purchases${buildQs({ cultureId })}`),
+  getFarmerHarvests: (id: string) => erpGet<any>(`/shop/farmers/${id}/harvests`),
   getFarmerLedger: (id: string, params?: { cultureId?: string; from?: string; to?: string }) =>
     erpGet<any>(`/shop/farmers/${id}/ledger${buildQs(params)}`),
   getFarmerStatement: (id: string, params?: { cultureId?: string; from?: string; to?: string }) =>
@@ -273,13 +274,14 @@ export const shopErpApi = {
     erpMutate<any>(`/shop/farmers/${id}/payments`, 'POST', body, idempotencyKey),
   getFarmerAuditHistory: (id: string) => erpGet<any>(`/shop/farmers/${id}/audit-history`),
 
-  listCultures: (params?: { farmerId?: string; status?: string; page?: number; limit?: number; paginate?: boolean }) =>
+  listCultures: (params?: { farmerId?: string; status?: string; q?: string; from?: string; to?: string; page?: number; limit?: number; paginate?: boolean }) =>
     erpGet<any>(`/shop/cultures${buildQs(params)}`),
   createCulture: (body: any, idempotencyKey?: string) => erpMutate<any>('/shop/cultures', 'POST', body, idempotencyKey),
   updateCulture: (id: string, body: any) => erpMutate<any>(`/shop/cultures/${id}`, 'PUT', body),
   completeCulture: (id: string, body?: any) => erpMutate<any>(`/shop/cultures/${id}/complete`, 'PUT', body || {}),
   cancelCulture: (id: string, reason: string) => erpMutate<any>(`/shop/cultures/${id}/cancel`, 'PUT', { reason }),
   getCultureSummary: (id: string) => erpGet<any>(`/shop/cultures/${id}/summary`),
+  getCultureDetails: (id: string) => erpGet<any>(`/shop/cultures/${id}/details`),
 
   // ── Sales, Billing, Returns & Ledger ──────────────────────────────────────
   listSales: (params?: { farmerId?: string; cultureId?: string; status?: string; customerType?: string; paymentMode?: string; from?: string; to?: string; page?: number; limit?: number; paginate?: boolean }) =>

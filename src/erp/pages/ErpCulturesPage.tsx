@@ -1,14 +1,25 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Calendar, CheckCircle2, Eye, Plus, RefreshCw, Sprout } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import {
+  AlertTriangle,
+  Calendar,
+  CheckCircle2,
+  ExternalLink,
+  Eye,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Sprout,
+} from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
-import { formatDateDMY, formatErpError, formatINRFromPair, generateIdempotencyKey } from '../utils/formatters';
+import { formatDateDMY, formatErpError, formatINRFromPair, generateIdempotencyKey, getIstDateKey } from '../utils/formatters';
 import {
-  ErpConfirmDialog,
   ErpEmptyState,
   ErpErrorBanner,
+  ErpKpiCard,
   ErpLoadingState,
   ErpModal,
   ErpPageHeader,
@@ -17,20 +28,30 @@ import {
   ErpSuccessBanner,
 } from '../components/ErpUi';
 
+type CultureTab = 'active' | 'completed' | 'all';
+
 export const ErpCulturesPage: React.FC = () => {
   const { user } = useAuth();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const isFinancial = isFinancialRole(user?.role, user?.backendRole);
   const canManage = hasErpPermission(user?.role, 'cultures:manage', user?.backendRole);
-  const canComplete = user?.role ? ['owner', 'super_admin', 'shop_admin', 'finance_admin', 'operations_admin', 'sales_admin'].includes(user.role) || isFinancialRole(user?.role, user?.backendRole) : false;
+  const canComplete =
+    Boolean(user?.role && ['owner', 'super_admin', 'shop_admin', 'finance_admin', 'operations_admin', 'sales_admin'].includes(user.role)) ||
+    isFinancial;
 
-  const [farmerFilter, setFarmerFilter] = useState('');
+  const [tab, setTab] = useState<CultureTab>('active');
+  const [farmerFilter, setFarmerFilter] = useState(() => searchParams.get('farmerId') || '');
   const [statusFilter, setStatusFilter] = useState('');
+  const [q, setQ] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
 
   const [cultures, setCultures] = useState<any[]>([]);
   const [farmers, setFarmers] = useState<any[]>([]);
-  const [summary, setSummary] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,17 +70,24 @@ export const ErpCulturesPage: React.FC = () => {
     notes: '',
   });
 
-  const [completeTarget, setCompleteTarget] = useState<any>(null);
+  // Pre-closure Readiness & End Culture Modal
+  const [endTarget, setEndTarget] = useState<any>(null);
+  const [endReadiness, setEndReadiness] = useState<any>(null);
+  const [endLoading, setEndLoading] = useState(false);
+  const [endDate, setEndDate] = useState(getIstDateKey());
+  const [completionNotes, setCompletionNotes] = useState('');
+
   const [cancelTarget, setCancelTarget] = useState<any>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [editTarget, setEditTarget] = useState<any>(null);
   const [editForm, setEditForm] = useState({
-    startDate: '',
     expectedHarvestDate: '',
     pondLabel: '',
     areaAcres: '',
     notes: '',
   });
+
+  const effectiveStatus = tab === 'active' ? 'active' : tab === 'completed' ? 'completed' : statusFilter || 'all';
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -68,7 +96,10 @@ export const ErpCulturesPage: React.FC = () => {
       const [cRes, fRes] = await Promise.all([
         shopErpApi.listCultures({
           farmerId: farmerFilter || undefined,
-          status: statusFilter || undefined,
+          status: effectiveStatus,
+          q: q.trim() || undefined,
+          from: fromDate || undefined,
+          to: toDate || undefined,
           paginate: true,
           page,
           limit: 25,
@@ -85,20 +116,11 @@ export const ErpCulturesPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [farmerFilter, statusFilter, page]);
+  }, [farmerFilter, effectiveStatus, q, fromDate, toDate, page]);
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
   }, [loadAll]);
-
-  const inspectSummary = async (id: string) => {
-    try {
-      const s = await shopErpApi.getCultureSummary(id);
-      setSummary(s);
-    } catch (err) {
-      setError(formatErpError(err));
-    }
-  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -131,15 +153,36 @@ export const ErpCulturesPage: React.FC = () => {
     }
   };
 
-  const handleComplete = async () => {
-    if (!completeTarget || saving) return;
-    setSaving(true);
+  const openEndCultureModal = async (c: any) => {
+    setEndTarget(c);
+    setEndReadiness(null);
+    setEndLoading(true);
+    setEndDate(getIstDateKey());
+    setCompletionNotes('');
     try {
-      await shopErpApi.completeCulture(completeTarget._id, {});
-      setSuccess(`Culture cycle ${completeTarget.cultureId} marked completed. Unpaid credit balances remain intact.`);
-      setCompleteTarget(null);
+      const det = await shopErpApi.getCultureDetails(c._id);
+      setEndReadiness(det);
+    } catch (err) {
+      setError(formatErpError(err));
+      setEndTarget(null);
+    } finally {
+      setEndLoading(false);
+    }
+  };
+
+  const handleComplete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!endTarget || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await shopErpApi.completeCulture(endTarget._id, {
+        actualCompletionDate: endDate || getIstDateKey(),
+        completionNotes: completionNotes.trim() || undefined,
+      });
+      setSuccess(`Culture cycle ${endTarget.cultureId} completed cleanly. Unpaid credit balances remain intact.`);
+      setEndTarget(null);
       await loadAll();
-      if (summary?.culture?._id === completeTarget._id) await inspectSummary(completeTarget._id);
     } catch (err) {
       setError(formatErpError(err));
     } finally {
@@ -171,13 +214,12 @@ export const ErpCulturesPage: React.FC = () => {
     setError(null);
     try {
       await shopErpApi.updateCulture(editTarget._id, {
-        startDate: editForm.startDate || undefined,
         expectedHarvestDate: editForm.expectedHarvestDate || null,
         pondLabel: editForm.pondLabel.trim() || undefined,
         areaAcres: editForm.areaAcres ? Number(editForm.areaAcres) : undefined,
         notes: editForm.notes.trim() || undefined,
       });
-      setSuccess(`Culture cycle ${editTarget.cultureId} dates updated.`);
+      setSuccess(`Culture cycle ${editTarget.cultureId} updated.`);
       setEditTarget(null);
       await loadAll();
     } catch (err) {
@@ -187,19 +229,26 @@ export const ErpCulturesPage: React.FC = () => {
     }
   };
 
+  const pageCreditPurchasesPaise = cultures.reduce((s, c) => s + Number(c.metrics?.creditPurchasesPaise ?? c.totalPurchasedPaise ?? 0), 0);
+  const pageHarvestValuePaise = cultures.reduce((s, c) => s + Number(c.metrics?.totalHarvestValuePaise ?? 0), 0);
+  const pageOutstandingPaise = cultures.reduce((s, c) => s + Number(c.metrics?.outstandingCreditPaise ?? 0), 0);
+  const endSummary = endReadiness?.financialSummary || {};
+
   return (
     <div className="space-y-5">
       <ErpPageHeader
-        title="Farmer Culture / Crop Cycle Management"
-        subtitle="Support multiple active cycles per farmer; pond selection optional; cycle closure never clears unpaid farmer credit"
-        breadcrumbs={[{ label: 'Shop ERP' }, { label: 'Culture Cycles' }]}
+        title="Farmer Culture Cycle Management"
+        subtitle="Full-width farmer-centric & culture-centric management • Click any cycle for Purchases, Harvests, Repayments & Credit Ledger"
+        badge="CULT-*"
+        breadcrumbs={[{ label: 'KAKATIYA AQUA NEEDS' }, { label: 'Culture Cycles' }]}
         actions={
           canManage && (
             <button
               type="button"
+              data-testid="start-culture-btn"
               onClick={() => {
                 setCKey(generateIdempotencyKey('cult'));
-                setCForm((p) => ({ ...p, farmerId: farmers[0]?._id || '' }));
+                setCForm((p) => ({ ...p, farmerId: farmerFilter || farmers[0]?._id || '' }));
                 setCreateOpen(true);
               }}
               className="erp-btn-primary text-xs"
@@ -213,161 +262,260 @@ export const ErpCulturesPage: React.FC = () => {
       {error && <ErpErrorBanner message={error} onRetry={loadAll} onDismiss={() => setError(null)} />}
       {success && <ErpSuccessBanner message={success} onDismiss={() => setSuccess(null)} />}
 
-      <div className="erp-card p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 flex-wrap">
-          <select value={farmerFilter} onChange={(e) => { setPage(1); setFarmerFilter(e.target.value); }} className="erp-input text-xs w-56">
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+        <ErpKpiCard label="Total Matching Cycles" value={total} sublabel={`${tab === 'active' ? 'Active' : tab === 'completed' ? 'Completed' : 'All'} tab`} icon={<Sprout size={18} />} tone="royal" />
+        <ErpKpiCard label="Credit Purchases (Page)" value={formatINRFromPair(pageCreditPurchasesPaise)} sublabel="Linked cycle credit inputs" tone="slate" />
+        <ErpKpiCard label="Total Harvest Value (Page)" value={formatINRFromPair(pageHarvestValuePaise)} sublabel="Confirmed + unposted drafts" tone="emerald" />
+        <ErpKpiCard label="Culture Outstanding (Page)" value={formatINRFromPair(pageOutstandingPaise)} sublabel="Preserved on completion" tone="amber" />
+      </div>
+
+      {/* Tabs + Full-width Filters */}
+      <div className="erp-card p-3 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="cultures-tab-active"
+              onClick={() => { setPage(1); setTab('active'); }}
+              className={tab === 'active' ? 'erp-btn-primary py-1.5 text-xs' : 'erp-btn-secondary py-1.5 text-xs'}
+            >
+              Active Cultures
+            </button>
+            <button
+              type="button"
+              data-testid="cultures-tab-completed"
+              onClick={() => { setPage(1); setTab('completed'); }}
+              className={tab === 'completed' ? 'erp-btn-primary py-1.5 text-xs' : 'erp-btn-secondary py-1.5 text-xs'}
+            >
+              Completed Cultures
+            </button>
+            <button
+              type="button"
+              data-testid="cultures-tab-all"
+              onClick={() => { setPage(1); setTab('all'); }}
+              className={tab === 'all' ? 'erp-btn-primary py-1.5 text-xs' : 'erp-btn-secondary py-1.5 text-xs'}
+            >
+              All Cultures
+            </button>
+          </div>
+          <button type="button" onClick={loadAll} className="erp-btn-secondary text-xs py-1.5">
+            <RefreshCw size={13} /> Refresh
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-center">
+          <div className="relative">
+            <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              value={q}
+              onChange={(e) => { setPage(1); setQ(e.target.value); }}
+              placeholder="Search farmer, code, CULT ID..."
+              data-testid="culture-search-input"
+              className="erp-input pl-8 text-xs"
+            />
+          </div>
+          <select
+            value={farmerFilter}
+            onChange={(e) => { setPage(1); setFarmerFilter(e.target.value); }}
+            aria-label="Filter by farmer"
+            className="erp-input text-xs"
+          >
             <option value="">All Shop Farmers</option>
             {farmers.map((f) => <option key={f._id} value={f._id}>{f.name} ({f.farmerCode || f.phoneNumber})</option>)}
           </select>
-          <select value={statusFilter} onChange={(e) => { setPage(1); setStatusFilter(e.target.value); }} className="erp-input text-xs w-40">
-            <option value="">All Statuses</option>
-            <option value="active">Active</option>
-            <option value="completed">Completed</option>
-            <option value="closed">Closed</option>
-            <option value="cancelled">Cancelled</option>
-          </select>
+          <input
+            type="date"
+            value={fromDate}
+            onChange={(e) => { setPage(1); setFromDate(e.target.value); }}
+            title="Start Date From"
+            className="erp-input text-xs"
+          />
+          <input
+            type="date"
+            value={toDate}
+            onChange={(e) => { setPage(1); setToDate(e.target.value); }}
+            title="Start Date To"
+            className="erp-input text-xs"
+          />
+          <div className="flex items-center gap-2">
+            {tab === 'all' && (
+              <select
+                value={statusFilter}
+                onChange={(e) => { setPage(1); setStatusFilter(e.target.value); }}
+                aria-label="Filter by status"
+                className="erp-input text-xs"
+              >
+                <option value="">All Statuses</option>
+                <option value="active">Active</option>
+                <option value="completed">Completed</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
+            )}
+            {(farmerFilter || statusFilter || q || fromDate || toDate) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFarmerFilter('');
+                  setStatusFilter('');
+                  setQ('');
+                  setFromDate('');
+                  setToDate('');
+                  setPage(1);
+                }}
+                className="erp-btn-secondary text-xs py-1.5 shrink-0"
+              >
+                Reset
+              </button>
+            )}
+          </div>
         </div>
-        <button type="button" onClick={loadAll} className="erp-btn-secondary text-xs">
-          <RefreshCw size={13} /> Refresh
-        </button>
       </div>
 
+      {/* Responsive Full-Width Table */}
       {loading ? (
         <ErpLoadingState />
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="erp-card overflow-hidden lg:col-span-7">
-            {cultures.length === 0 ? (
-              <ErpEmptyState title="No Culture Cycles" description="Start a culture cycle for any registered Shop Farmer." />
-            ) : (
-              <>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left erp-table">
-                    <thead>
-                      <tr>
-                        <th>Cycle ID & Farmer</th>
-                        <th>Crop / Optional Pond</th>
-                        <th>Start / Exp Harvest</th>
-                        <th className="text-right">Purchased</th>
-                        <th>Status</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {cultures.map((c) => (
-                        <tr key={c._id} className={summary?.culture?._id === c._id ? 'bg-blue-50/70' : ''}>
+        <div className="erp-card overflow-hidden">
+          {cultures.length === 0 ? (
+            <ErpEmptyState title="No Culture Cycles Found" description="Adjust filters or start a new culture cycle for a Shop Farmer." />
+          ) : (
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left erp-table [&>thead>tr>th]:px-2 [&>tbody>tr>td]:px-2">
+                  <thead>
+                    <tr>
+                      <th>Culture ID</th>
+                      <th>Farmer</th>
+                      <th>Crop &amp; Loc.</th>
+                      <th>Start Date</th>
+                      <th className="text-right">Days</th>
+                      <th className="text-right">Credit Pur.</th>
+                      <th className="text-right">Repaid</th>
+                      <th className="text-right">Harv.</th>
+                      <th className="text-right">Harv. Value</th>
+                      <th className="text-right">Outstanding</th>
+                      <th>Status</th>
+                      <th className="text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {cultures.map((c) => {
+                      const m = c.metrics || {};
+                      const f = c.farmerId && typeof c.farmerId === 'object' ? c.farmerId : null;
+                      return (
+                        <tr key={c._id} className="hover:bg-blue-50/30">
                           <td>
-                            <p className="font-mono font-bold text-blue-950">{c.cultureId}</p>
-                            <p className="text-[11px] text-slate-600">{c.farmerId?.name || 'Farmer'}</p>
+                            <Link
+                              to={`/erp/cultures/${c._id}`}
+                              data-testid={`culture-link-${c.cultureId}`}
+                              className="font-mono text-xs font-bold text-blue-700 hover:underline inline-flex items-center gap-1"
+                            >
+                              {c.cultureId} <ExternalLink size={11} />
+                            </Link>
                           </td>
                           <td className="text-xs">
-                            <p className="font-semibold">{c.cropType}</p>
-                            <p className="text-[11px] text-slate-500">{c.pondLabel || c.pondId || 'Optional / Unspecified'}</p>
-                          </td>
-                          <td className="text-xs">
-                            <p>{formatDateDMY(c.startDate)}</p>
-                            {c.expectedHarvestDate && <p className="text-[11px] text-slate-500">Exp: {formatDateDMY(c.expectedHarvestDate)}</p>}
-                          </td>
-                          <td className="text-right font-bold">{formatINRFromPair(c.totalPurchasedPaise, c.totalPurchased)}</td>
-                          <td><ErpStatusBadge status={c.status} /></td>
-                          <td className="text-xs space-x-2 whitespace-nowrap">
-                            <button type="button" onClick={() => inspectSummary(c._id)} className="text-blue-700 font-bold hover:underline inline-flex items-center gap-0.5 cursor-pointer">
-                              <Eye size={13} /> Summary
-                            </button>
-                            {canManage && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditTarget(c);
-                                  setEditForm({
-                                    startDate: c.startDate ? String(c.startDate).slice(0, 10) : '',
-                                    expectedHarvestDate: c.expectedHarvestDate ? String(c.expectedHarvestDate).slice(0, 10) : '',
-                                    pondLabel: c.pondLabel || '',
-                                    areaAcres: c.areaAcres ? String(c.areaAcres) : '',
-                                    notes: c.notes || '',
-                                  });
-                                }}
-                                className="text-slate-700 font-bold hover:underline inline-flex items-center gap-0.5 cursor-pointer"
-                              >
-                                <Calendar size={12} /> Edit Dates
-                              </button>
-                            )}
-                            {c.farmerId && (
-                              <Link
-                                to={`/erp/farmers/${c.farmerId?._id || c.farmerId}`}
-                                className="text-blue-900 font-semibold hover:underline"
-                              >
-                                History
+                            {f ? (
+                              <Link to={`/erp/farmers/${f._id}`} className="font-semibold text-slate-900 hover:text-blue-700 hover:underline block">
+                                {f.name}
                               </Link>
+                            ) : (
+                              <span className="font-semibold">Farmer</span>
                             )}
-                            {canComplete && c.status === 'active' && (
-                              <>
-                                <button type="button" onClick={() => setCompleteTarget(c)} className="text-emerald-700 font-bold hover:underline cursor-pointer">
-                                  Complete
-                                </button>
-                                <button type="button" onClick={() => setCancelTarget(c)} className="text-rose-700 font-bold hover:underline cursor-pointer">
-                                  Cancel
-                                </button>
-                              </>
+                            {f?.farmerCode && <span className="text-[11px] font-mono text-slate-500">{f.farmerCode}</span>}
+                          </td>
+                          <td className="text-xs">
+                            <p className="font-semibold text-slate-800">{c.cropType}</p>
+                            <p className="text-[11px] text-slate-500">{c.pondLabel || c.pondId || 'Farmer-level'}</p>
+                          </td>
+                          <td className="text-xs whitespace-nowrap">
+                            <div>{formatDateDMY(c.startDate)}</div>
+                            {(c.actualCompletionDate || c.endDate) && (
+                              <div className="text-[10px] text-emerald-700">End: {formatDateDMY(c.actualCompletionDate || c.endDate)}</div>
                             )}
+                          </td>
+                          <td className="text-xs text-right font-mono">{c.elapsedDays ?? m.elapsedDays ?? 0}d</td>
+                          <td className="text-xs text-right font-semibold">
+                            <div>{formatINRFromPair(m.creditPurchasesPaise ?? c.totalPurchasedPaise)}</div>
+                            {(m.cashPurchasesPaise || 0) > 0 && (
+                              <div className="text-[10px] text-slate-500">+{formatINRFromPair(m.cashPurchasesPaise)} Cash</div>
+                            )}
+                          </td>
+                          <td className="text-xs text-right font-semibold text-emerald-700">
+                            {formatINRFromPair(m.confirmedRepaymentsPaise ?? c.totalPaidPaise)}
+                          </td>
+                          <td className="text-xs text-right font-mono">
+                            <div>{m.harvestCount ?? 0}</div>
+                            {(m.harvestCount ?? 0) > 0 && (
+                              <div className="text-[10px] text-slate-500">{m.parcelHarvestCount ?? 0}P / {m.finalHarvestCount ?? 0}F</div>
+                            )}
+                          </td>
+                          <td className="text-xs text-right font-semibold text-blue-900">
+                            <div>{formatINRFromPair(m.totalHarvestValuePaise)}</div>
+                            {(m.draftHarvestValuePaise || 0) > 0 && (
+                              <div className="text-[10px] text-amber-700">Draft: {formatINRFromPair(m.draftHarvestValuePaise)}</div>
+                            )}
+                          </td>
+                          <td className="text-xs text-right font-bold text-rose-700">
+                            {formatINRFromPair(m.outstandingCreditPaise)}
+                          </td>
+                          <td><ErpStatusBadge status={c.status} /></td>
+                          <td className="text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5 justify-end">
+                              <Link
+                                to={`/erp/cultures/${c._id}`}
+                                data-testid={`view-culture-${c.cultureId}`}
+                                className="erp-btn-secondary py-1 px-2 text-xs text-blue-800"
+                              >
+                                <Eye size={12} /> Details
+                              </Link>
+                              {canManage && c.status === 'active' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditTarget(c);
+                                    setEditForm({
+                                      expectedHarvestDate: c.expectedHarvestDate ? String(c.expectedHarvestDate).slice(0, 10) : '',
+                                      pondLabel: c.pondLabel || '',
+                                      areaAcres: c.areaAcres ? String(c.areaAcres) : '',
+                                      notes: c.notes || '',
+                                    });
+                                  }}
+                                  className="text-xs text-slate-600 hover:underline px-1 cursor-pointer"
+                                  title="Edit Culture Dates"
+                                >
+                                  <Calendar size={12} />
+                                </button>
+                              )}
+                              {canComplete && c.status === 'active' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    data-testid={`end-culture-${c.cultureId}`}
+                                    onClick={() => void openEndCultureModal(c)}
+                                    className="erp-btn-secondary py-1 px-2 text-xs text-emerald-800 border-emerald-300"
+                                  >
+                                    <CheckCircle2 size={12} /> End Culture
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setCancelTarget(c)}
+                                    className="text-xs text-rose-700 font-semibold hover:underline px-1 cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </td>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <ErpPaginationBar page={page} totalPages={totalPages} total={total} limit={25} onPageChange={setPage} />
-              </>
-            )}
-          </div>
-
-          <div className="erp-card p-5 lg:col-span-5 space-y-4">
-            {!summary ? (
-              <div className="text-center py-12 text-xs text-slate-500">
-                <Sprout size={28} className="mx-auto mb-2 text-slate-300" />
-                Select a culture cycle to inspect purchases, repayments, returns, harvest settlements & cycle credit balance.
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
-            ) : (
-              <>
-                <div className="border-b border-slate-200 pb-3 flex justify-between items-start">
-                  <div>
-                    <h3 className="text-base font-bold text-slate-900 font-mono">{summary.culture?.cultureId}</h3>
-                    <p className="text-xs text-slate-500">{summary.culture?.farmerId?.name} · {summary.culture?.cropType}</p>
-                  </div>
-                  <ErpStatusBadge status={summary.culture?.status} />
-                </div>
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className="p-2.5 rounded bg-slate-50 border border-slate-200">
-                    <p className="text-[10px] font-bold text-slate-500">Total Purchased ({summary.billCount} bills)</p>
-                    <p className="font-bold">{formatINRFromPair(summary.totalPurchasedPaise)}</p>
-                  </div>
-                  <div className="p-2.5 rounded bg-emerald-50 border border-emerald-200">
-                    <p className="text-[10px] font-bold text-emerald-700">Repaid + Returns</p>
-                    <p className="font-bold text-emerald-900">{formatINRFromPair((summary.totalRepaidPaise || 0) + (summary.totalReturnsCreditPaise || 0))}</p>
-                  </div>
-                  <div className="p-2.5 rounded bg-blue-50 border border-blue-200">
-                    <p className="text-[10px] font-bold text-blue-700">Harvest Credit Deducted</p>
-                    <p className="font-bold text-blue-900">{formatINRFromPair(summary.totalHarvestCreditDeductedPaise)}</p>
-                  </div>
-                  <div className="p-2.5 rounded bg-rose-50 border border-rose-200">
-                    <p className="text-[10px] font-bold text-rose-700">Cycle Credit Outstanding</p>
-                    <p className="font-extrabold text-rose-900">{formatINRFromPair(summary.outstandingCultureCreditPaise)}</p>
-                  </div>
-                </div>
-                <div>
-                  <h4 className="text-xs font-bold uppercase text-slate-500 mb-1.5">Cycle Invoices ({summary.invoices?.length || 0})</h4>
-                  <div className="space-y-1 max-h-52 overflow-y-auto text-xs">
-                    {(summary.invoices || []).map((inv: any) => (
-                      <div key={inv._id} className="p-2 rounded border border-slate-200 flex justify-between">
-                        <span className="font-mono font-semibold">{inv.invoiceNumber} ({formatDateDMY(inv.createdAt)})</span>
-                        <span className="font-bold">{formatINRFromPair(inv.totalAmountPaise, inv.totalAmount)}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
+              <ErpPaginationBar page={page} totalPages={totalPages} total={total} limit={25} onPageChange={setPage} />
+            </>
+          )}
         </div>
       )}
 
@@ -414,15 +562,67 @@ export const ErpCulturesPage: React.FC = () => {
         </form>
       </ErpModal>
 
-      <ErpConfirmDialog
-        open={Boolean(completeTarget)}
-        title={`Complete Culture ${completeTarget?.cultureId || ''}`}
-        description="Completing this culture blocks new sales against it while preserving any unpaid farmer debt cleanly."
-        confirmLabel="Mark Completed"
-        loading={saving}
-        onConfirm={handleComplete}
-        onCancel={() => setCompleteTarget(null)}
-      />
+      {/* End Culture / Pre-Closure Review Modal */}
+      <ErpModal
+        open={Boolean(endTarget)}
+        onClose={() => setEndTarget(null)}
+        title={`End Culture — ${endTarget?.cultureId || ''}`}
+        subtitle="Review financial & harvest readiness before closing. Unpaid farmer credit is NEVER cleared."
+        size="lg"
+      >
+        {endLoading ? (
+          <ErpLoadingState />
+        ) : endReadiness && (
+          <form onSubmit={handleComplete} className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 bg-slate-50 p-3.5 rounded-lg border border-slate-200">
+              <div><span className="text-slate-500 block">Total Purchases</span><strong>{formatINRFromPair(endSummary.totalPurchasesPaise)}</strong><span className="block text-[10px] text-slate-500">Credit {formatINRFromPair(endSummary.creditPurchasesPaise)} · Cash {formatINRFromPair(endSummary.cashPurchasesPaise)}</span></div>
+              <div><span className="text-slate-500 block">Confirmed Repayments</span><strong className="text-emerald-800">{formatINRFromPair(endSummary.confirmedRepaymentsPaise)}</strong></div>
+              <div><span className="text-slate-500 block">Total Returns</span><strong>{formatINRFromPair(endSummary.totalReturnsCreditPaise)}</strong></div>
+              <div><span className="text-slate-500 block">Parcel / Final Harvests</span><strong>{endSummary.parcelHarvestCount ?? 0} Parcel · {endSummary.finalHarvestCount ?? 0} Final</strong></div>
+              <div><span className="text-slate-500 block">Pending Reviews / Drafts</span><strong>{endSummary.pendingHarvestReviewsCount ?? 0} · ({endSummary.incompleteOperationalDraftsCount ?? 0} incomplete)</strong></div>
+              <div><span className="text-slate-500 block">Pending Buyer Payments</span><strong>{isFinancial && !endSummary.pendingBuyerPaymentsRestricted ? formatINRFromPair(endSummary.pendingBuyerPaymentsPaise) : `${endSummary.pendingBuyerPaymentsCount ?? 0} pending (restricted)`}</strong></div>
+              <div className="col-span-2 sm:col-span-3 pt-2 border-t border-slate-200 flex justify-between items-center text-rose-900 font-bold">
+                <span>Outstanding Farmer Credit (Retained After Closure):</span>
+                <span>{formatINRFromPair(endSummary.farmerOutstandingCreditPaise)}</span>
+              </div>
+            </div>
+
+            {!endSummary.closureReady && Array.isArray(endSummary.closureBlockers) && (
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 space-y-1">
+                <div className="font-bold flex items-center gap-1.5"><AlertTriangle size={15} /> Resolve Incomplete Operational Harvests First</div>
+                {endSummary.closureBlockers.map((msg: string, i: number) => <p key={i}>• {msg}</p>)}
+              </div>
+            )}
+
+            <div className="p-2.5 rounded bg-blue-50 border border-blue-200 text-blue-900 flex items-start gap-2">
+              <ShieldAlert size={15} className="shrink-0 mt-0.5 text-blue-700" />
+              <span>Completing prevents new credit bills and new harvest entries on this culture, while allowing existing harvest reviews, corrections, payments, and credit recovery.</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Actual Culture End Date *</label>
+                <input type="date" required value={endDate} onChange={(e) => setEndDate(e.target.value)} className="erp-input" />
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Authorized User</label>
+                <input readOnly value={user?.name || user?.email || 'Authorized Admin'} className="erp-input bg-slate-100 text-slate-600" />
+              </div>
+            </div>
+            <div>
+              <label className="font-bold text-slate-700 block mb-1">Completion Notes</label>
+              <textarea rows={2} value={completionNotes} onChange={(e) => setCompletionNotes(e.target.value)} placeholder="Outcome summary or closure notes..." className="erp-input" />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button type="button" onClick={() => setEndTarget(null)} className="erp-btn-secondary">Cancel</button>
+              <button type="submit" data-testid="confirm-end-culture-btn" disabled={saving || !endSummary.closureReady} className="erp-btn-primary bg-emerald-700 hover:bg-emerald-800 border-emerald-700 disabled:opacity-50">
+                {saving ? 'Closing...' : 'Confirm End Culture'}
+              </button>
+            </div>
+          </form>
+        )}
+      </ErpModal>
 
       <ErpModal open={Boolean(cancelTarget)} onClose={() => setCancelTarget(null)} title={`Cancel Culture ${cancelTarget?.cultureId || ''}`} size="md">
         <form onSubmit={handleCancel} className="space-y-3">
@@ -438,23 +638,14 @@ export const ErpCulturesPage: React.FC = () => {
           </div>
         </form>
       </ErpModal>
+
       {/* Edit Culture Dates Modal */}
-      <ErpModal open={Boolean(editTarget)} onClose={() => setEditTarget(null)} title={`Edit Culture Dates — ${editTarget?.cultureId || ''}`} size="md">
+      <ErpModal open={Boolean(editTarget)} onClose={() => setEditTarget(null)} title={`Edit Culture Metadata — ${editTarget?.cultureId || ''}`} size="md">
         <form onSubmit={handleEditCulture} className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="text-xs font-bold text-slate-700">Start Date</label>
-              <input type="date" value={editForm.startDate} onChange={(e) => setEditForm({ ...editForm, startDate: e.target.value })} className="erp-input mt-1" />
-            </div>
-            <div>
-              <label className="text-xs font-bold text-slate-700">Expected Harvest / End Date</label>
+              <label className="text-xs font-bold text-slate-700">Expected Harvest Date</label>
               <input type="date" value={editForm.expectedHarvestDate} onChange={(e) => setEditForm({ ...editForm, expectedHarvestDate: e.target.value })} className="erp-input mt-1" />
-            </div>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="text-xs font-bold text-slate-700">Pond Label (Optional)</label>
-              <input value={editForm.pondLabel} onChange={(e) => setEditForm({ ...editForm, pondLabel: e.target.value })} placeholder="Leave blank if farmer-wide" className="erp-input mt-1" />
             </div>
             <div>
               <label className="text-xs font-bold text-slate-700">Area (Acres, Optional)</label>
@@ -462,12 +653,16 @@ export const ErpCulturesPage: React.FC = () => {
             </div>
           </div>
           <div>
+            <label className="text-xs font-bold text-slate-700">Location / Pond Label (Optional)</label>
+            <input value={editForm.pondLabel} onChange={(e) => setEditForm({ ...editForm, pondLabel: e.target.value })} placeholder="Leave blank if farmer-wide" className="erp-input mt-1" />
+          </div>
+          <div>
             <label className="text-xs font-bold text-slate-700">Notes</label>
             <input value={editForm.notes} onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })} className="erp-input mt-1" />
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setEditTarget(null)} className="erp-btn-secondary">Cancel</button>
-            <button type="submit" disabled={saving} className="erp-btn-primary">{saving ? 'Saving...' : 'Save Dates'}</button>
+            <button type="submit" disabled={saving} className="erp-btn-primary">{saving ? 'Saving...' : 'Save Changes'}</button>
           </div>
         </form>
       </ErpModal>
