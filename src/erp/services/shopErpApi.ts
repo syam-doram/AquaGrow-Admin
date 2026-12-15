@@ -312,12 +312,21 @@ export const shopErpApi = {
   // ── Harvest Drafts & Settlements ──────────────────────────────────────────
   listHarvestDrafts: (params?: { status?: string; farmerId?: string; from?: string; to?: string }) =>
     erpGet<any[]>(`/harvests${buildQs(params)}`),
-  listHarvestSettlements: (params?: { farmerId?: string; cultureId?: string; status?: string; buyerId?: string; settlementType?: string }) =>
-    erpGet<any[]>(`/harvests/settlements${buildQs(params)}`),
+  listHarvestSettlements: (params?: {
+    farmerId?: string;
+    cultureId?: string;
+    status?: string;
+    buyerId?: string;
+    settlementType?: string;
+    harvestArrangementType?: string;
+    paymentArrangement?: string;
+  }) => erpGet<any[]>(`/harvests/settlements${buildQs(params)}`),
   getHarvestSettlement: (id: string) => erpGet<any>(`/harvests/settlements/${id}`),
   getHarvestSettlementStatement: (id: string) => erpGet<any>(`/harvests/settlements/${id}/statement`),
   createHarvestSettlement: (body: any, idempotencyKey?: string) =>
     erpMutate<any>('/harvests/settlements', 'POST', body, idempotencyKey),
+  updateHarvestSettlementDraft: (id: string, body: any) =>
+    erpMutate<any>(`/harvests/settlements/${id}`, 'PUT', body),
   approveHarvestSettlement: (id: string, body: any) => erpMutate<any>(`/harvests/settlements/${id}/approve`, 'PUT', body),
 
   // ── Day Close ─────────────────────────────────────────────────────────────

@@ -416,7 +416,7 @@ export const ErpBuyerDetailPage: React.FC = () => {
                 <Wheat size={14} className="text-blue-700" /> Linked Harvest History ({harvests.length})
               </h3>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Read-only real database harvest records linked to {buyer.buyerCode}. Buyer receivable, commission ledger, and payment totals remain excluded in Phase 2.
+                Read-only real database harvest records linked to {buyer.buyerCode}. Buyer financial ledgers, commission receivables, and payment allocations remain excluded until Phase 3.
               </p>
             </div>
             {canViewHarvests && (

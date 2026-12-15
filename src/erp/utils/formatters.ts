@@ -150,7 +150,10 @@ export interface HarvestSettlementPreviewInput {
   weightKg: number | string;
   ratePerKg: number | string;
   shopAuthorized: boolean;
+  harvestArrangementType?: 'KAKATIYA_ARRANGED' | 'FARMER_ARRANGED';
+  commissionApplicable?: boolean;
   commissionPercent: number | string;
+  paymentArrangement?: 'FULL_VIA_KAKATIYA' | 'CREDIT_RECOVERY_ONLY' | 'DIRECT_TO_FARMER';
   expenses: Array<{ amount: number | string }>;
   currentCreditRupees: number;
   creditDeducted: number | string;
@@ -159,28 +162,90 @@ export interface HarvestSettlementPreviewInput {
 export function computeHarvestSettlementPreview(input: HarvestSettlementPreviewInput) {
   const w = Math.max(0, Number(input.weightKg) || 0);
   const r = Math.max(0, Number(input.ratePerKg) || 0);
-  const gross = Math.round(w * r * 100) / 100;
-  const commPct = input.shopAuthorized ? Math.max(0, Math.min(100, Number(input.commissionPercent) || 0)) : 0;
-  const commAmt = Math.round(((gross * commPct) / 100) * 100) / 100;
-  const expTotal = input.shopAuthorized
-    ? Math.round(input.expenses.reduce((s, e) => s + Math.max(0, Number(e.amount) || 0), 0) * 100) / 100
+  const ratePaise = Math.round(r * 100);
+  const grossPaise = Math.round(w * ratePaise);
+  const gross = grossPaise / 100;
+
+  const requestedPct = Math.max(0, Math.min(100, Number(input.commissionPercent) || 0));
+  const commApplicable =
+    input.commissionApplicable !== undefined ? Boolean(input.commissionApplicable) : requestedPct > 0;
+  const commPct = commApplicable ? Math.round(requestedPct * 100) / 100 : 0;
+  // Buyer pays commission additionally on top of gross harvest value; never deducted from farmer proceeds.
+  const commPaise = commApplicable && commPct > 0 ? Math.round((grossPaise * commPct) / 100) : 0;
+  const commAmt = commPaise / 100;
+
+  const hasPaymentMode = Boolean(input.paymentArrangement);
+  const allowExpenses = hasPaymentMode || input.shopAuthorized;
+  const expPaise = allowExpenses
+    ? input.expenses.reduce((s, e) => s + Math.max(0, Math.round((Number(e.amount) || 0) * 100)), 0)
     : 0;
-  const netAfterCharges = Math.max(0, Math.round((gross - commAmt - expTotal) * 100) / 100);
-  const maxDeductible = input.shopAuthorized ? Math.min(netAfterCharges, Math.max(0, input.currentCreditRupees)) : 0;
-  const reqDeduction = input.shopAuthorized ? Math.max(0, Number(input.creditDeducted) || 0) : 0;
-  const netPayable = Math.max(0, Math.round((netAfterCharges - reqDeduction) * 100) / 100);
-  const remainingDebt = Math.max(0, Math.round((Math.max(0, input.currentCreditRupees) - reqDeduction) * 100) / 100);
+  const expTotal = expPaise / 100;
+
+  const netAfterChargesPaise = Math.max(0, grossPaise - expPaise);
+  const netAfterCharges = netAfterChargesPaise / 100;
+  const creditOutstandingPaise = Math.max(0, Math.round((Number(input.currentCreditRupees) || 0) * 100));
+
+  const mode =
+    input.paymentArrangement ||
+    (input.harvestArrangementType === 'FARMER_ARRANGED'
+      ? creditOutstandingPaise > 0
+        ? 'CREDIT_RECOVERY_ONLY'
+        : 'DIRECT_TO_FARMER'
+      : 'FULL_VIA_KAKATIYA');
+
+  const isDirectToFarmer = mode === 'DIRECT_TO_FARMER';
+  const maxDeductiblePaise =
+    isDirectToFarmer || (!hasPaymentMode && !input.shopAuthorized)
+      ? 0
+      : Math.min(netAfterChargesPaise, creditOutstandingPaise);
+  const maxDeductible = maxDeductiblePaise / 100;
+
+  const rawRecoveryPaise = Math.max(0, Math.round((Number(input.creditDeducted) || 0) * 100));
+  const reqRecoveryPaise = !hasPaymentMode && !input.shopAuthorized ? 0 : isDirectToFarmer ? 0 : rawRecoveryPaise;
+  const reqDeduction = reqRecoveryPaise / 100;
+
+  const totalBuyerObligationPaise = grossPaise + commPaise;
+  let expectedToKakatiyaPaise = 0;
+  let expectedToFarmerPaise = 0;
+  let expectedKakatiyaPayoutPaise = 0;
+
+  if (mode === 'FULL_VIA_KAKATIYA') {
+    expectedToKakatiyaPaise = grossPaise + commPaise;
+    expectedToFarmerPaise = 0;
+    expectedKakatiyaPayoutPaise = Math.max(0, netAfterChargesPaise - reqRecoveryPaise);
+  } else if (mode === 'CREDIT_RECOVERY_ONLY') {
+    expectedToKakatiyaPaise = reqRecoveryPaise + commPaise + expPaise;
+    expectedToFarmerPaise = Math.max(0, netAfterChargesPaise - reqRecoveryPaise);
+    expectedKakatiyaPayoutPaise = 0;
+  } else {
+    expectedToKakatiyaPaise = commPaise + expPaise;
+    expectedToFarmerPaise = netAfterChargesPaise;
+    expectedKakatiyaPayoutPaise = 0;
+  }
+
+  const netPayablePaise = Math.max(0, netAfterChargesPaise - reqRecoveryPaise);
+  const remainingDebtPaise = Math.max(0, creditOutstandingPaise - reqRecoveryPaise);
+
   return {
     gross,
+    grossValue: gross,
     commAmt,
+    buyerCommission: commAmt,
+    totalBuyerObligation: totalBuyerObligationPaise / 100,
+    farmerCreditOutstanding: creditOutstandingPaise / 100,
+    proposedCreditRecovery: reqDeduction,
+    expectedBuyerPaymentToKakatiya: expectedToKakatiyaPaise / 100,
+    expectedBuyerPaymentToFarmer: expectedToFarmerPaise / 100,
+    expectedKakatiyaPayoutToFarmer: expectedKakatiyaPayoutPaise / 100,
     expTotal,
     netAfterCharges,
     maxDeductible,
     reqDeduction,
-    netPayable,
-    remainingDebt,
-    overMax: reqDeduction > maxDeductible + 0.005,
-    chargesExceedGross: commAmt + expTotal > gross + 0.005,
+    netPayable: netPayablePaise / 100,
+    remainingDebt: remainingDebtPaise / 100,
+    overMax: !isDirectToFarmer && reqRecoveryPaise > maxDeductiblePaise,
+    directPaymentConflict: isDirectToFarmer && rawRecoveryPaise > 0,
+    chargesExceedGross: expPaise > grossPaise,
   };
 }
 

@@ -297,31 +297,81 @@ test('Confidential financial redaction and workflow guards are wired across ERP 
   assert.ok(buyerDetailPage.includes('isFinancial'), 'Buyer detail page must gate commission, terms & bank fields behind isFinancialRole');
 });
 
-test('Harvest settlement preview honors proceeds authorization, caps deduction, and preserves unpaid debt', () => {
-  // Authorized partial recovery preserving unpaid debt
-  const partial = computeHarvestSettlementPreview({
+test('Harvest settlement preview separates buyer-paid commission, caps recovery, and supports all 3 payment arrangements', () => {
+  // Buyer-paid commission is NEVER deducted from farmer proceeds; total buyer obligation = gross + commission
+  const fullViaKakatiya = computeHarvestSettlementPreview({
     weightKg: 1000,
     ratePerKg: 280, // ₹2,80,000
     shopAuthorized: true,
-    commissionPercent: 2, // ₹5,600
+    harvestArrangementType: 'KAKATIYA_ARRANGED',
+    commissionApplicable: true,
+    commissionPercent: 2, // ₹5,600 paid additionally by buyer
+    paymentArrangement: 'FULL_VIA_KAKATIYA',
     expenses: [{ amount: 4400 }],
     currentCreditRupees: 350000,
     creditDeducted: 270000,
   });
-  assert.equal(partial.gross, 280000);
-  assert.equal(partial.commAmt, 5600);
-  assert.equal(partial.expTotal, 4400);
-  assert.equal(partial.netAfterCharges, 270000);
-  assert.equal(partial.maxDeductible, 270000);
-  assert.equal(partial.overMax, false);
-  assert.equal(partial.netPayable, 0);
-  assert.equal(partial.remainingDebt, 80000);
+  assert.equal(fullViaKakatiya.grossValue, 280000);
+  assert.equal(fullViaKakatiya.buyerCommission, 5600);
+  assert.equal(fullViaKakatiya.totalBuyerObligation, 285600);
+  assert.equal(fullViaKakatiya.expTotal, 4400);
+  assert.equal(fullViaKakatiya.netAfterCharges, 275600);
+  assert.equal(fullViaKakatiya.maxDeductible, 275600);
+  assert.equal(fullViaKakatiya.overMax, false);
+  assert.equal(fullViaKakatiya.netPayable, 5600);
+  assert.equal(fullViaKakatiya.expectedBuyerPaymentToKakatiya, 285600);
+  assert.equal(fullViaKakatiya.expectedBuyerPaymentToFarmer, 0);
+  assert.equal(fullViaKakatiya.expectedKakatiyaPayoutToFarmer, 5600);
+  assert.equal(fullViaKakatiya.remainingDebt, 80000);
 
-  // Over-deduction beyond max(netAfterCharges, currentCredit) flagged immediately
+  // Prompt §6 exact example: ₹3,84,000 farmer-arranged external buyer, 0% commission, ₹1,00,000 credit recovery
+  const farmerArrangedExample = computeHarvestSettlementPreview({
+    weightKg: 1000,
+    ratePerKg: 384,
+    shopAuthorized: true,
+    harvestArrangementType: 'FARMER_ARRANGED',
+    commissionApplicable: false,
+    commissionPercent: 0,
+    paymentArrangement: 'CREDIT_RECOVERY_ONLY',
+    expenses: [],
+    currentCreditRupees: 100000,
+    creditDeducted: 100000,
+  });
+  assert.equal(farmerArrangedExample.grossValue, 384000);
+  assert.equal(farmerArrangedExample.buyerCommission, 0);
+  assert.equal(farmerArrangedExample.totalBuyerObligation, 384000);
+  assert.equal(farmerArrangedExample.proposedCreditRecovery, 100000);
+  assert.equal(farmerArrangedExample.expectedBuyerPaymentToKakatiya, 100000);
+  assert.equal(farmerArrangedExample.expectedBuyerPaymentToFarmer, 284000);
+  assert.equal(farmerArrangedExample.expectedKakatiyaPayoutToFarmer, 0);
+
+  // DIRECT_TO_FARMER forces credit recovery to 0 and keeps applicable commission separate to Kakatiya
+  const direct = computeHarvestSettlementPreview({
+    weightKg: 500,
+    ratePerKg: 200,
+    shopAuthorized: false,
+    harvestArrangementType: 'FARMER_ARRANGED',
+    commissionApplicable: true,
+    commissionPercent: 2,
+    paymentArrangement: 'DIRECT_TO_FARMER',
+    expenses: [],
+    currentCreditRupees: 40000,
+    creditDeducted: 15000,
+  });
+  assert.equal(direct.directPaymentConflict, true);
+  assert.equal(direct.proposedCreditRecovery, 0);
+  assert.equal(direct.buyerCommission, 2000);
+  assert.equal(direct.totalBuyerObligation, 102000);
+  assert.equal(direct.expectedBuyerPaymentToKakatiya, 2000);
+  assert.equal(direct.expectedBuyerPaymentToFarmer, 100000);
+  assert.equal(direct.remainingDebt, 40000);
+
+  // Over-deduction beyond min(netAfterCharges, currentCredit) flagged immediately
   const over = computeHarvestSettlementPreview({
     weightKg: 500,
     ratePerKg: 200,
     shopAuthorized: true,
+    commissionApplicable: false,
     commissionPercent: 0,
     expenses: [],
     currentCreditRupees: 40000,
@@ -330,12 +380,13 @@ test('Harvest settlement preview honors proceeds authorization, caps deduction, 
   assert.equal(over.maxDeductible, 40000);
   assert.equal(over.overMax, true);
 
-  // Unauthorized to handle proceeds zeros commission, expenses, and credit deduction cleanly
+  // Legacy unauthorized proceeds check zeros expenses and credit deduction cleanly
   const unauth = computeHarvestSettlementPreview({
     weightKg: 500,
     ratePerKg: 200,
     shopAuthorized: false,
-    commissionPercent: 5,
+    commissionApplicable: false,
+    commissionPercent: 0,
     expenses: [{ amount: 2500 }],
     currentCreditRupees: 40000,
     creditDeducted: 20000,
