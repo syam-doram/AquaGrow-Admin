@@ -61,14 +61,63 @@ function formatPaymentArrangementLabel(mode?: string): string {
 export const ErpHarvestSettlementPage: React.FC = () => {
   const { user } = useAuth();
   const [searchParams] = useSearchParams();
-  const canReview = hasErpPermission(user?.role, 'harvests:review', user?.backendRole);
-  const canViewBuyers = hasErpPermission(user?.role, 'buyers:view', user?.backendRole);
-  const canManageCultures = hasErpPermission(user?.role, 'cultures:manage', user?.backendRole);
+  const canViewOps =
+    hasErpPermission(user?.role, 'harvests:view', user?.backendRole, user?.permissions) ||
+    hasErpPermission(user?.role, 'harvests:review', user?.backendRole, user?.permissions);
+  const canReview = hasErpPermission(user?.role, 'harvests:review', user?.backendRole, user?.permissions);
+  const canApproveOps = hasErpPermission(user?.role, 'harvests:approve', user?.backendRole, user?.permissions);
+  const canCancelOps = hasErpPermission(user?.role, 'harvests:cancel', user?.backendRole, user?.permissions);
+  const canAssignOps = hasErpPermission(user?.role, 'harvests:assign', user?.backendRole, user?.permissions);
+  const canViewBuyers = hasErpPermission(user?.role, 'buyers:view', user?.backendRole, user?.permissions);
+  const canManageCultures = hasErpPermission(user?.role, 'cultures:manage', user?.backendRole, user?.permissions);
   const isFinancial = isFinancialRole(user?.role, user?.backendRole);
 
-  const [tab, setTab] = useState<'settlements' | 'drafts'>('settlements');
+  const initialTabParam = searchParams.get('tab');
+  const [tab, setTab] = useState<'settlements' | 'pending_review' | 'operations' | 'drafts'>(
+    initialTabParam === 'pending_review' || initialTabParam === 'operations' || initialTabParam === 'drafts'
+      ? initialTabParam
+      : 'settlements'
+  );
   const [settlements, setSettlements] = useState<any[]>([]);
   const [drafts, setDrafts] = useState<any[]>([]);
+  const [opsItems, setOpsItems] = useState<any[]>([]);
+  const [opsKpis, setOpsKpis] = useState<any>({
+    total: 0,
+    upcoming: 0,
+    inProgress: 0,
+    pendingReview: 0,
+    correctionRequired: 0,
+    completed: 0,
+    cancelled: 0,
+  });
+  const [assignableStaff, setAssignableStaff] = useState<any[]>([]);
+  const [opsStatusFilter, setOpsStatusFilter] = useState('ALL');
+  const [opsSearch, setOpsSearch] = useState('');
+  const [opsReviewTarget, setOpsReviewTarget] = useState<any>(null);
+  const [opsActionMode, setOpsActionMode] = useState<'none' | 'approve' | 'correct' | 'cancel' | 'post_corr'>('none');
+  const [opsActionReason, setOpsActionReason] = useState('');
+  const [opsApprovalNotes, setOpsApprovalNotes] = useState('');
+  const [opsProposedRecovery, setOpsProposedRecovery] = useState('');
+  const [opsReassignId, setOpsReassignId] = useState('');
+  const [postCorrForm, setPostCorrForm] = useState<{
+    actualHarvestDate: string;
+    harvestLocation: string;
+    vehicleNumber: string;
+    driverName: string;
+    driverPhone: string;
+    deliveryDestination: string;
+    completionNotes: string;
+    countLines: Array<{ countPerKg: string; weightKg: string; ratePerKg: string; notes: string }>;
+  }>({
+    actualHarvestDate: '',
+    harvestLocation: '',
+    vehicleNumber: '',
+    driverName: '',
+    driverPhone: '',
+    deliveryDestination: '',
+    completionNotes: '',
+    countLines: [],
+  });
   const [farmers, setFarmers] = useState<any[]>([]);
   const [cultures, setCultures] = useState<any[]>([]);
   const [buyers, setBuyers] = useState<any[]>([]);
@@ -134,21 +183,36 @@ export const ErpHarvestSettlementPage: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const [sRes, dRes, fRes, cRes, bRes] = await Promise.all([
-        shopErpApi.listHarvestSettlements({
-          ...(statusFilter ? { status: statusFilter } : {}),
-          ...(typeFilter ? { settlementType: typeFilter } : {}),
-          ...(arrangementFilter ? { harvestArrangementType: arrangementFilter } : {}),
-          ...(paymentFilter ? { paymentArrangement: paymentFilter } : {}),
-          ...(buyerFilter ? { buyerId: buyerFilter } : {}),
-        }),
-        shopErpApi.listHarvestDrafts(),
+      const [sRes, dRes, opsRes, staffRes, fRes, cRes, bRes] = await Promise.all([
+        canReview
+          ? shopErpApi
+              .listHarvestSettlements({
+                ...(statusFilter ? { status: statusFilter } : {}),
+                ...(typeFilter ? { settlementType: typeFilter } : {}),
+                ...(arrangementFilter ? { harvestArrangementType: arrangementFilter } : {}),
+                ...(paymentFilter ? { paymentArrangement: paymentFilter } : {}),
+                ...(buyerFilter ? { buyerId: buyerFilter } : {}),
+              })
+              .catch(() => [])
+          : Promise.resolve([]),
+        canReview ? shopErpApi.listHarvestDrafts().catch(() => []) : Promise.resolve([]),
+        canViewOps
+          ? shopErpApi.listOperationalHarvests({
+              ...(opsSearch.trim() ? { q: opsSearch.trim() } : {}),
+            }).catch(() => ({ items: [], kpis: {} }))
+          : Promise.resolve({ items: [], kpis: {} }),
+        canAssignOps
+          ? shopErpApi.listHarvestAssignableStaff().catch(() => ({ staff: [] }))
+          : Promise.resolve({ staff: [] }),
         shopErpApi.listShopFarmers({ limit: 200, paginate: true }),
         shopErpApi.listCultures({ limit: 200, paginate: true }),
         canViewBuyers ? shopErpApi.listBuyers({ limit: 500 }) : Promise.resolve({ items: [] }),
       ]);
       setSettlements(Array.isArray(sRes) ? sRes : (sRes as any)?.items || []);
       setDrafts(Array.isArray(dRes) ? dRes : (dRes as any)?.items || []);
+      setOpsItems(Array.isArray((opsRes as any)?.items) ? (opsRes as any).items : []);
+      if ((opsRes as any)?.kpis) setOpsKpis((opsRes as any).kpis);
+      setAssignableStaff(Array.isArray((staffRes as any)?.staff) ? (staffRes as any).staff : []);
       setFarmers(Array.isArray(fRes) ? fRes : fRes?.items || []);
       setCultures(Array.isArray(cRes) ? cRes : cRes?.items || []);
       setBuyers(Array.isArray(bRes) ? bRes : bRes?.items || []);
@@ -157,7 +221,7 @@ export const ErpHarvestSettlementPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, typeFilter, arrangementFilter, paymentFilter, buyerFilter, canViewBuyers]);
+  }, [statusFilter, typeFilter, arrangementFilter, paymentFilter, buyerFilter, opsSearch, canReview, canViewOps, canAssignOps, canViewBuyers]);
 
   useEffect(() => {
     void loadAll();
@@ -593,6 +657,198 @@ export const ErpHarvestSettlementPage: React.FC = () => {
     }
   };
 
+  const pendingReviewOps = useMemo(
+    () => opsItems.filter((item) => item.operationalStatus === 'SUBMITTED_FOR_REVIEW'),
+    [opsItems]
+  );
+
+  const filteredOpsItems = useMemo(() => {
+    return opsItems.filter((item) => {
+      if (tab === 'pending_review') return item.operationalStatus === 'SUBMITTED_FOR_REVIEW';
+      if (opsStatusFilter !== 'ALL' && item.operationalStatus !== opsStatusFilter) return false;
+      return true;
+    });
+  }, [opsItems, tab, opsStatusFilter]);
+
+  const openOpsReviewModal = async (row: any, initialMode: 'none' | 'approve' | 'correct' | 'cancel' | 'post_corr' = 'none') => {
+    setOpsReviewTarget(row);
+    setOpsActionMode(initialMode);
+    setOpsActionReason('');
+    setOpsApprovalNotes('');
+    setOpsProposedRecovery(
+      row.proposedCreditRecoveryPaise != null ? String(Math.round(row.proposedCreditRecoveryPaise / 100)) : ''
+    );
+    setOpsReassignId(row.assignedStaffId || '');
+    setPostCorrForm({
+      actualHarvestDate: row.actualHarvestDate ? String(row.actualHarvestDate).slice(0, 10) : getIstDateKey(),
+      harvestLocation: row.harvestLocation || '',
+      vehicleNumber: row.vehicleDetails?.vehicleNumber || '',
+      driverName: row.vehicleDetails?.driverName || '',
+      driverPhone: row.vehicleDetails?.driverPhone || '',
+      deliveryDestination: row.vehicleDetails?.deliveryDestination || '',
+      completionNotes: row.completionNotes || '',
+      countLines:
+        Array.isArray(row.countLines) && row.countLines.length > 0
+          ? row.countLines.map((cl: any) => ({
+              countPerKg: String(cl.countPerKg ?? ''),
+              weightKg: String(cl.acceptedWeightKg ?? cl.weightKg ?? ''),
+              ratePerKg: String(cl.ratePerKg ?? Math.round(Number(cl.ratePerKgPaise || 0) / 100)),
+              notes: cl.notes || '',
+            }))
+          : [
+              {
+                countPerKg: String(row.countPerKg ?? ''),
+                weightKg: String(row.acceptedWeightKg ?? row.weightKg ?? ''),
+                ratePerKg: String(row.ratePerKg ?? Math.round(Number(row.ratePerKgPaise || 0) / 100)),
+                notes: '',
+              },
+            ],
+    });
+    const lookupId = row.harvestDraftId || (row.recordKind === 'draft' ? row._id : null);
+    if (lookupId) {
+      try {
+        const detail = await shopErpApi.getOperationalHarvest(lookupId);
+        if (detail?.harvest) {
+          setOpsReviewTarget({ ...row, ...detail.harvest, settlementSnapshot: detail.settlement || null });
+        }
+      } catch {
+        // retain list row snapshot cleanly
+      }
+    }
+  };
+
+  const handleOpsRequestCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!opsReviewTarget || saving) return;
+    if (!opsActionReason.trim()) {
+      setError('Mandatory correction reason is required.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const targetId = String(opsReviewTarget.harvestDraftId || opsReviewTarget._id);
+      const updated = await shopErpApi.requestOperationalHarvestCorrection(targetId, opsActionReason.trim());
+      setSuccess(
+        `Returned ${updated.harvestReference || opsReviewTarget.harvestReference} to Staff Portal (CORRECTION_REQUIRED).`
+      );
+      setOpsReviewTarget(null);
+      await loadAll();
+    } catch (err) {
+      setError(formatErpError(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleOpsApprove = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!opsReviewTarget || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const targetId = String(opsReviewTarget.harvestDraftId || opsReviewTarget._id);
+      const rec = opsProposedRecovery.trim() ? Number(opsProposedRecovery) : undefined;
+      const res = await shopErpApi.approveOperationalHarvest(targetId, {
+        approvalNotes: opsApprovalNotes.trim() || undefined,
+        ...(rec != null && Number.isFinite(rec) && rec >= 0 ? { proposedCreditRecovery: rec } : {}),
+      });
+      setSuccess(
+        `Operationally approved ${res.harvest?.harvestReference || opsReviewTarget.harvestReference}. Linked draft settlement ${res.settlement?.settlementNumber || ''} created without posting ledger or payment entries.`
+      );
+      setOpsReviewTarget(null);
+      await loadAll();
+    } catch (err) {
+      setError(formatErpError(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleOpsCancel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!opsReviewTarget || saving) return;
+    if (!opsActionReason.trim()) {
+      setError('Mandatory cancellation reason is required.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const targetId = String(opsReviewTarget.harvestDraftId || opsReviewTarget._id);
+      const res = await shopErpApi.cancelOperationalHarvest(targetId, opsActionReason.trim());
+      setSuccess(`Cancelled operational harvest ${res.harvest?.harvestReference || opsReviewTarget.harvestReference}.`);
+      setOpsReviewTarget(null);
+      await loadAll();
+    } catch (err) {
+      setError(formatErpError(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleOpsReassignStaff = async () => {
+    if (!opsReviewTarget || !opsReassignId || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const targetId = String(opsReviewTarget.harvestDraftId || opsReviewTarget._id);
+      const updated = await shopErpApi.assignOperationalHarvestStaff(targetId, {
+        assignedStaffId: opsReassignId,
+        reason: 'Reassigned from Admin Operational Review',
+      });
+      setOpsReviewTarget((prev: any) => (prev ? { ...prev, ...updated } : updated));
+      setSuccess(`Assigned staff updated to ${updated.assignedStaffName}.`);
+      await loadAll();
+    } catch (err) {
+      setError(formatErpError(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePostApprovalCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!opsReviewTarget || saving) return;
+    if (!opsActionReason.trim()) {
+      setError('Mandatory audit reason is required for post-approval correction.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const targetId = String(opsReviewTarget.harvestDraftId || opsReviewTarget._id);
+      const validLines = postCorrForm.countLines
+        .filter((l) => Number(l.countPerKg) > 0 && Number(l.weightKg) > 0)
+        .map((l) => ({
+          countPerKg: Number(l.countPerKg),
+          acceptedWeightKg: Number(l.weightKg),
+          ratePerKg: Number(l.ratePerKg || 0),
+          ...(l.notes.trim() ? { notes: l.notes.trim() } : {}),
+        }));
+      const res = await shopErpApi.postApprovalHarvestCorrection(targetId, {
+        reason: opsActionReason.trim(),
+        actualHarvestDate: postCorrForm.actualHarvestDate || undefined,
+        harvestLocation: postCorrForm.harvestLocation.trim() || undefined,
+        completionNotes: postCorrForm.completionNotes.trim() || undefined,
+        countLines: validLines,
+        vehicleDetails: {
+          vehicleNumber: postCorrForm.vehicleNumber.trim() || undefined,
+          driverName: postCorrForm.driverName.trim() || undefined,
+          driverPhone: postCorrForm.driverPhone.trim() || undefined,
+          deliveryDestination: postCorrForm.deliveryDestination.trim() || undefined,
+        },
+      });
+      setSuccess(`Post-approval correction audited & applied on ${res.harvest?.harvestReference || opsReviewTarget.harvestReference}.`);
+      setOpsReviewTarget(null);
+      await loadAll();
+    } catch (err) {
+      setError(formatErpError(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const approveLockedPhase2A = Boolean(
     approveModal?.harvestArrangementType ||
       approveModal?.paymentArrangement ||
@@ -632,36 +888,121 @@ export const ErpHarvestSettlementPage: React.FC = () => {
       {error && <ErpErrorBanner message={error} onRetry={() => void loadAll()} onDismiss={() => setError(null)} />}
       {success && <ErpSuccessBanner message={success} onDismiss={() => setSuccess(null)} />}
 
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-        <ErpKpiCard label="Total Harvests" value={settlements.length} sublabel="Parcel & Final entries" tone="royal" icon={<Wheat size={18} />} />
-        <ErpKpiCard label="Gross Harvest Value" value={formatINR(totalsSummary.gross)} sublabel="Farmer harvest value" tone="slate" />
-        <ErpKpiCard label="Proposed Credit Recovery" value={formatINR(totalsSummary.proposedRecovery)} sublabel="Pending verified receipt" tone="emerald" />
+      <div className="grid grid-cols-1 sm:grid-cols-5 gap-4">
         <ErpKpiCard
-          label="Pending Draft Submissions"
-          value={drafts.filter((d) => d.status === 'draft').length}
-          sublabel="Awaiting review/conversion"
+          label="Pending Harvest Reviews"
+          value={opsKpis.pendingReview ?? pendingReviewOps.length}
+          sublabel="Submitted by field staff"
           tone="amber"
-          onClick={() => setTab('drafts')}
+          onClick={() => setTab('pending_review')}
         />
+        <ErpKpiCard
+          label="Upcoming / In Progress"
+          value={(opsKpis.upcoming ?? 0) + (opsKpis.inProgress ?? 0)}
+          sublabel={`${opsKpis.upcoming ?? 0} upcoming · ${opsKpis.inProgress ?? 0} active`}
+          tone="royal"
+          onClick={() => setTab('operations')}
+        />
+        <ErpKpiCard
+          label="Operationally Approved"
+          value={opsKpis.completed ?? 0}
+          sublabel={`${opsKpis.correctionRequired ?? 0} needing correction`}
+          tone="emerald"
+          onClick={() => {
+            setTab('operations');
+            setOpsStatusFilter('APPROVED');
+          }}
+        />
+        <ErpKpiCard label="Total Settlements" value={settlements.length} sublabel="Parcel & Final entries" tone="slate" icon={<Wheat size={18} />} />
+        <ErpKpiCard label="Gross Settlement Value" value={formatINR(totalsSummary.gross)} sublabel={`Prop Rec: ${formatINR(totalsSummary.proposedRecovery)}`} tone="slate" />
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+      {pendingReviewOps.length > 0 && tab !== 'pending_review' && (
+        <div className="erp-card p-3.5 border-amber-300 bg-amber-50/70 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-amber-950">
+            <strong>{pendingReviewOps.length} Harvest{pendingReviewOps.length > 1 ? 's' : ''} Submitted for Operational Review</strong>{' '}
+            — Inspect buyer details, count-wise weights/rates, vehicle slips, then approve operationally or request correction.
+          </div>
           <button
             type="button"
-            onClick={() => setTab('settlements')}
-            className={tab === 'settlements' ? 'erp-btn-primary py-1.5 text-xs' : 'erp-btn-secondary py-1.5 text-xs'}
+            data-testid="goto-pending-reviews-btn"
+            onClick={() => setTab('pending_review')}
+            className="erp-btn-primary py-1.5 px-3 text-xs"
           >
-            Harvest Settlements ({settlements.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('drafts')}
-            className={tab === 'drafts' ? 'erp-btn-primary py-1.5 text-xs' : 'erp-btn-secondary py-1.5 text-xs'}
-          >
-            Field Harvest Drafts ({drafts.length})
+            Review Pending Harvests ({pendingReviewOps.length})
           </button>
         </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="tab-pending-review"
+            onClick={() => setTab('pending_review')}
+            className={tab === 'pending_review' ? 'erp-btn-primary py-1.5 text-xs' : 'erp-btn-secondary py-1.5 text-xs'}
+          >
+            Pending Harvest Reviews ({pendingReviewOps.length})
+          </button>
+          <button
+            type="button"
+            data-testid="tab-operations"
+            onClick={() => setTab('operations')}
+            className={tab === 'operations' ? 'erp-btn-primary py-1.5 text-xs' : 'erp-btn-secondary py-1.5 text-xs'}
+          >
+            Operational Lifecycle ({opsItems.length})
+          </button>
+          {canReview && (
+            <>
+              <button
+                type="button"
+                data-testid="tab-settlements"
+                onClick={() => setTab('settlements')}
+                className={tab === 'settlements' ? 'erp-btn-primary py-1.5 text-xs' : 'erp-btn-secondary py-1.5 text-xs'}
+              >
+                Harvest Settlements ({settlements.length})
+              </button>
+              <button
+                type="button"
+                data-testid="tab-drafts"
+                onClick={() => setTab('drafts')}
+                className={tab === 'drafts' ? 'erp-btn-primary py-1.5 text-xs' : 'erp-btn-secondary py-1.5 text-xs'}
+              >
+                Legacy Field Drafts ({drafts.length})
+              </button>
+            </>
+          )}
+        </div>
+
+        {(tab === 'pending_review' || tab === 'operations') && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 w-full sm:w-auto">
+            <div className="relative">
+              <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                value={opsSearch}
+                onChange={(e) => setOpsSearch(e.target.value)}
+                placeholder="Search HARV ref, farmer, buyer..."
+                className="erp-input pl-8 text-xs"
+              />
+            </div>
+            {tab === 'operations' && (
+              <select
+                value={opsStatusFilter}
+                onChange={(e) => setOpsStatusFilter(e.target.value)}
+                className="erp-input text-xs"
+                aria-label="Filter by operational status"
+              >
+                <option value="ALL">All Operational Statuses</option>
+                <option value="CREATED">Created (Upcoming)</option>
+                <option value="IN_PROGRESS">In Progress</option>
+                <option value="SUBMITTED_FOR_REVIEW">Pending Review</option>
+                <option value="CORRECTION_REQUIRED">Correction Required</option>
+                <option value="APPROVED">Operationally Approved</option>
+                <option value="CANCELLED">Cancelled</option>
+              </select>
+            )}
+          </div>
+        )}
 
         {tab === 'settlements' && (
           <div className="flex flex-wrap items-center gap-2">
@@ -740,6 +1081,112 @@ export const ErpHarvestSettlementPage: React.FC = () => {
 
       {loading ? (
         <ErpLoadingState />
+      ) : tab === 'pending_review' || tab === 'operations' ? (
+        filteredOpsItems.length === 0 ? (
+          <ErpEmptyState
+            title={tab === 'pending_review' ? 'No harvests waiting for review' : 'No operational harvests match filters'}
+            description="Staff-initiated harvests, in-progress entries, submissions awaiting manager approval, and completed records appear here."
+          />
+        ) : (
+          <div className="erp-card overflow-x-auto">
+            <table className="erp-table">
+              <thead>
+                <tr>
+                  <th>Harvest Ref &amp; Type</th>
+                  <th>Planned / Actual Date</th>
+                  <th>Farmer &amp; Culture</th>
+                  <th>Arrangement &amp; Buyer</th>
+                  <th className="text-right">Count Rows / Weight</th>
+                  <th className="text-right">Value</th>
+                  <th>Assigned Staff</th>
+                  <th>Operational / Payment</th>
+                  <th className="text-right no-print">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredOpsItems.map((op) => {
+                  const fObj = op.farmerId && typeof op.farmerId === 'object' ? op.farmerId : null;
+                  const cObj = op.cultureId && typeof op.cultureId === 'object' ? op.cultureId : null;
+                  const ref = op.harvestReference || op.settlementNumber || '—';
+                  const lines = Array.isArray(op.countLines) ? op.countLines : [];
+                  const wt = op.acceptedWeightKg ?? op.weightKg ?? op.expectedWeightKg ?? 0;
+                  return (
+                    <tr key={`op-${op._id}`} data-testid={`ops-row-${ref}`}>
+                      <td className="font-mono text-xs font-bold text-blue-900">
+                        <div>{ref}</div>
+                        <div className="font-sans mt-0.5">
+                          <ErpStatusBadge
+                            status={op.settlementType === 'final' ? 'completed' : 'active'}
+                            label={formatHarvestTypeLabel(op.settlementType)}
+                          />
+                        </div>
+                      </td>
+                      <td className="text-xs whitespace-nowrap">
+                        <div>{formatDateDMY(op.actualHarvestDate || op.plannedHarvestDate || op.harvestDate || op.createdAt)}</div>
+                        {op.plannedHarvestDate && op.actualHarvestDate && (
+                          <div className="text-[10px] text-slate-500">Plan: {formatDateDMY(op.plannedHarvestDate)}</div>
+                        )}
+                      </td>
+                      <td className="text-xs">
+                        <div className="font-semibold text-slate-900">{fObj?.name || op.farmerName || 'Farmer'}</div>
+                        <div className="text-[11px] font-mono text-slate-600">{cObj?.cultureId || '—'}</div>
+                      </td>
+                      <td className="text-xs">
+                        <div className="text-[10px] font-semibold text-slate-500">
+                          {formatArrangementLabel(op.harvestArrangementType)}
+                        </div>
+                        <div className="font-semibold text-slate-900">
+                          {op.buyerName || op.externalBuyerName || 'Pending Buyer'}
+                        </div>
+                      </td>
+                      <td className="text-xs text-right">
+                        <div className="font-semibold">{formatIndianNumber(wt)} kg</div>
+                        {lines.length > 0 ? (
+                          <div className="text-[10px] text-slate-500">
+                            {lines.length} count row{lines.length > 1 ? 's' : ''}
+                          </div>
+                        ) : (
+                          <div className="text-[10px] text-slate-400">Count: {op.countPerKg ?? '—'}</div>
+                        )}
+                      </td>
+                      <td className="text-xs text-right font-bold">
+                        {Number(op.grossValuePaise ?? 0) > 0 ? (
+                          <>
+                            {formatINRFromPair(op.grossValuePaise, op.grossValue)}
+                            {op.isEstimated && <div className="text-[10px] font-normal text-amber-700">Estimated</div>}
+                          </>
+                        ) : (
+                          <span className="text-slate-400 font-normal">Pending</span>
+                        )}
+                      </td>
+                      <td className="text-xs">{op.assignedStaffName || 'Unassigned'}</td>
+                      <td>
+                        <div className="space-y-0.5">
+                          <ErpStatusBadge status={op.operationalStatus} />
+                          <div className="text-[10px] text-slate-500">
+                            Pay: {op.buyerPaymentStatus || 'pending'} · {op.financialSettlementStatus || 'unposted'}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="text-right no-print">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            data-testid={`review-op-${ref}`}
+                            onClick={() => void openOpsReviewModal(op, 'none')}
+                            className="erp-btn-primary py-1 px-2.5 text-xs"
+                          >
+                            <Eye size={13} /> Inspect / Review
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )
       ) : tab === 'settlements' ? (
         settlements.length === 0 ? (
           <ErpEmptyState
@@ -1821,6 +2268,378 @@ export const ErpHarvestSettlementPage: React.FC = () => {
               </div>
             </div>
           </ErpPrintLetterhead>
+        )}
+      </ErpModal>
+
+      {/* Stage C & E Operational Harvest Review / Correction / Approval Modal */}
+      <ErpModal
+        open={Boolean(opsReviewTarget)}
+        onClose={() => setOpsReviewTarget(null)}
+        title={`Operational Review — ${opsReviewTarget?.harvestReference || opsReviewTarget?.settlementNumber || 'Harvest'}`}
+        subtitle="Verify buyer, count-wise quantities, vehicle & supporting documents. Operational approval does NOT post ledger or credit recovery."
+        size="xl"
+      >
+        {opsReviewTarget && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
+              <div>
+                <span className="text-slate-500 block">Farmer &amp; Culture</span>
+                <strong className="text-slate-900">
+                  {opsReviewTarget.farmerId?.name || opsReviewTarget.farmerName || 'Farmer'}
+                </strong>
+                <div className="font-mono text-[11px] text-blue-800">
+                  {opsReviewTarget.cultureId?.cultureId || '—'} · {formatHarvestTypeLabel(opsReviewTarget.settlementType)}
+                </div>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Arrangement &amp; Buyer</span>
+                <strong className="text-slate-900">
+                  {opsReviewTarget.buyerName || opsReviewTarget.externalBuyerName || 'Pending Buyer'}
+                </strong>
+                <div className="text-[11px] text-slate-600">{formatArrangementLabel(opsReviewTarget.harvestArrangementType)}</div>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Planned / Actual Dates</span>
+                <strong>{formatDateDMY(opsReviewTarget.plannedHarvestDate || opsReviewTarget.date)}</strong>
+                {opsReviewTarget.actualHarvestDate && (
+                  <div className="text-[11px] text-emerald-700">Actual: {formatDateDMY(opsReviewTarget.actualHarvestDate)}</div>
+                )}
+              </div>
+              <div>
+                <span className="text-slate-500 block">Operational / Settlement Status</span>
+                <ErpStatusBadge status={opsReviewTarget.operationalStatus} />
+                <div className="text-[11px] text-slate-500 mt-1">
+                  Pay: {opsReviewTarget.buyerPaymentStatus || 'pending'} · Settle: {opsReviewTarget.financialSettlementStatus || 'unposted'}
+                </div>
+              </div>
+            </div>
+
+            {opsReviewTarget.correctionReason && (
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-900">
+                <strong>Latest Correction Reason:</strong> {opsReviewTarget.correctionReason}
+              </div>
+            )}
+
+            {/* Assigned Staff & Optional Reassignment */}
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg border border-slate-200 bg-white">
+              <div>
+                <span className="text-slate-500">Assigned Field Staff: </span>
+                <strong className="text-slate-900">{opsReviewTarget.assignedStaffName || 'Unassigned'}</strong>
+                {opsReviewTarget.harvestLocation && (
+                  <span className="ml-3 text-slate-600">Location: <strong>{opsReviewTarget.harvestLocation}</strong></span>
+                )}
+              </div>
+              {canAssignOps && assignableStaff.length > 0 && opsReviewTarget.operationalStatus !== 'APPROVED' && opsReviewTarget.operationalStatus !== 'CANCELLED' && (
+                <div className="flex items-center gap-2">
+                  <select
+                    value={opsReassignId}
+                    onChange={(e) => setOpsReassignId(e.target.value)}
+                    className="erp-input text-xs py-1 w-48"
+                  >
+                    <option value="">Select staff...</option>
+                    {assignableStaff.map((s) => (
+                      <option key={s._id} value={s._id}>{s.name} ({s.role})</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!opsReassignId || saving}
+                    onClick={() => void handleOpsReassignStaff()}
+                    className="erp-btn-secondary py-1 px-2.5 text-xs"
+                  >
+                    Reassign Staff
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Count-wise Table */}
+            <div className="border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex justify-between items-center font-bold text-slate-700">
+                <span>Count-Wise Accepted Weights &amp; Rates (Paise-Exact Server Computation)</span>
+                <span className="text-blue-950">
+                  Total: {formatIndianNumber(opsReviewTarget.acceptedWeightKg ?? opsReviewTarget.weightKg ?? 0)} kg · Gross:{' '}
+                  {formatINRFromPair(opsReviewTarget.grossValuePaise, opsReviewTarget.grossValue)}
+                </span>
+              </div>
+              <table className="w-full text-left erp-table">
+                <thead>
+                  <tr>
+                    <th>Count (/kg)</th>
+                    <th className="text-right">Accepted Weight (kg)</th>
+                    <th className="text-right">Rate (/kg)</th>
+                    <th className="text-right">Line Gross</th>
+                    <th>Notes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Array.isArray(opsReviewTarget.countLines) && opsReviewTarget.countLines.length > 0 ? (
+                    opsReviewTarget.countLines.map((cl: any, idx: number) => (
+                      <tr key={idx}>
+                        <td className="font-mono font-bold">{cl.countPerKg}/kg</td>
+                        <td className="text-right">{formatIndianNumber(cl.acceptedWeightKg ?? cl.weightKg ?? 0)} kg</td>
+                        <td className="text-right font-mono">{formatINRFromPair(cl.ratePerKgPaise, cl.ratePerKg)}</td>
+                        <td className="text-right font-bold">{formatINRFromPair(cl.lineValuePaise ?? cl.lineGrossValuePaise, cl.lineValue ?? cl.lineGrossValue)}</td>
+                        <td>{cl.notes || '—'}</td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td className="font-mono">{opsReviewTarget.countPerKg ?? '—'}</td>
+                      <td className="text-right">{formatIndianNumber(opsReviewTarget.acceptedWeightKg ?? opsReviewTarget.weightKg ?? 0)} kg</td>
+                      <td className="text-right font-mono">{formatINRFromPair(opsReviewTarget.ratePerKgPaise, opsReviewTarget.ratePerKg)}</td>
+                      <td className="text-right font-bold">{formatINRFromPair(opsReviewTarget.grossValuePaise, opsReviewTarget.grossValue)}</td>
+                      <td>—</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Vehicle, Documents & Operational Expenses */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="p-3 rounded-lg border border-slate-200 bg-white space-y-1">
+                <p className="font-bold uppercase text-slate-600">Vehicle &amp; Dispatch Details</p>
+                <p>Vehicle No: <strong className="font-mono">{opsReviewTarget.vehicleDetails?.vehicleNumber || '—'}</strong></p>
+                <p>Driver: <strong>{opsReviewTarget.vehicleDetails?.driverName || '—'}</strong> {opsReviewTarget.vehicleDetails?.driverPhone ? `(${opsReviewTarget.vehicleDetails.driverPhone})` : ''}</p>
+                <p>Destination: <strong>{opsReviewTarget.vehicleDetails?.deliveryDestination || '—'}</strong></p>
+              </div>
+              <div className="p-3 rounded-lg border border-slate-200 bg-white space-y-1">
+                <p className="font-bold uppercase text-slate-600">Weight Slips &amp; Documents</p>
+                {Array.isArray(opsReviewTarget.supportingDocuments) && opsReviewTarget.supportingDocuments.length > 0 ? (
+                  opsReviewTarget.supportingDocuments.map((doc: any, i: number) => (
+                    <div key={i} className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1">
+                      <span>{doc.title || doc.label || doc.docType}{doc.referenceNumber ? ` (${doc.referenceNumber})` : ''}</span>
+                      {(doc.fileUrl || doc.url) ? (
+                        <a href={doc.fileUrl || doc.url} target="_blank" rel="noreferrer" className="text-blue-700 underline truncate max-w-[140px]">Open</a>
+                      ) : (
+                        <span className="text-slate-400">Ref Only</span>
+                      )}
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-slate-500">No supporting documents attached.</p>
+                )}
+              </div>
+              <div className="p-3 rounded-lg border border-slate-200 bg-white space-y-1">
+                <p className="font-bold uppercase text-slate-600">Operational Expenses</p>
+                {Array.isArray(opsReviewTarget.operationalExpenses) && opsReviewTarget.operationalExpenses.length > 0 ? (
+                  opsReviewTarget.operationalExpenses.map((ex: any, i: number) => (
+                    <div key={i} className="flex justify-between">
+                      <span>{ex.description} ({ex.responsibleParty || ex.category})</span>
+                      <strong>{formatINRFromPair(ex.amountPaise, ex.amount)}</strong>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-slate-500">No operational expenses recorded.</p>
+                )}
+              </div>
+            </div>
+
+            {opsReviewTarget.completionNotes && (
+              <div className="p-2.5 rounded bg-slate-50 border border-slate-200">
+                <strong>Field Notes / Completion Remarks:</strong> {opsReviewTarget.completionNotes}
+              </div>
+            )}
+
+            {/* Status History Timeline */}
+            {Array.isArray(opsReviewTarget.statusHistory) && opsReviewTarget.statusHistory.length > 0 && (
+              <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70 space-y-1 max-h-40 overflow-y-auto">
+                <p className="font-bold uppercase text-slate-600 mb-1">Operational Audit Timeline</p>
+                {opsReviewTarget.statusHistory.map((h: any, idx: number) => (
+                  <div key={idx} className="flex flex-wrap items-center gap-2 text-[11px] border-b border-slate-200/70 pb-1">
+                    <span className="font-mono font-bold text-blue-900">{h.action || h.toStatus}</span>
+                    {h.fromStatus && <span className="text-slate-500">({h.fromStatus} → {h.toStatus})</span>}
+                    <span>by <strong>{h.actorName || h.actorId || 'User'}</strong></span>
+                    {h.reason && <span className="text-rose-800">— Reason: {h.reason}</span>}
+                    {h.notes && <span className="text-slate-600">— {h.notes}</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Manager Decision Bar */}
+            {opsActionMode === 'none' && (
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                {(canReview || canApproveOps) && ['SUBMITTED_FOR_REVIEW', 'IN_PROGRESS', 'CREATED', 'CORRECTION_REQUIRED'].includes(opsReviewTarget.operationalStatus) && (
+                  <button
+                    type="button"
+                    data-testid="ops-request-correction-btn"
+                    onClick={() => { setOpsActionMode('correct'); setOpsActionReason(''); }}
+                    className="erp-btn-secondary border-rose-300 text-rose-800 hover:bg-rose-50"
+                  >
+                    <ShieldAlert size={14} /> Request Correction
+                  </button>
+                )}
+                {canApproveOps && opsReviewTarget.operationalStatus === 'SUBMITTED_FOR_REVIEW' && (
+                  <button
+                    type="button"
+                    data-testid="ops-approve-btn"
+                    onClick={() => setOpsActionMode('approve')}
+                    className="erp-btn-primary bg-emerald-700 hover:bg-emerald-800 border-emerald-700"
+                  >
+                    <UserCheck size={14} /> Approve Operational Harvest
+                  </button>
+                )}
+                {canApproveOps && opsReviewTarget.operationalStatus === 'APPROVED' && opsReviewTarget.financialSettlementStatus !== 'settled' && (
+                  <button
+                    type="button"
+                    data-testid="ops-post-corr-btn"
+                    onClick={() => { setOpsActionMode('post_corr'); setOpsActionReason(''); }}
+                    className="erp-btn-secondary border-amber-300 text-amber-900"
+                  >
+                    <Edit3 size={14} /> Post-Approval Operational Correction
+                  </button>
+                )}
+                {canCancelOps && opsReviewTarget.operationalStatus !== 'CANCELLED' && opsReviewTarget.financialSettlementStatus !== 'settled' && (opsReviewTarget.operationalStatus !== 'APPROVED' || canApproveOps) && (
+                  <button
+                    type="button"
+                    data-testid="ops-cancel-btn"
+                    onClick={() => { setOpsActionMode('cancel'); setOpsActionReason(''); }}
+                    className="erp-btn-secondary border-rose-300 text-rose-700"
+                  >
+                    Cancel Harvest
+                  </button>
+                )}
+                <button type="button" onClick={() => setOpsReviewTarget(null)} className="erp-btn-secondary">Close</button>
+              </div>
+            )}
+
+            {/* Sub-form: Request Correction */}
+            {opsActionMode === 'correct' && (
+              <form onSubmit={handleOpsRequestCorrection} className="p-3 rounded-lg border border-rose-200 bg-rose-50/70 space-y-2.5">
+                <label className="block font-bold text-rose-900">Mandatory Reason for Returning to Staff Portal *</label>
+                <textarea
+                  required
+                  rows={2}
+                  data-testid="ops-correction-reason-input"
+                  value={opsActionReason}
+                  onChange={(e) => setOpsActionReason(e.target.value)}
+                  placeholder="Specify exactly what staff must fix (e.g., verify weight slip or update count line 40/kg)..."
+                  className="erp-input"
+                />
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setOpsActionMode('none')} className="erp-btn-secondary">Back</button>
+                  <button type="submit" disabled={saving} data-testid="ops-confirm-correction-btn" className="erp-btn-primary bg-rose-700 border-rose-700 hover:bg-rose-800">
+                    {saving ? 'Returning...' : 'Return for Staff Correction'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Sub-form: Approve Operational Harvest (Zero Financial Settlement) */}
+            {opsActionMode === 'approve' && (
+              <form onSubmit={handleOpsApprove} className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/70 space-y-3">
+                <div className="p-2 rounded bg-white border border-emerald-200 text-emerald-950 font-medium">
+                  Operational approval validates count-wise weights, buyer details, and vehicle documents and creates a linked 1:1 <strong>DRAFT</strong> settlement (<span className="font-mono">settlementPaymentStatus: pending</span>). Farmer credit &amp; buyer ledgers remain untouched until verified financial settlement.
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold mb-1">Proposed Credit Recovery ₹ (Optional, Unposted)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={opsProposedRecovery}
+                      onChange={(e) => setOpsProposedRecovery(e.target.value)}
+                      className="erp-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Approval Remarks (Optional)</label>
+                    <input
+                      value={opsApprovalNotes}
+                      onChange={(e) => setOpsApprovalNotes(e.target.value)}
+                      placeholder="Verified slips & buyer weights"
+                      className="erp-input"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setOpsActionMode('none')} className="erp-btn-secondary">Back</button>
+                  <button type="submit" disabled={saving} data-testid="ops-confirm-approve-btn" className="erp-btn-primary bg-emerald-700 border-emerald-700 hover:bg-emerald-800">
+                    {saving ? 'Approving...' : 'Confirm Operational Approval'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Sub-form: Cancel Operational Harvest */}
+            {opsActionMode === 'cancel' && (
+              <form onSubmit={handleOpsCancel} className="p-3 rounded-lg border border-rose-200 bg-rose-50/70 space-y-2.5">
+                <label className="block font-bold text-rose-900">Mandatory Cancellation Reason *</label>
+                <textarea
+                  required
+                  rows={2}
+                  data-testid="ops-cancel-reason-input"
+                  value={opsActionReason}
+                  onChange={(e) => setOpsActionReason(e.target.value)}
+                  placeholder="Why is this operational harvest being cancelled?"
+                  className="erp-input"
+                />
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setOpsActionMode('none')} className="erp-btn-secondary">Back</button>
+                  <button type="submit" disabled={saving} className="erp-btn-primary bg-rose-700 border-rose-700 hover:bg-rose-800">
+                    {saving ? 'Cancelling...' : 'Confirm Harvest Cancellation'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Sub-form: Authorized Post-Approval Operational Correction */}
+            {opsActionMode === 'post_corr' && (
+              <form onSubmit={handlePostApprovalCorrection} className="p-3 rounded-lg border border-amber-300 bg-amber-50/60 space-y-3">
+                <p className="font-bold text-amber-950">Audited Post-Approval Operational Correction (Draft Settlements Only)</p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block font-semibold mb-1">Actual Harvest Date</label>
+                    <input type="date" value={postCorrForm.actualHarvestDate} onChange={(e) => setPostCorrForm((f) => ({ ...f, actualHarvestDate: e.target.value }))} className="erp-input" />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Vehicle Number</label>
+                    <input value={postCorrForm.vehicleNumber} onChange={(e) => setPostCorrForm((f) => ({ ...f, vehicleNumber: e.target.value }))} className="erp-input" />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Delivery Destination</label>
+                    <input value={postCorrForm.deliveryDestination} onChange={(e) => setPostCorrForm((f) => ({ ...f, deliveryDestination: e.target.value }))} className="erp-input" />
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <div className="flex justify-between items-center">
+                    <span className="font-semibold">Count-Wise Lines</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPostCorrForm((f) => ({
+                          ...f,
+                          countLines: [...f.countLines, { countPerKg: '', weightKg: '', ratePerKg: '', notes: '' }],
+                        }))
+                      }
+                      className="erp-btn-secondary py-0.5 px-2 text-xs"
+                    >
+                      + Add Count Row
+                    </button>
+                  </div>
+                  {postCorrForm.countLines.map((cl, idx) => (
+                    <div key={idx} className="grid grid-cols-4 gap-2">
+                      <input type="number" step="0.1" min="0.1" placeholder="Count/kg" value={cl.countPerKg} onChange={(e) => setPostCorrForm((f) => ({ ...f, countLines: f.countLines.map((r, i) => i === idx ? { ...r, countPerKg: e.target.value } : r) }))} className="erp-input" />
+                      <input type="number" step="0.01" min="0.01" placeholder="Weight kg" value={cl.weightKg} onChange={(e) => setPostCorrForm((f) => ({ ...f, countLines: f.countLines.map((r, i) => i === idx ? { ...r, weightKg: e.target.value } : r) }))} className="erp-input" />
+                      <input type="number" step="0.01" min="0" placeholder="Rate ₹/kg" value={cl.ratePerKg} onChange={(e) => setPostCorrForm((f) => ({ ...f, countLines: f.countLines.map((r, i) => i === idx ? { ...r, ratePerKg: e.target.value } : r) }))} className="erp-input" />
+                      <input placeholder="Notes" value={cl.notes} onChange={(e) => setPostCorrForm((f) => ({ ...f, countLines: f.countLines.map((r, i) => i === idx ? { ...r, notes: e.target.value } : r) }))} className="erp-input" />
+                    </div>
+                  ))}
+                </div>
+                <div>
+                  <label className="block font-bold text-amber-950 mb-1">Mandatory Audit Correction Reason *</label>
+                  <input required value={opsActionReason} onChange={(e) => setOpsActionReason(e.target.value)} placeholder="Reason for modifying an approved operational harvest..." className="erp-input" />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setOpsActionMode('none')} className="erp-btn-secondary">Back</button>
+                  <button type="submit" disabled={saving} className="erp-btn-primary">Save Audited Correction</button>
+                </div>
+              </form>
+            )}
+          </div>
         )}
       </ErpModal>
     </div>

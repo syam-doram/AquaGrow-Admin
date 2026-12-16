@@ -21,7 +21,13 @@ import {
   ErpStatusBadge,
   ErpSuccessBanner,
 } from '../components/ErpUi';
-import { ALL_ERP_PERMISSIONS, hasErpPermission, isFinancialRole, isSuperAdminRole } from '../rbac/erpPermissions';
+import {
+  ALL_ERP_PERMISSIONS,
+  FINANCIAL_ONLY_PERMISSIONS,
+  hasErpPermission,
+  isFinancialRole,
+  isSuperAdminRole,
+} from '../rbac/erpPermissions';
 import { useErpI18n } from '../i18n/erpLabels';
 import { shopErpApi } from '../services/shopErpApi';
 import { formatDateTimeIST, formatErpError, formatINRFromPair } from '../utils/formatters';
@@ -69,8 +75,10 @@ export const ErpStaffPage: React.FC = () => {
   const [customRoleDesc, setCustomRoleDesc] = useState('');
   const [customRolePerms, setCustomRolePerms] = useState<string[]>(['products:view']);
 
-  // Role Assignment edits map
+  // Role Assignment edits map & User Operational Permissions delegation modal
   const [roleAssignMap, setRoleAssignMap] = useState<Record<string, string>>({});
+  const [permUserTarget, setPermUserTarget] = useState<any>(null);
+  const [permUserSelection, setPermUserSelection] = useState<string[]>([]);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -208,6 +216,40 @@ export const ErpStaffPage: React.FC = () => {
       await loadAll();
     } catch (err) {
       setError(formatErpError(err));
+    }
+  };
+
+  const DELEGATABLE_OPERATIONAL_PERMS = [
+    'harvests:view',
+    'harvests:create',
+    'harvests:update',
+    'harvests:submit',
+    'harvests:assign',
+    'harvests:review',
+    'harvests:approve',
+    'harvests:cancel',
+    'cultures:manage',
+    'dayclose:approve',
+  ] as const;
+
+  const handleSaveUserPerms = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!permUserTarget || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await shopErpApi.updateUserPermissions(
+        String(permUserTarget._id),
+        permUserSelection.filter((p) => !FINANCIAL_ONLY_PERMISSIONS.has(p as any)),
+        permUserTarget.userType
+      );
+      setSuccess(`Updated operational permissions for ${permUserTarget.name}. Financial permissions remain strictly separated.`);
+      setPermUserTarget(null);
+      await loadAll();
+    } catch (err) {
+      setError(formatErpError(err));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -436,7 +478,14 @@ export const ErpStaffPage: React.FC = () => {
                             <p className="text-[11px] text-slate-500">{au.email || au.phoneNumber}</p>
                           </td>
                           <td className="text-xs uppercase font-mono">{au.userType}</td>
-                          <td><ErpStatusBadge status="royal" label={au.role} /></td>
+                          <td>
+                            <ErpStatusBadge status="royal" label={au.role} />
+                            {Array.isArray(au.permissions) && au.permissions.length > 0 && (
+                              <p className="text-[10px] text-emerald-700 font-mono mt-0.5">
+                                +{au.permissions.join(', ')}
+                              </p>
+                            )}
+                          </td>
                           <td>
                             <select
                               disabled={isSelf}
@@ -452,14 +501,28 @@ export const ErpStaffPage: React.FC = () => {
                             </select>
                           </td>
                           <td>
-                            <button
-                              type="button"
-                              disabled={isSelf || chosen === au.role}
-                              onClick={() => void handleAssignUserRole(au)}
-                              className="erp-btn-primary py-1 px-2.5 text-xs disabled:opacity-40"
-                            >
-                              Apply
-                            </button>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isSelf || chosen === au.role}
+                                onClick={() => void handleAssignUserRole(au)}
+                                className="erp-btn-primary py-1 px-2.5 text-xs disabled:opacity-40"
+                              >
+                                Apply
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSelf}
+                                data-testid={`delegate-perms-${au._id}`}
+                                onClick={() => {
+                                  setPermUserTarget(au);
+                                  setPermUserSelection(Array.isArray(au.permissions) ? [...au.permissions] : []);
+                                }}
+                                className="erp-btn-secondary py-1 px-2 text-xs disabled:opacity-40"
+                              >
+                                Operational Perms
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -599,6 +662,34 @@ export const ErpStaffPage: React.FC = () => {
       </ErpModal>
 
       {/* Role Permission Editor */}
+      <ErpModal open={Boolean(permUserTarget)} onClose={() => setPermUserTarget(null)} title={`Operational Permissions — ${permUserTarget?.name || ''}`} size="md">
+        <form onSubmit={handleSaveUserPerms} className="space-y-4 text-xs">
+          <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-blue-900">
+            Delegate operational harvest lifecycle &amp; approval rights (<span className="font-mono">harvests:approve</span>, <span className="font-mono">harvests:review</span>) to authorized managers without granting confidential financial, commission, bank, or ledger settlement permissions.
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 border border-slate-200 p-3 rounded-lg">
+            {DELEGATABLE_OPERATIONAL_PERMS.map((perm) => (
+              <label key={perm} className="flex items-center gap-2 cursor-pointer p-1 rounded hover:bg-slate-50">
+                <input
+                  type="checkbox"
+                  checked={permUserSelection.includes(perm)}
+                  onChange={(e) =>
+                    setPermUserSelection((prev) =>
+                      e.target.checked ? [...new Set([...prev, perm])] : prev.filter((p) => p !== perm)
+                    )
+                  }
+                />
+                <span className="font-mono">{perm}</span>
+              </label>
+            ))}
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setPermUserTarget(null)} className="erp-btn-secondary">Cancel</button>
+            <button type="submit" disabled={saving} className="erp-btn-primary">Save Operational Permissions</button>
+          </div>
+        </form>
+      </ErpModal>
+
       <ErpModal open={Boolean(editRoleDoc)} onClose={() => setEditRoleDoc(null)} title={`Edit Permissions — ${editRoleDoc?.name || ''}`} size="lg">
         <form onSubmit={handleSaveRolePerms} className="space-y-4">
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-80 overflow-y-auto text-xs border border-slate-200 p-3 rounded-lg">

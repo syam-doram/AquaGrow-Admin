@@ -121,7 +121,7 @@ const ErpRoute = ({
 }) => {
   const { user } = useAuth();
   if (!user) return <Navigate to="/login" replace />;
-  const allowed = canAccessErpRule(user.role, rule, user.backendRole);
+  const allowed = canAccessErpRule(user.role, rule, user.backendRole, user.permissions);
   return (
     <ErpI18nProvider>
       <ErpLayout>

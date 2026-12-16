@@ -33,8 +33,14 @@ export const ALL_ERP_PERMISSIONS = [
   'orders:manage',
   'dayclose:submit',
   'dayclose:approve',
+  'harvests:view',
+  'harvests:create',
+  'harvests:update',
   'harvests:submit',
+  'harvests:assign',
   'harvests:review',
+  'harvests:approve',
+  'harvests:cancel',
   'buyers:view',
   'buyers:create',
   'buyers:edit',
@@ -100,6 +106,7 @@ export const DEFAULT_ERP_ROLE_PERMISSIONS: Record<string, readonly ErpPermission
     'cultures:manage',
     'orders:view',
     'dayclose:approve',
+    'harvests:view',
     'harvests:review',
     'buyers:view',
     'buyers:edit',
@@ -146,6 +153,7 @@ export const DEFAULT_ERP_ROLE_PERMISSIONS: Record<string, readonly ErpPermission
     'orders:manage',
     'dayclose:submit',
     'dayclose:approve',
+    'harvests:view',
     'harvests:review',
     'buyers:view',
   ],
@@ -164,6 +172,7 @@ export const DEFAULT_ERP_ROLE_PERMISSIONS: Record<string, readonly ErpPermission
     'orders:view',
     'orders:manage',
     'dayclose:approve',
+    'harvests:view',
     'harvests:review',
     'buyers:view',
     'buyers:create',
@@ -192,8 +201,14 @@ export const DEFAULT_ERP_ROLE_PERMISSIONS: Record<string, readonly ErpPermission
     'orders:manage',
     'dayclose:submit',
     'dayclose:approve',
+    'harvests:view',
+    'harvests:create',
+    'harvests:update',
     'harvests:submit',
+    'harvests:assign',
     'harvests:review',
+    'harvests:approve',
+    'harvests:cancel',
     'buyers:view',
     'buyers:create',
     'buyers:edit',
@@ -222,7 +237,11 @@ export const DEFAULT_ERP_ROLE_PERMISSIONS: Record<string, readonly ErpPermission
     'orders:view',
     'orders:manage',
     'dayclose:submit',
+    'harvests:view',
+    'harvests:create',
+    'harvests:update',
     'harvests:submit',
+    'harvests:assign',
     'buyers:view',
     'finance:ledger:view',
     'attendance:view',
@@ -237,6 +256,7 @@ export const DEFAULT_ERP_ROLE_PERMISSIONS: Record<string, readonly ErpPermission
     'cultures:manage',
     'orders:view',
     'dayclose:submit',
+    'harvests:view',
     'buyers:view',
     'finance:ledger:view',
   ],
@@ -246,6 +266,7 @@ export const DEFAULT_ERP_ROLE_PERMISSIONS: Record<string, readonly ErpPermission
     'purchases:receive',
     'purchases:logistics:manage',
     'dayclose:submit',
+    'harvests:view',
     'orders:view',
     'buyers:view',
   ],
@@ -281,7 +302,7 @@ export const ERP_ROUTE_RULES: ErpNavRule[] = [
   { path: '/erp/sales-calendar', labelKey: 'nav.salesCalendar', section: 'sales', requiredPermissions: ['sales:view'] },
   { path: '/erp/ledger', labelKey: 'nav.ledger', section: 'sales', requiredPermissions: ['finance:ledger:view'] },
   { path: '/erp/buyers', labelKey: 'nav.buyers', section: 'operations', requiredPermissions: ['buyers:view'] },
-  { path: '/erp/harvests', labelKey: 'nav.harvests', section: 'operations', requiredPermissions: ['harvests:review', 'harvests:submit'], requireAny: true },
+  { path: '/erp/harvests', labelKey: 'nav.harvests', section: 'operations', requiredPermissions: ['harvests:approve', 'harvests:review', 'harvests:submit', 'harvests:view'], requireAny: true },
   { path: '/erp/returns-consignment', labelKey: 'nav.returnsConsignment', section: 'operations', requiredPermissions: ['sales:view', 'purchases:view'], requireAny: true },
   { path: '/erp/dayclose', labelKey: 'nav.dayclose', section: 'operations', requiredPermissions: ['dayclose:approve', 'dayclose:submit'], requireAny: true },
   { path: '/erp/expenses', labelKey: 'nav.expenses', section: 'operations', requiredPermissions: ['finance:expenses:manage', 'finance:reports:view'], requireAny: true, requireFinancial: true },
@@ -311,7 +332,8 @@ export function isSuperAdminRole(role?: string | null, backendRole?: string | nu
 export function hasErpPermission(
   role: string | null | undefined,
   permission: ErpPermission,
-  backendRole?: string | null
+  backendRole?: string | null,
+  explicitPermissions?: readonly string[] | null
 ): boolean {
   const norm = normalizeRoleKey(role, backendRole);
   if (!norm) return false;
@@ -320,13 +342,18 @@ export function hasErpPermission(
   }
   if (SUPER_ADMIN_ROLES.has(norm)) return true;
   const perms = DEFAULT_ERP_ROLE_PERMISSIONS[norm] || [];
-  return perms.includes(permission);
+  if (perms.includes(permission)) return true;
+  if (Array.isArray(explicitPermissions) && explicitPermissions.includes(permission)) {
+    return true;
+  }
+  return false;
 }
 
 export function canAccessErpRule(
   role: string | null | undefined,
   rule: Pick<ErpNavRule, 'requiredPermissions' | 'requireAny' | 'requireFinancial' | 'requireSuperAdmin'>,
-  backendRole?: string | null
+  backendRole?: string | null,
+  explicitPermissions?: readonly string[] | null
 ): boolean {
   const norm = normalizeRoleKey(role, backendRole);
   if (!norm) return false;
@@ -334,7 +361,7 @@ export function canAccessErpRule(
   if (rule.requireFinancial && !isFinancialRole(norm, backendRole)) return false;
   if (!rule.requiredPermissions.length) return true;
   if (rule.requireAny) {
-    return rule.requiredPermissions.some((p) => hasErpPermission(norm, p, backendRole));
+    return rule.requiredPermissions.some((p) => hasErpPermission(norm, p, backendRole, explicitPermissions));
   }
-  return rule.requiredPermissions.every((p) => hasErpPermission(norm, p, backendRole));
+  return rule.requiredPermissions.every((p) => hasErpPermission(norm, p, backendRole, explicitPermissions));
 }

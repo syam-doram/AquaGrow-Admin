@@ -381,6 +381,17 @@ export const ErpFarmerDetailPage: React.FC = () => {
 
   const hSummary = harvestData?.summary || {
     totalCount: 0,
+    upcomingCount: 0,
+    inProgressCount: 0,
+    pendingReviewCount: 0,
+    correctionRequiredCount: 0,
+    approvedCount: 0,
+    approvedParcelCount: 0,
+    approvedFinalCount: 0,
+    totalConfirmedWeightKg: 0,
+    approvedValuePaise: 0,
+    submittedValuePaise: 0,
+    estimatedValuePaise: 0,
     confirmedCount: 0,
     draftCount: 0,
     confirmedValuePaise: 0,
@@ -388,6 +399,7 @@ export const ErpFarmerDetailPage: React.FC = () => {
     confirmedRecoveryPaise: 0,
     proposedRecoveryPaise: 0,
   };
+  const hRecords: any[] = harvestData?.records || [];
   const hSettlements = harvestData?.settlements || [];
   const hDrafts = harvestData?.drafts || [];
   const payments = ledgerData?.payments || [];
@@ -829,94 +841,146 @@ export const ErpFarmerDetailPage: React.FC = () => {
         </div>
       )}
 
-      {/* 5. HARVEST HISTORY TAB (REAL LINKED RECORDS) */}
+      {/* 5. HARVEST HISTORY TAB (CANONICAL MERGED RECORDS) */}
       {activeTab === 'harvests' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-            <ErpKpiCard label="Total Harvest Entries" value={hSummary.totalCount} sublabel={`${hSummary.confirmedCount} confirmed · ${hSummary.draftCount} draft`} icon={<Wheat size={18} />} tone="royal" />
-            <ErpKpiCard label="Confirmed Harvest Value" value={formatINRFromPair(hSummary.confirmedValuePaise)} sublabel="Settled records only" tone="emerald" />
-            <ErpKpiCard label="Draft / Estimated Value" value={formatINRFromPair(hSummary.draftValuePaise)} sublabel="Unposted pending payment" tone="amber" />
-            <ErpKpiCard label="Proposed / Confirmed Recovery" value={`${formatINRFromPair(hSummary.proposedRecoveryPaise)} / ${formatINRFromPair(hSummary.confirmedRecoveryPaise)}`} sublabel="Proposed vs Ledger settled" tone="slate" />
+            <ErpKpiCard
+              label="Total Harvest Entries"
+              value={hSummary.totalCount}
+              sublabel={`${hSummary.upcomingCount ?? 0} upcoming · ${hSummary.inProgressCount ?? 0} in progress · ${hSummary.pendingReviewCount ?? 0} review`}
+              icon={<Wheat size={18} />}
+              tone="royal"
+            />
+            <ErpKpiCard
+              label="Approved Harvest Value"
+              value={formatINRFromPair(hSummary.approvedValuePaise ?? hSummary.confirmedValuePaise)}
+              sublabel={`Financially settled: ${formatINRFromPair(hSummary.confirmedValuePaise)}`}
+              tone="emerald"
+            />
+            <ErpKpiCard
+              label="Submitted / Estimated Value"
+              value={formatINRFromPair((hSummary.submittedValuePaise ?? 0) + (hSummary.estimatedValuePaise ?? 0))}
+              sublabel={`Submitted: ${formatINRFromPair(hSummary.submittedValuePaise ?? 0)} · Est: ${formatINRFromPair(hSummary.estimatedValuePaise ?? 0)}`}
+              tone="amber"
+            />
+            <ErpKpiCard
+              label="Proposed / Confirmed Recovery"
+              value={`${formatINRFromPair(hSummary.proposedRecoveryPaise)} / ${formatINRFromPair(hSummary.confirmedRecoveryPaise)}`}
+              sublabel="Proposed vs Ledger settled"
+              tone="slate"
+            />
           </div>
 
           <div className="erp-card overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
-              <h3 className="text-xs font-bold uppercase text-slate-700">Linked Harvest Records ({hSettlements.length + hDrafts.length})</h3>
+              <h3 className="text-xs font-bold uppercase text-slate-700">
+                Linked Canonical Harvest Records ({hRecords.length > 0 ? hRecords.length : hSettlements.length + hDrafts.length})
+              </h3>
               <Link to="/erp/harvests" className="text-xs font-semibold text-blue-700 hover:underline">
                 Open Harvest Management →
               </Link>
             </div>
-            {hSettlements.length === 0 && hDrafts.length === 0 ? (
-              <ErpEmptyState title="No harvest records yet" description="Harvest settlements and field drafts linked to this farmer will appear here automatically." />
+            {hRecords.length === 0 && hSettlements.length === 0 && hDrafts.length === 0 ? (
+              <ErpEmptyState title="No harvest records yet" description="Initial entries, field harvests, and approved settlements linked to this farmer appear here with a single canonical reference." />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left erp-table">
                   <thead>
                     <tr>
                       <th>Harvest Ref &amp; Type</th>
-                      <th>Date</th>
+                      <th>Dates &amp; Staff</th>
                       <th>Culture</th>
                       <th>Arrangement &amp; Buyer</th>
-                      <th className="text-right">Weight / Rate</th>
-                      <th className="text-right">Gross Value</th>
+                      <th className="text-right">Count / Weight</th>
+                      <th className="text-right">Value</th>
                       <th className="text-right">Recovery (Prop / Conf)</th>
-                      <th>Status</th>
+                      <th>Op / Payment Status</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {hSettlements.map((s: any) => (
-                      <tr key={s._id}>
-                        <td className="font-mono text-xs font-bold text-blue-900">
-                          <div>{s.settlementNumber}</div>
-                          <div className="font-sans mt-0.5">
-                            <ErpStatusBadge status={s.settlementType === 'final' ? 'completed' : 'active'} label={s.settlementType === 'final' ? 'Final Harvest' : 'Parcel Harvest'} />
-                          </div>
-                        </td>
-                        <td className="text-xs whitespace-nowrap">{formatDateDMY(s.harvestDate || s.createdAt)}</td>
-                        <td className="text-xs font-mono">
-                          {s.cultureId?._id ? (
-                            <Link to={`/erp/cultures/${s.cultureId._id}`} className="text-blue-700 font-bold hover:underline">
-                              {s.cultureId.cultureId}
-                            </Link>
-                          ) : '—'}
-                        </td>
-                        <td className="text-xs">
-                          <div className="text-[10px] font-semibold text-slate-500">
-                            {s.harvestArrangementType === 'FARMER_ARRANGED' ? 'Farmer Arranged' : s.harvestArrangementType === 'KAKATIYA_ARRANGED' ? 'Kakatiya Arranged' : 'Standard'}
-                          </div>
-                          <div className="font-semibold">{s.buyerName || s.externalBuyerName || 'Direct'}</div>
-                        </td>
-                        <td className="text-xs text-right">
-                          <div>{formatIndianNumber(s.weightKg)} kg</div>
-                          <div className="text-[11px] text-slate-500">{formatINRFromPair(s.ratePerKgPaise, s.ratePerKg)}/kg</div>
-                        </td>
-                        <td className="text-xs text-right font-bold">{formatINRFromPair(s.grossValuePaise, s.grossValue)}</td>
-                        <td className="text-xs text-right">
-                          <div>Prop: {formatINRFromPair(s.proposedCreditRecoveryPaise ?? 0)}</div>
-                          <div className="text-emerald-700 font-semibold">Conf: {s.status === 'settled' ? formatINRFromPair(s.creditDeductedPaise) : '₹0.00'}</div>
-                        </td>
-                        <td><ErpStatusBadge status={s.status} /></td>
-                      </tr>
-                    ))}
-                    {hDrafts.map((d: any) => (
-                      <tr key={d._id} className="bg-amber-50/40">
-                        <td className="text-xs font-semibold text-amber-900">
-                          Field Draft
-                          <div className="text-[11px] font-normal">{d.settlementType === 'final' ? 'Final Harvest' : 'Parcel Harvest'}</div>
-                        </td>
-                        <td className="text-xs">{formatDateDMY(d.date || d.createdAt)}</td>
-                        <td className="text-xs font-mono">
-                          {d.cultureId?._id ? (
-                            <Link to={`/erp/cultures/${d.cultureId._id}`} className="text-blue-700 hover:underline">{d.cultureId.cultureId}</Link>
-                          ) : '—'}
-                        </td>
-                        <td className="text-xs">{d.externalBuyerName || d.buyerName || 'Pending Buyer'}</td>
-                        <td className="text-xs text-right">{formatIndianNumber(d.weightKg)} kg</td>
-                        <td className="text-xs text-right text-slate-500">Pending Rate</td>
-                        <td className="text-xs text-right text-slate-500">—</td>
-                        <td><ErpStatusBadge status={d.status} /></td>
-                      </tr>
-                    ))}
+                    {(hRecords.length > 0 ? hRecords : [...hSettlements, ...hDrafts]).map((r: any) => {
+                      const cObj = r.cultureId && typeof r.cultureId === 'object' ? r.cultureId : null;
+                      const ref = r.harvestReference || r.settlementNumber || 'Draft';
+                      const opStatus = r.operationalStatus || r.status;
+                      const countLines = Array.isArray(r.countLines) ? r.countLines : [];
+                      const weightVal = r.acceptedWeightKg ?? r.weightKg ?? r.expectedWeightKg ?? 0;
+                      const hasGross = Number(r.grossValuePaise ?? 0) > 0;
+                      const isEst = r.isEstimated || ['CREATED', 'IN_PROGRESS'].includes(String(opStatus || ''));
+                      return (
+                        <tr key={`${r.recordKind || 'rec'}-${r._id}`}>
+                          <td className="font-mono text-xs font-bold text-blue-900">
+                            <div>{ref}</div>
+                            <div className="font-sans mt-0.5">
+                              <ErpStatusBadge
+                                status={r.settlementType === 'final' ? 'completed' : 'active'}
+                                label={r.settlementType === 'final' ? 'Final Harvest' : 'Parcel Harvest'}
+                              />
+                            </div>
+                          </td>
+                          <td className="text-xs whitespace-nowrap">
+                            <div>{formatDateDMY(r.actualHarvestDate || r.plannedHarvestDate || r.harvestDate || r.date || r.createdAt)}</div>
+                            {r.plannedHarvestDate && r.actualHarvestDate && (
+                              <div className="text-[10px] text-slate-500">Plan: {formatDateDMY(r.plannedHarvestDate)}</div>
+                            )}
+                            {r.assignedStaffName && (
+                              <div className="text-[10px] text-slate-600">Staff: {r.assignedStaffName}</div>
+                            )}
+                          </td>
+                          <td className="text-xs font-mono">
+                            {cObj?._id ? (
+                              <Link to={`/erp/cultures/${cObj._id}`} className="text-blue-700 font-bold hover:underline">
+                                {cObj.cultureId}
+                              </Link>
+                            ) : '—'}
+                          </td>
+                          <td className="text-xs">
+                            <div className="text-[10px] font-semibold text-slate-500">
+                              {r.harvestArrangementType === 'FARMER_ARRANGED' ? 'Farmer Arranged' : r.harvestArrangementType === 'KAKATIYA_ARRANGED' ? 'Kakatiya Arranged' : 'Standard'}
+                            </div>
+                            <div className="font-semibold">{r.buyerName || r.externalBuyerName || 'Pending Buyer'}</div>
+                          </td>
+                          <td className="text-xs text-right">
+                            <div>{formatIndianNumber(weightVal)} kg{r.expectedWeightKg && !r.acceptedWeightKg ? ' (est)' : ''}</div>
+                            {countLines.length > 1 ? (
+                              <div className="text-[10px] text-blue-800 font-medium">
+                                {countLines.length} count rows
+                              </div>
+                            ) : (
+                              <div className="text-[11px] text-slate-500">
+                                {r.countPerKg != null ? `${r.countPerKg}/kg` : ''} {Number(r.ratePerKgPaise ?? 0) > 0 ? `@ ${formatINRFromPair(r.ratePerKgPaise, r.ratePerKg)}` : ''}
+                              </div>
+                            )}
+                          </td>
+                          <td className="text-xs text-right">
+                            {hasGross ? (
+                              <>
+                                <div className="font-bold">{formatINRFromPair(r.grossValuePaise, r.grossValue)}</div>
+                                {isEst && <div className="text-[10px] text-amber-700">Estimated</div>}
+                              </>
+                            ) : (
+                              <span className="text-slate-500 italic">Pending Rate</span>
+                            )}
+                          </td>
+                          <td className="text-xs text-right">
+                            <div>Prop: {formatINRFromPair(r.proposedCreditRecoveryPaise ?? 0)}</div>
+                            <div className="text-emerald-700 font-semibold">
+                              Conf: {r.financialSettlementStatus === 'settled' || r.status === 'settled' ? formatINRFromPair(r.creditDeductedPaise) : '₹0.00'}
+                            </div>
+                          </td>
+                          <td>
+                            <div className="space-y-0.5">
+                              <ErpStatusBadge status={opStatus} />
+                              {r.buyerPaymentStatus && (
+                                <div className="text-[10px] text-slate-500">
+                                  Pay: {r.buyerPaymentStatus}
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

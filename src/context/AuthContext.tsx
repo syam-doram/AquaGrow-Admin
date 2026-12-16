@@ -21,6 +21,7 @@ export interface AuthUser {
   email?: string;
   role: AdminRole;        // mapped from backend adminRole (or 'super_admin' fallback)
   backendRole: string;    // raw backend role ('admin')
+  permissions?: string[]; // resolved backend permissions (optional)
   location?: string;
   avatar: string;         // initials
 }
@@ -50,6 +51,7 @@ function mapBackendUser(b: BackendUser): AuthUser {
     email: b.email,
     role: adminRole,
     backendRole: rawRole,
+    permissions: Array.isArray(b.permissions) ? b.permissions : undefined,
     location: b.location,
     avatar: initials,
   };

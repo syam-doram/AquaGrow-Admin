@@ -80,8 +80,8 @@ test('HTTP 401, 403, 409, and 422 error mapping returns clear operational messag
 });
 
 test('Canonical RBAC permission matrix separates financial and non-financial roles', () => {
-  // Canonical permission count includes 4 Phase 1 Buyer Master permissions
-  assert.equal(ALL_ERP_PERMISSIONS.length, 44);
+  // Canonical permission count includes 4 Phase 1 Buyer Master + 6 Stage C/E Harvest permissions
+  assert.equal(ALL_ERP_PERMISSIONS.length, 50);
   assert.equal(normalizeRoleKey('admin'), 'super_admin');
 
   // Financial roles
@@ -709,4 +709,40 @@ test('Phase 4B WhatsApp Management route, sidebar navigation & bilingual labels 
   assert.match(waMgmtSrc, /Configured \(Not Checked\)/);
   assert.match(waMgmtSrc, /Authentication Failed/);
   assert.doesNotMatch(waMgmtSrc, /markApproved/);
+});
+
+test('Stage C, D & E operational harvest RBAC, manager delegation & Admin integration are properly enforced', () => {
+  const harvestRule = ERP_ROUTE_RULES.find((r) => r.path === '/erp/harvests')!;
+  assert.ok(harvestRule, '/erp/harvests rule must exist');
+
+  assert.equal(hasErpPermission('operations_admin', 'harvests:approve'), true);
+  assert.equal(hasErpPermission('shop_manager', 'harvests:submit'), true);
+  assert.equal(hasErpPermission('shop_manager', 'harvests:approve'), false);
+
+  // Owner delegation grants operational approval to shop_manager while blocking financial-only permissions
+  const delegated = ['harvests:approve', 'harvests:review', 'purchases:rates:view', 'buyers:finance:manage'];
+  assert.equal(hasErpPermission('shop_manager', 'harvests:approve', 'shop_manager', delegated), true);
+  assert.equal(hasErpPermission('shop_manager', 'harvests:review', 'shop_manager', delegated), true);
+  assert.equal(hasErpPermission('shop_manager', 'purchases:rates:view', 'shop_manager', delegated), false);
+  assert.equal(hasErpPermission('shop_manager', 'buyers:finance:manage', 'shop_manager', delegated), false);
+  assert.equal(canAccessErpRule('shop_manager', harvestRule, 'shop_manager', delegated), true);
+
+  const staffPageSrc = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'erp', 'pages', 'ErpStaffPage.tsx'), 'utf8');
+  assert.ok(staffPageSrc.includes('updateUserPermissions'));
+  assert.ok(staffPageSrc.includes('FINANCIAL_ONLY_PERMISSIONS'));
+
+  const harvestPageSrc = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'erp', 'pages', 'ErpHarvestSettlementPage.tsx'), 'utf8');
+  assert.ok(harvestPageSrc.includes('Pending Harvest Reviews'));
+  assert.ok(harvestPageSrc.includes('requestOperationalHarvestCorrection'));
+  assert.ok(harvestPageSrc.includes('approveOperationalHarvest'));
+  assert.ok(harvestPageSrc.includes('postApprovalHarvestCorrection'));
+
+  const cultureDetailSrc = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'erp', 'pages', 'ErpCultureDetailPage.tsx'), 'utf8');
+  assert.ok(cultureDetailSrc.includes('approvedHarvestValuePaise'));
+  assert.ok(cultureDetailSrc.includes('submittedHarvestValuePaise'));
+  assert.ok(cultureDetailSrc.includes('estimatedHarvestValuePaise'));
+  assert.ok(cultureDetailSrc.includes('totalConfirmedWeightKg'));
+
+  const farmerDetailSrc = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'erp', 'pages', 'ErpFarmerDetailPage.tsx'), 'utf8');
+  assert.ok(farmerDetailSrc.includes('harvestData?.records'));
 });

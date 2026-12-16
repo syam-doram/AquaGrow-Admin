@@ -104,11 +104,11 @@ export const ErpStatusBadge: React.FC<{
   if (!computedTone) {
     if (['approved', 'active', 'paid', 'settled', 'received', 'completed', 'verified', 'resalable', 'processed', 'closed', 'eligible'].includes(norm)) {
       computedTone = 'green';
-    } else if (['pending', 'draft', 'partial', 'partially_received', 'ordered', 'dispatched', 'credit_adjusted', 'pending_approval', 'taxable', 'reopened'].includes(norm)) {
+    } else if (['pending', 'draft', 'partial', 'partially_received', 'ordered', 'dispatched', 'credit_adjusted', 'pending_approval', 'submitted_for_review', 'taxable', 'reopened'].includes(norm)) {
       computedTone = 'amber';
-    } else if (['blocked', 'suspended', 'rejected', 'cancelled', 'expired', 'damaged', 'unverified', 'overdue', 'failed'].includes(norm)) {
+    } else if (['blocked', 'suspended', 'rejected', 'cancelled', 'expired', 'damaged', 'unverified', 'overdue', 'failed', 'correction_required'].includes(norm)) {
       computedTone = 'red';
-    } else if (['owned', 'consignment', 'exempt', 'nil_rated', 'zero_rated'].includes(norm)) {
+    } else if (['owned', 'consignment', 'exempt', 'nil_rated', 'zero_rated', 'in_progress', 'kakatiya_arranged'].includes(norm)) {
       computedTone = 'royal';
     } else {
       computedTone = 'slate';

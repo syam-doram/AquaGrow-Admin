@@ -99,12 +99,12 @@ export const ErpLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const visibleRoutes = useMemo(() => {
     const q = quickQuery.trim().toLowerCase();
     return ERP_ROUTE_RULES.filter((rule) => {
-      if (!canAccessErpRule(user?.role, rule, user?.backendRole)) return false;
+      if (!canAccessErpRule(user?.role, rule, user?.backendRole, user?.permissions)) return false;
       if (!q) return true;
       const label = t(rule.labelKey).toLowerCase();
       return label.includes(q) || rule.path.toLowerCase().includes(q);
     });
-  }, [user?.role, user?.backendRole, quickQuery, locale]);
+  }, [user?.role, user?.backendRole, user?.permissions, quickQuery, locale]);
 
   const sections = useMemo(() => {
     return SECTION_ORDER.map((sec) => ({

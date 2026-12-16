@@ -331,6 +331,42 @@ export const shopErpApi = {
     erpMutate<any>(`/harvests/settlements/${id}`, 'PUT', body),
   approveHarvestSettlement: (id: string, body: any) => erpMutate<any>(`/harvests/settlements/${id}/approve`, 'PUT', body),
 
+  // ── Harvest Operational Lifecycle (Stage C, D & E) ────────────────────────
+  listOperationalHarvests: (params?: {
+    statusGroup?: string;
+    operationalStatus?: string;
+    farmerId?: string;
+    cultureId?: string;
+    settlementType?: string;
+    assignedStaffId?: string;
+    harvestReference?: string;
+    from?: string;
+    to?: string;
+    q?: string;
+  }) => erpGet<any>(`/harvests/operations${buildQs(params)}`),
+  getOperationalHarvest: (id: string) => erpGet<any>(`/harvests/operations/${id}`),
+  listHarvestAssignableStaff: () => erpGet<{ staff: any[] }>('/harvests/operations/assignable-staff'),
+  createOperationalHarvest: (body: any, idempotencyKey?: string) =>
+    erpMutate<any>('/harvests/operations', 'POST', body, idempotencyKey),
+  startOperationalHarvest: (id: string, body?: any) =>
+    erpMutate<any>(`/harvests/operations/${id}/start`, 'POST', body || {}),
+  saveOperationalHarvestProgress: (id: string, body: any) =>
+    erpMutate<any>(`/harvests/operations/${id}/progress`, 'PUT', body),
+  assignOperationalHarvestStaff: (id: string, body: { assignedStaffId: string; reason?: string }) =>
+    erpMutate<any>(`/harvests/operations/${id}/assign`, 'POST', body),
+  submitOperationalHarvest: (id: string, body?: any) =>
+    erpMutate<any>(`/harvests/operations/${id}/submit`, 'POST', body || {}),
+  requestOperationalHarvestCorrection: (id: string, reason: string) =>
+    erpMutate<any>(`/harvests/operations/${id}/request-correction`, 'POST', { reason }),
+  approveOperationalHarvest: (
+    id: string,
+    body?: { approvalNotes?: string; proposedCreditRecovery?: number; paymentArrangement?: string }
+  ) => erpMutate<any>(`/harvests/operations/${id}/approve`, 'POST', body || {}),
+  postApprovalHarvestCorrection: (id: string, body: any) =>
+    erpMutate<any>(`/harvests/operations/${id}/post-approval-correction`, 'POST', body),
+  cancelOperationalHarvest: (id: string, reason: string) =>
+    erpMutate<any>(`/harvests/operations/${id}/cancel`, 'POST', { reason }),
+
   // ── Day Close ─────────────────────────────────────────────────────────────
   getDayClosePreview: (date: string) => erpGet<any>(`/shop/dayclose/preview${buildQs({ date })}`, 1500),
   listDayCloses: (params?: { isApproved?: boolean; from?: string; to?: string }) =>
@@ -380,6 +416,8 @@ export const shopErpApi = {
     erpGet<{ users: any[] }>('/shop/roles/assignable-users'),
   assignUserRole: (userId: string, role: string, userType?: 'staff' | 'admin') =>
     erpMutate<any>(`/shop/roles/users/${userId}/roles`, 'PUT', { role, ...(userType ? { userType } : {}) }),
+  updateUserPermissions: (userId: string, permissions: string[], userType?: 'staff' | 'admin') =>
+    erpMutate<any>(`/shop/roles/users/${userId}/permissions`, 'PUT', { permissions, ...(userType ? { userType } : {}) }),
   listAuditLogs: (params?: { action?: string; collection?: string; from?: string; to?: string; limit?: number }) =>
     erpGet<any[]>(`/shop/audit-logs${buildQs(params)}`),
   prepareInvoiceMessage: (invoiceId: string) => erpMutate<any>(`/shop/whatsapp/prepare/invoice/${invoiceId}`, 'POST', {}),

@@ -90,6 +90,7 @@ export interface BackendUser {
   | 'support_admin' | 'inventory_admin' | 'technical_admin' | 'hr_admin'
   | 'farmer' | 'provider';
   adminRole?: string | null;  // @deprecated — kept for backwards compat reads
+  permissions?: string[];
   location?: string;
   subscriptionStatus?: string;
   createdAt?: string;

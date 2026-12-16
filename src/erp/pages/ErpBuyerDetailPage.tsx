@@ -449,8 +449,8 @@ export const ErpBuyerDetailPage: React.FC = () => {
                 <tbody>
                   {harvests.map((h: any) => (
                     <tr key={h._id}>
-                      <td className="text-xs whitespace-nowrap">{formatDateDMY(h.harvestDate || h.createdAt)}</td>
-                      <td className="font-mono text-xs font-bold text-blue-900">{h.settlementNumber}</td>
+                      <td className="text-xs whitespace-nowrap">{formatDateDMY(h.actualHarvestDate || h.plannedHarvestDate || h.harvestDate || h.createdAt)}</td>
+                      <td className="font-mono text-xs font-bold text-blue-900">{h.harvestReference || h.settlementNumber || '—'}</td>
                       <td className="text-xs font-semibold text-slate-900">{h.farmerId?.name || h.farmerName || '—'}</td>
                       <td className="font-mono text-xs text-slate-700">{h.cultureId?.cultureId || '—'}</td>
                       <td className="text-xs">
@@ -459,11 +459,33 @@ export const ErpBuyerDetailPage: React.FC = () => {
                           label={h.settlementType === 'final' ? t('harvest.typeFinal') : t('harvest.typeParcel')}
                         />
                       </td>
-                      <td className="text-xs text-right font-mono">{h.countPerKg != null ? formatIndianNumber(h.countPerKg) : '—'}</td>
-                      <td className="text-xs text-right font-semibold">{formatIndianNumber(h.weightKg)}</td>
+                      <td className="text-xs text-right font-mono">
+                        {Array.isArray(h.countLines) && h.countLines.length > 1
+                          ? `${h.countLines.length} lots`
+                          : h.countPerKg != null
+                            ? formatIndianNumber(h.countPerKg)
+                            : '—'}
+                      </td>
+                      <td className="text-xs text-right font-semibold">
+                        {formatIndianNumber(h.acceptedWeightKg ?? h.weightKg ?? h.expectedWeightKg ?? 0)}
+                      </td>
                       <td className="text-xs text-right font-mono">{formatINRFromPair(h.ratePerKgPaise, h.ratePerKg)}</td>
-                      <td className="text-xs text-right font-bold text-slate-900">{formatINRFromPair(h.grossValuePaise, h.grossValue)}</td>
-                      <td><ErpStatusBadge status={h.status} /></td>
+                      <td className="text-xs text-right font-bold text-slate-900">
+                        {formatINRFromPair(h.grossValuePaise, h.grossValue)}
+                        {h.isEstimated && (
+                          <div className="text-[10px] font-normal text-amber-700">Estimated</div>
+                        )}
+                      </td>
+                      <td>
+                        <div className="space-y-0.5">
+                          <ErpStatusBadge status={h.operationalStatus || h.status} />
+                          {h.financialSettlementStatus && (
+                            <div className="text-[10px] text-slate-500">
+                              Pay: {h.buyerPaymentStatus || 'pending'} · {h.financialSettlementStatus}
+                            </div>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
