@@ -402,6 +402,22 @@ export const ErpFarmerDetailPage: React.FC = () => {
     proposedRecoveryPaise: 0,
   };
   const hRecords: any[] = harvestData?.records || [];
+  const hBuyerPayments: any[] = Array.isArray(harvestData?.buyerPayments) ? harvestData.buyerPayments : [];
+  const farmerBuyerPayTotals = hRecords.reduce(
+    (acc, r) => {
+      acc.verifiedToKakatiyaPaise += Number(r.verifiedPaidToKakatiyaPaise || 0);
+      acc.verifiedDirectFarmerPaise += Number(r.verifiedPaidDirectToFarmerPaise || 0);
+      acc.pendingTotalPaise += Number(r.pendingTotalObligationPaise ?? 0);
+      acc.verifiedRecoveryEarmarkedPaise += Number(r.verifiedRecoveryEarmarkedPaise || 0);
+      return acc;
+    },
+    {
+      verifiedToKakatiyaPaise: 0,
+      verifiedDirectFarmerPaise: 0,
+      pendingTotalPaise: 0,
+      verifiedRecoveryEarmarkedPaise: 0,
+    }
+  );
   const hSettlements = harvestData?.settlements || [];
   const hDrafts = harvestData?.drafts || [];
   const payments = ledgerData?.payments || [];
@@ -874,6 +890,30 @@ export const ErpFarmerDetailPage: React.FC = () => {
             />
           </div>
 
+          <div className="erp-card p-3 bg-blue-50/60 border border-blue-200 text-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-4">
+              {isFinancial && (
+                <span>
+                  Verified Transfers → Kakatiya: <strong className="text-emerald-800">{formatINRFromPair(farmerBuyerPayTotals.verifiedToKakatiyaPaise)}</strong>
+                </span>
+              )}
+              <span>
+                Verified Direct → Farmer: <strong className="text-emerald-800">{formatINRFromPair(farmerBuyerPayTotals.verifiedDirectFarmerPaise)}</strong>
+              </span>
+              {isFinancial && (
+                <span>
+                  Pending Buyer Payments: <strong className="text-amber-800">{formatINRFromPair(farmerBuyerPayTotals.pendingTotalPaise)}</strong>
+                </span>
+              )}
+              <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold">
+                Verified Earmarked Recovery (Unposted): {formatINRFromPair(farmerBuyerPayTotals.verifiedRecoveryEarmarkedPaise)}
+              </span>
+            </div>
+            <Link to={`/erp/buyer-payments?farmerId=${id}`} className="text-blue-700 font-semibold hover:underline">
+              Buyer Payments ({hBuyerPayments.length}) →
+            </Link>
+          </div>
+
           <div className="erp-card overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
               <h3 className="text-xs font-bold uppercase text-slate-700">
@@ -963,7 +1003,7 @@ export const ErpFarmerDetailPage: React.FC = () => {
                                     : 'Standard'}
                             </div>
                             <div className="font-semibold">
-                              {allocs.length > 1
+                              {allocs.length >= 1
                                 ? allocs.map((a: any) => a.buyerName || a.externalBuyerName).filter(Boolean).join(', ')
                                 : r.buyerName || r.externalBuyerName || 'Pending Buyer'}
                             </div>
@@ -992,6 +1032,11 @@ export const ErpFarmerDetailPage: React.FC = () => {
                           </td>
                           <td className="text-xs text-right">
                             <div>Prop: {formatINRFromPair(r.proposedCreditRecoveryPaise ?? 0)}</div>
+                            {Number(r.verifiedRecoveryEarmarkedPaise || 0) > 0 && (
+                              <div className="text-[10px] text-amber-800 font-semibold">
+                                Unposted Earmarked: {formatINRFromPair(r.verifiedRecoveryEarmarkedPaise)}
+                              </div>
+                            )}
                             <div className="text-emerald-700 font-semibold">
                               Conf: {r.financialSettlementStatus === 'settled' || r.status === 'settled' ? formatINRFromPair(r.creditDeductedPaise) : '₹0.00'}
                             </div>
@@ -1095,6 +1140,45 @@ export const ErpFarmerDetailPage: React.FC = () => {
                     </div>
                   )}
                 </div>
+              </div>
+
+              <div className="erp-card overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase text-slate-700">
+                      Buyer Money Transfers Tracked (Phase 4 — {hBuyerPayments.length})
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Verified buyer payments earmarked for recovery ({formatINRFromPair(farmerBuyerPayTotals.verifiedRecoveryEarmarkedPaise)}) remain unposted until Phase 6 formal settlement. Farmer outstanding credit is unchanged.
+                    </p>
+                  </div>
+                  <Link to={`/erp/buyer-payments?farmerId=${id}`} className="text-xs font-semibold text-blue-700 hover:underline">
+                    Open Buyer Payments →
+                  </Link>
+                </div>
+                {hBuyerPayments.length === 0 ? (
+                  <p className="text-xs text-slate-500 p-5 text-center">No buyer payment transfers linked to this farmer yet.</p>
+                ) : (
+                  <div className="overflow-x-auto max-h-72">
+                    <table className="w-full text-left erp-table text-xs">
+                      <thead>
+                        <tr><th>Payment Ref</th><th>Date</th><th>Buyer</th><th>Channel &amp; Method</th><th className="text-right">Amount</th><th>Status</th></tr>
+                      </thead>
+                      <tbody>
+                        {hBuyerPayments.map((bp: any) => (
+                          <tr key={bp._id}>
+                            <td className="font-mono font-bold text-blue-900">{bp.paymentReference}</td>
+                            <td>{formatDateDMY(bp.paymentDate)}</td>
+                            <td>{bp.payerName}</td>
+                            <td>{bp.receivingParty === 'FARMER' ? 'Direct to Farmer' : 'To Kakatiya'} · {bp.method}</td>
+                            <td className="text-right font-bold">{formatINRFromPair(bp.amountPaise)}</td>
+                            <td><ErpStatusBadge status={bp.verificationStatus} tone={bp.verificationStatus === 'REVERSED' ? 'red' : undefined} /></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
 
               <div className="erp-card overflow-hidden">

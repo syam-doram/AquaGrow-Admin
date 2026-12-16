@@ -15,6 +15,7 @@ import {
   Plus,
   UserCheck,
   UserX,
+  Wallet,
   Wheat,
 } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -59,7 +60,8 @@ export const ErpBuyerDetailPage: React.FC = () => {
   const [buyer, setBuyer] = useState<any>(null);
   const [audits, setAudits] = useState<any[]>([]);
   const [harvests, setHarvests] = useState<any[]>([]);
-  const [activeTab, setActiveTab] = useState<'profile' | 'harvests'>('profile');
+  const [buyerPayData, setBuyerPayData] = useState<any>(null);
+  const [activeTab, setActiveTab] = useState<'profile' | 'harvests' | 'payments'>('profile');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -124,10 +126,11 @@ export const ErpBuyerDetailPage: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const [bRes, auRes, hvRes] = await Promise.allSettled([
+      const [bRes, auRes, hvRes, bpRes] = await Promise.allSettled([
         shopErpApi.getBuyer(id),
         canViewAudit ? shopErpApi.getBuyerAuditHistory(id) : Promise.resolve(null),
         shopErpApi.getBuyerHarvests(id),
+        shopErpApi.getBuyerPaymentSummary(id),
       ]);
       if (bRes.status === 'fulfilled') setBuyer(bRes.value);
       else setError(formatErpError(bRes.reason));
@@ -137,6 +140,9 @@ export const ErpBuyerDetailPage: React.FC = () => {
       }
       if (hvRes.status === 'fulfilled' && hvRes.value) {
         setHarvests(Array.isArray(hvRes.value?.items) ? hvRes.value.items : []);
+      }
+      if (bpRes.status === 'fulfilled' && bpRes.value) {
+        setBuyerPayData(bpRes.value);
       }
     } finally {
       setLoading(false);
@@ -383,10 +389,12 @@ export const ErpBuyerDetailPage: React.FC = () => {
       {error && <ErpErrorBanner message={error} onDismiss={() => setError(null)} />}
       {success && <ErpSuccessBanner message={success} onDismiss={() => setSuccess(null)} />}
 
-      {/* Phase 2 explicit non-fabrication scope banner */}
+      {/* Phase 4 Buyer Tracking scope banner */}
       <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-4 py-2.5 text-xs text-blue-950 flex items-center gap-2">
         <Info size={15} className="shrink-0 text-blue-700" />
-        <span>{t('buyers.phase1Notice')}</span>
+        <span>
+          Showing actual harvest slice shares, receivables, and verified payment transfers for <strong>{buyer.buyerCode}</strong>. Buyer Ledger &amp; Commission Receivable accounting remain scheduled for Phase 5.
+        </span>
       </div>
 
       {/* Buyer Detail Navigation Tabs */}
@@ -406,9 +414,143 @@ export const ErpBuyerDetailPage: React.FC = () => {
         >
           <Wheat size={14} /> {t('buyers.harvestHistory')} ({harvests.length})
         </button>
+        <button
+          type="button"
+          data-testid="buyer-payments-tab"
+          onClick={() => setActiveTab('payments')}
+          className={activeTab === 'payments' ? 'erp-btn-primary text-xs py-1.5' : 'erp-btn-secondary text-xs py-1.5'}
+        >
+          <Wallet size={14} /> Payments &amp; Advances ({buyerPayData?.payments?.length ?? 0})
+        </button>
       </div>
 
-      {activeTab === 'harvests' ? (
+      {activeTab === 'payments' ? (
+        <div className="space-y-4">
+          {buyerPayData?.summary && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+              {isFinancial && (
+                <>
+                  <div className="erp-card p-3 border-l-4 border-l-blue-700">
+                    <span className="text-slate-500 text-[10px] uppercase font-bold block">Buyer Share Obligation</span>
+                    <strong className="text-sm text-slate-900">{formatINRFromPair(buyerPayData.summary.expectedTotalObligationPaise)}</strong>
+                    <span className="text-[11px] text-slate-500 block">Exp Kakatiya: {formatINRFromPair(buyerPayData.summary.expectedToKakatiyaPaise)}</span>
+                  </div>
+                  <div className="erp-card p-3 border-l-4 border-l-emerald-600">
+                    <span className="text-slate-500 text-[10px] uppercase font-bold block">Verified → Kakatiya</span>
+                    <strong className="text-sm text-emerald-800">{formatINRFromPair(buyerPayData.summary.verifiedPaidToKakatiyaPaise)}</strong>
+                    <span className="text-[11px] text-amber-700 block">Pending: {formatINRFromPair(buyerPayData.summary.pendingKakatiyaReceivablePaise)}</span>
+                  </div>
+                  <div className="erp-card p-3 border-l-4 border-l-rose-600">
+                    <span className="text-slate-500 text-[10px] uppercase font-bold block">Overdue (Kakatiya)</span>
+                    <strong className="text-sm text-rose-700">{formatINRFromPair(buyerPayData.summary.overdueKakatiyaPaise)}</strong>
+                  </div>
+                </>
+              )}
+              <div className="erp-card p-3 border-l-4 border-l-slate-500">
+                <span className="text-slate-500 text-[10px] uppercase font-bold block">Verified Direct → Farmer</span>
+                <strong className="text-sm text-slate-900">{formatINRFromPair(buyerPayData.summary.verifiedPaidDirectToFarmerPaise)}</strong>
+                <span className="text-[11px] text-slate-500 block">Pending: {formatINRFromPair(buyerPayData.summary.pendingDirectFarmerPaise)}</span>
+              </div>
+              <div className="erp-card p-3 border-l-4 border-l-amber-500">
+                <span className="text-slate-500 text-[10px] uppercase font-bold block">Pending Verification</span>
+                <strong className="text-sm text-amber-800">{formatINRFromPair(buyerPayData.summary.pendingVerificationPaise)}</strong>
+              </div>
+              <div className="erp-card p-3 border-l-4 border-l-emerald-500">
+                <span className="text-slate-500 text-[10px] uppercase font-bold block">Unallocated Advances</span>
+                <strong className="text-sm text-emerald-700">{formatINRFromPair(buyerPayData.summary.unallocatedAdvancesPaise)}</strong>
+              </div>
+            </div>
+          )}
+
+          <div className="erp-card overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+              <h3 className="text-xs font-bold uppercase text-slate-700">Harvest-Wise Receivables (Buyer Allocation Share Only)</h3>
+              <Link to={`/erp/buyer-payments?buyerId=${buyer._id}`} className="text-xs font-semibold text-blue-700 hover:underline">
+                Manage in Buyer Payments →
+              </Link>
+            </div>
+            {(buyerPayData?.receivables || []).length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500">No harvest receivables for this buyer yet.</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left erp-table text-xs">
+                  <thead>
+                    <tr>
+                      <th>Harvest Ref</th>
+                      <th>Farmer</th>
+                      <th>Due Date</th>
+                      <th className="text-right">Harvest Share</th>
+                      {isFinancial && <th className="text-right">Paid / Pend Kakatiya</th>}
+                      <th className="text-right">Direct Farmer</th>
+                      <th>Payment Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(buyerPayData?.receivables || []).map((r: any) => (
+                      <tr key={r.key}>
+                        <td className="font-mono font-bold text-blue-900">{r.harvestReference} ({r.buyerAllocationId})</td>
+                        <td>{r.farmerName}</td>
+                        <td>
+                          {r.dueDate ? formatDateDMY(r.dueDate) : '—'}
+                          {r.isOverdue && <span className="ml-1 px-1 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-bold">OVERDUE {r.overdueDays}d</span>}
+                        </td>
+                        <td className="text-right font-semibold">{formatINRFromPair(r.grossValuePaise)}</td>
+                        {isFinancial && (
+                          <td className="text-right">
+                            <span className="text-emerald-700 font-semibold">{formatINRFromPair(r.verifiedPaidToKakatiyaPaise)}</span>
+                            <span className="text-slate-400"> / </span>
+                            <span className="text-amber-700">{formatINRFromPair(r.pendingKakatiyaReceivablePaise)}</span>
+                          </td>
+                        )}
+                        <td className="text-right">{formatINRFromPair(r.verifiedPaidDirectToFarmerPaise)} / {formatINRFromPair(r.pendingDirectFarmerPaise)}</td>
+                        <td><ErpStatusBadge status={r.buyerPaymentStatus} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="erp-card overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/70">
+              <h3 className="text-xs font-bold uppercase text-slate-700">Payment Transactions ({buyerPayData?.payments?.length ?? 0})</h3>
+            </div>
+            {(buyerPayData?.payments || []).length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500">No buyer payments recorded for {buyer.buyerCode} yet.</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left erp-table text-xs">
+                  <thead>
+                    <tr>
+                      <th>Payment Ref</th>
+                      <th>Date</th>
+                      <th>Channel &amp; Method</th>
+                      <th>Ref / Cheque</th>
+                      <th className="text-right">Amount</th>
+                      <th className="text-right">Unallocated</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(buyerPayData?.payments || []).map((p: any) => (
+                      <tr key={p._id}>
+                        <td className="font-mono font-bold text-blue-900">{p.paymentReference}</td>
+                        <td>{formatDateDMY(p.paymentDate)}</td>
+                        <td>{p.receivingParty === 'FARMER' ? 'Direct Farmer' : 'To Kakatiya'} · {p.method}</td>
+                        <td className="font-mono">{p.utrReference || p.chequeNumber || '—'}</td>
+                        <td className="text-right font-bold">{formatINRFromPair(p.amountPaise)}</td>
+                        <td className="text-right text-amber-700">{formatINRFromPair(p.unallocatedAmountPaise)}</td>
+                        <td><ErpStatusBadge status={p.verificationStatus} tone={p.verificationStatus === 'REVERSED' ? 'red' : undefined} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : activeTab === 'harvests' ? (
         <div className="erp-card overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
             <div>
@@ -416,7 +558,7 @@ export const ErpBuyerDetailPage: React.FC = () => {
                 <Wheat size={14} className="text-blue-700" /> Linked Harvest History ({harvests.length})
               </h3>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Read-only real database harvest records linked to {buyer.buyerCode}. Buyer financial ledgers, commission receivables, and payment allocations remain excluded until Phase 3.
+                Actual registered harvest allocations for {buyer.buyerCode} showing this buyer&apos;s slice share and verified payment status.
               </p>
             </div>
             {canViewHarvests && (

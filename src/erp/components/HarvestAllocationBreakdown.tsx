@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { formatIndianNumber, formatINRFromPair } from '../utils/formatters';
+import { formatDateDMY, formatIndianNumber, formatINRFromPair } from '../utils/formatters';
 
 interface HarvestAllocationBreakdownProps {
   harvest: any;
@@ -274,6 +274,50 @@ export const HarvestAllocationBreakdown: React.FC<HarvestAllocationBreakdownProp
                       {alloc.commissionOverridden && alloc.commissionOverrideReason && (
                         <span className="text-amber-900">
                           Override Reason: <strong>{alloc.commissionOverrideReason}</strong>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {(alloc.buyerPaymentStatus ||
+                    Number(alloc.verifiedTotalPaidPaise || 0) > 0 ||
+                    Number(alloc.pendingVerificationPaise || 0) > 0 ||
+                    alloc.dueDate) && (
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 p-2 rounded bg-emerald-50/60 border border-emerald-200 text-[11px]">
+                      <span>
+                        Payment Status:{' '}
+                        <strong className={alloc.buyerPaymentStatus === 'PAID' ? 'text-emerald-800' : alloc.buyerPaymentStatus === 'PARTIALLY_PAID' ? 'text-blue-800' : 'text-slate-700'}>
+                          {(alloc.buyerPaymentStatus || 'UNPAID').replace(/_/g, ' ')}
+                        </strong>
+                      </span>
+                      {alloc.dueDate && (
+                        <span className="text-slate-600">Due: <strong>{formatDateDMY(alloc.dueDate)}</strong></span>
+                      )}
+                      {allocFinance && (
+                        <>
+                          <span>
+                            Paid → Kakatiya: <strong className="text-emerald-800">{formatINRFromPair(alloc.verifiedPaidToKakatiyaPaise ?? 0)}</strong>
+                          </span>
+                          <span>
+                            Pending Kakatiya: <strong className="text-amber-800">{formatINRFromPair(alloc.pendingKakatiyaReceivablePaise ?? 0)}</strong>
+                          </span>
+                          {Number(alloc.verifiedCommissionPaidPaise || 0) > 0 && (
+                            <span>
+                              Comm Paid: <strong className="text-blue-800">{formatINRFromPair(alloc.verifiedCommissionPaidPaise)}</strong>
+                            </span>
+                          )}
+                        </>
+                      )}
+                      <span>
+                        Paid → Farmer: <strong className="text-emerald-800">{formatINRFromPair(alloc.verifiedPaidDirectToFarmerPaise ?? 0)}</strong>
+                      </span>
+                      {Number(alloc.verifiedRecoveryEarmarkedPaise || 0) > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold">
+                          Verified Recovery (Unposted): {formatINRFromPair(alloc.verifiedRecoveryEarmarkedPaise)}
+                        </span>
+                      )}
+                      {Number(alloc.pendingVerificationPaise || 0) > 0 && (
+                        <span className="text-amber-700 font-semibold">
+                          Awaiting Verif: {formatINRFromPair(alloc.pendingVerificationPaise)}
                         </span>
                       )}
                     </div>

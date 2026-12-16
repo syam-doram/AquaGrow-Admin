@@ -64,6 +64,7 @@ const ICON_BY_PATH: Record<string, React.FC<{ size?: number; className?: string 
   '/erp/ledger': Wallet,
   '/erp/buyers': UserCheck,
   '/erp/harvests': ClipboardCheck,
+  '/erp/buyer-payments': Banknote,
   '/erp/returns-consignment': RotateCcw,
   '/erp/dayclose': CalendarClock,
   '/erp/expenses': Receipt,

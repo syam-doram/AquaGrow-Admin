@@ -80,8 +80,8 @@ test('HTTP 401, 403, 409, and 422 error mapping returns clear operational messag
 });
 
 test('Canonical RBAC permission matrix separates financial and non-financial roles', () => {
-  // Canonical permission count includes 4 Phase 1 Buyer Master + 6 Stage C/E Harvest permissions
-  assert.equal(ALL_ERP_PERMISSIONS.length, 50);
+  // Canonical permission count includes 4 Phase 1 Buyer Master + 6 Stage C/E Harvest + 6 Phase 4 Buyer Payment permissions
+  assert.equal(ALL_ERP_PERMISSIONS.length, 56);
   assert.equal(normalizeRoleKey('admin'), 'super_admin');
 
   // Financial roles
@@ -768,4 +768,45 @@ test('Phase 3B multi-buyer, vehicle allocation, reconciliation and buyer slice i
 
   const buyerDetailSrc = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'erp', 'pages', 'ErpBuyerDetailPage.tsx'), 'utf8');
   assert.ok(buyerDetailSrc.includes('buyer-slice-share-badge'));
+});
+
+test('Phase 4 Buyer Payment Management RBAC, financial boundaries, and Buyer/Farmer/Culture integrations exist', () => {
+  assert.equal(ALL_ERP_PERMISSIONS.includes('buyer_payments:verify'), true);
+  assert.equal(ALL_ERP_PERMISSIONS.includes('buyer_payments:reverse'), true);
+  assert.equal(hasErpPermission('finance_admin', 'buyer_payments:verify'), true);
+  assert.equal(hasErpPermission('operations_admin', 'buyer_payments:verify'), false);
+  assert.equal(hasErpPermission('billing_staff', 'buyer_payments:create'), true);
+  assert.equal(hasErpPermission('billing_staff', 'buyer_payments:verify'), false);
+  assert.equal(hasErpPermission('billing_staff', 'buyer_payments:reverse'), false);
+
+  const buyerPayRule = ERP_ROUTE_RULES.find((r) => r.path === '/erp/buyer-payments');
+  assert.ok(buyerPayRule, 'Must register /erp/buyer-payments nav rule');
+  assert.equal(canAccessErpRule('finance_admin', buyerPayRule!), true);
+  assert.equal(canAccessErpRule('billing_staff', buyerPayRule!), true);
+
+  const appTsx = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'App.tsx'), 'utf8');
+  assert.ok(appTsx.includes('/erp/buyer-payments'), 'Must mount /erp/buyer-payments route');
+
+  const bpPage = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'erp', 'pages', 'ErpBuyerPaymentsPage.tsx'), 'utf8');
+  assert.ok(bpPage.includes('getBuyerPaymentsDashboard'));
+  assert.ok(bpPage.includes('verifyBuyerPayment'));
+  assert.ok(bpPage.includes('reverseBuyerPayment'));
+  assert.ok(bpPage.includes('updateBuyerPaymentChequeStatus'));
+  assert.ok(bpPage.includes('Phase 4 Financial Boundary'));
+
+  const breakdownSrc = fs.readFileSync(
+    path.join(ADMIN_SRC_DIR, 'erp', 'components', 'HarvestAllocationBreakdown.tsx'),
+    'utf8'
+  );
+  assert.ok(breakdownSrc.includes('Verified Recovery (Unposted)'));
+
+  const buyerDetailSrc = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'erp', 'pages', 'ErpBuyerDetailPage.tsx'), 'utf8');
+  assert.ok(buyerDetailSrc.includes('getBuyerPaymentSummary'));
+  assert.ok(buyerDetailSrc.includes('buyer-payments-tab'));
+
+  const cultureDetailSrc = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'erp', 'pages', 'ErpCultureDetailPage.tsx'), 'utf8');
+  assert.ok(cultureDetailSrc.includes('Verified Earmarked Recovery (Unposted)'));
+
+  const farmerDetailSrc = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'erp', 'pages', 'ErpFarmerDetailPage.tsx'), 'utf8');
+  assert.ok(farmerDetailSrc.includes('Verified Earmarked Recovery (Unposted)'));
 });

@@ -136,6 +136,24 @@ export const ErpCultureDetailPage: React.FC = () => {
   const settlements = data?.harvests?.settlements || [];
   const drafts = data?.harvests?.drafts || [];
   const harvestRecords: any[] = data?.harvests?.records || [];
+  const buyerPayments: any[] = Array.isArray(data?.buyerPayments) ? data.buyerPayments : [];
+  const culturePayTotals = harvestRecords.reduce(
+    (acc, r) => {
+      acc.verifiedToKakatiyaPaise += Number(r.verifiedPaidToKakatiyaPaise || 0);
+      acc.verifiedDirectFarmerPaise += Number(r.verifiedPaidDirectToFarmerPaise || 0);
+      acc.pendingKakatiyaPaise += Number(r.pendingKakatiyaReceivablePaise || 0);
+      acc.pendingDirectFarmerPaise += Number(r.pendingDirectFarmerPaise || 0);
+      acc.verifiedRecoveryEarmarkedPaise += Number(r.verifiedRecoveryEarmarkedPaise || 0);
+      return acc;
+    },
+    {
+      verifiedToKakatiyaPaise: 0,
+      verifiedDirectFarmerPaise: 0,
+      pendingKakatiyaPaise: 0,
+      pendingDirectFarmerPaise: 0,
+      verifiedRecoveryEarmarkedPaise: 0,
+    }
+  );
   const payments = data?.payments || [];
   const returns = data?.returns || [];
   const ledger = data?.ledger || { entries: [], totalDebitPaise: 0, totalCreditPaise: 0, closingBalancePaise: 0 };
@@ -511,6 +529,27 @@ export const ErpCultureDetailPage: React.FC = () => {
             </div>
           </div>
 
+          <div className="erp-card p-3 bg-emerald-50/50 border border-emerald-200 text-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-4">
+              {isFinancial && (
+                <span>
+                  Verified → Kakatiya: <strong className="text-emerald-800">{formatINRFromPair(culturePayTotals.verifiedToKakatiyaPaise)}</strong>{' '}
+                  (Pending: <strong className="text-amber-800">{formatINRFromPair(culturePayTotals.pendingKakatiyaPaise)}</strong>)
+                </span>
+              )}
+              <span>
+                Verified Direct → Farmer: <strong className="text-emerald-800">{formatINRFromPair(culturePayTotals.verifiedDirectFarmerPaise)}</strong>{' '}
+                (Pending: <strong>{formatINRFromPair(culturePayTotals.pendingDirectFarmerPaise)}</strong>)
+              </span>
+              <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold">
+                Verified Earmarked Recovery (Unposted): {formatINRFromPair(culturePayTotals.verifiedRecoveryEarmarkedPaise)}
+              </span>
+            </div>
+            <Link to={`/erp/buyer-payments?cultureId=${id}`} className="text-blue-700 font-semibold hover:underline">
+              Open Buyer Payments →
+            </Link>
+          </div>
+
           <div className="erp-card overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
               <h3 className="text-xs font-bold uppercase text-slate-700">
@@ -589,7 +628,7 @@ export const ErpCultureDetailPage: React.FC = () => {
                                     : 'Standard'}
                             </div>
                             <div className="font-semibold">
-                              {allocs.length > 1
+                              {allocs.length >= 1
                                 ? allocs.map((a: any) => a.buyerName || a.externalBuyerName).filter(Boolean).join(', ')
                                 : (
                                   <>
@@ -625,6 +664,11 @@ export const ErpCultureDetailPage: React.FC = () => {
                           </td>
                           <td className="text-xs text-right">
                             <div>Prop: {formatINRFromPair(r.proposedCreditRecoveryPaise ?? 0)}</div>
+                            {Number(r.verifiedRecoveryEarmarkedPaise || 0) > 0 && (
+                              <div className="text-[10px] text-amber-800 font-semibold">
+                                Earmarked (Unposted): {formatINRFromPair(r.verifiedRecoveryEarmarkedPaise)}
+                              </div>
+                            )}
                             <div className="text-emerald-700 font-semibold">
                               Conf: {r.financialSettlementStatus === 'settled' || r.status === 'settled' ? formatINRFromPair(r.creditDeductedPaise) : '₹0.00'}
                             </div>
@@ -720,9 +764,54 @@ export const ErpCultureDetailPage: React.FC = () => {
 
           <div className="erp-card p-4 bg-blue-50/50 border border-blue-200 text-xs flex flex-wrap justify-between gap-4">
             <div><span className="text-slate-600 block">Confirmed Harvest Recovery (Already Posted to Ledger)</span><strong className="text-emerald-800 text-sm">{formatINRFromPair(fs.confirmedHarvestRecoveryPaise)}</strong></div>
-            <div><span className="text-slate-600 block">Proposed Harvest Recovery (Pending Payment Verification)</span><strong className="text-amber-800 text-sm">{formatINRFromPair(fs.proposedHarvestRecoveryPaise)}</strong></div>
+            <div><span className="text-slate-600 block">Verified Recovery (Unposted to Farmer Credit)</span><strong className="text-amber-800 text-sm">{formatINRFromPair(culturePayTotals.verifiedRecoveryEarmarkedPaise)}</strong></div>
+            <div><span className="text-slate-600 block">Proposed Harvest Recovery (Pending Payment Verification)</span><strong className="text-slate-700 text-sm">{formatINRFromPair(fs.proposedHarvestRecoveryPaise)}</strong></div>
             <div><span className="text-slate-600 block">Cash Repayments Collected</span><strong className="text-blue-900 text-sm">{formatINRFromPair(fs.confirmedRepaymentsPaise)}</strong></div>
             <div><span className="text-slate-600 block">Culture Outstanding Balance</span><strong className="text-rose-800 text-sm">{formatINRFromPair(fs.outstandingCreditPaise)}</strong></div>
+          </div>
+
+          <div className="erp-card overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+              <div>
+                <h3 className="text-xs font-bold uppercase text-slate-700">Verified Buyer Money Transfers ({buyerPayments.length})</h3>
+                <p className="text-[11px] text-slate-500">Buyer transfers do NOT automatically reduce Farmer Credit until Phase 6 formal settlement posting.</p>
+              </div>
+              <Link to={`/erp/buyer-payments?cultureId=${id}`} className="text-xs font-semibold text-blue-700 hover:underline">
+                View in Buyer Payments →
+              </Link>
+            </div>
+            {buyerPayments.length === 0 ? (
+              <p className="text-xs text-slate-500 p-5 text-center">No buyer payment transfers linked to harvests in this culture yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left erp-table text-xs">
+                  <thead>
+                    <tr>
+                      <th>Payment Ref</th>
+                      <th>Date</th>
+                      <th>Payer Buyer</th>
+                      <th>Channel &amp; Method</th>
+                      <th>Ref / Cheque</th>
+                      <th className="text-right">Amount</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {buyerPayments.map((bp: any) => (
+                      <tr key={bp._id}>
+                        <td className="font-mono font-bold text-blue-900">{bp.paymentReference}</td>
+                        <td>{formatDateDMY(bp.paymentDate)}</td>
+                        <td>{bp.payerName}</td>
+                        <td>{bp.receivingParty === 'FARMER' ? 'Direct to Farmer' : 'To Kakatiya'} · {bp.method}</td>
+                        <td className="font-mono">{bp.utrReference || bp.chequeNumber || '—'}</td>
+                        <td className="text-right font-bold">{formatINRFromPair(bp.amountPaise)}</td>
+                        <td><ErpStatusBadge status={bp.verificationStatus} tone={bp.verificationStatus === 'REVERSED' ? 'red' : undefined} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}

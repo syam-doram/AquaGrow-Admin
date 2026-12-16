@@ -610,6 +610,53 @@ export const shopErpApi = {
   getBuyer: (id: string) => erpGet<any>(`/shop/buyers/${id}`),
   getBuyerHarvests: (id: string, limit = 200) =>
     erpGet<any>(`/shop/buyers/${id}/harvests${buildQs({ limit })}`),
+  getBuyerPaymentSummary: (id: string) =>
+    erpGet<any>(`/shop/buyers/${id}/payments`),
+  getBuyerPaymentsDashboard: () =>
+    erpGet<any>('/shop/buyer-payments/dashboard'),
+  listBuyerPaymentReceivables: (params?: {
+    q?: string;
+    buyerId?: string;
+    farmerId?: string;
+    cultureId?: string;
+    harvestReference?: string;
+    paymentStatus?: string;
+    overdueOnly?: boolean;
+    arrangement?: string;
+  }) => erpGet<any>(`/shop/buyer-payments/receivables${buildQs(params)}`),
+  listBuyerPayments: (params?: {
+    q?: string;
+    buyerId?: string;
+    farmerId?: string;
+    cultureId?: string;
+    harvestReference?: string;
+    from?: string;
+    to?: string;
+    method?: string;
+    receivingParty?: string;
+    verificationStatus?: string;
+    hasUnallocated?: boolean;
+    page?: number;
+    limit?: number;
+  }) => erpGet<any>(`/shop/buyer-payments${buildQs(params)}`),
+  getBuyerPaymentDetail: (id: string) =>
+    erpGet<any>(`/shop/buyer-payments/${id}`),
+  recordBuyerPayment: (body: Record<string, any>, idempotencyKey?: string) =>
+    erpMutate<any>('/shop/buyer-payments', 'POST', body, idempotencyKey),
+  updateBuyerPaymentChequeStatus: (
+    id: string,
+    body: { chequeClearanceStatus: 'PENDING_CLEARANCE' | 'CLEARED' | 'BOUNCED'; chequeClearedAt?: string; chequeBounceReason?: string }
+  ) => erpMutate<any>(`/shop/buyer-payments/${id}/cheque-status`, 'PUT', body),
+  verifyBuyerPayment: (
+    id: string,
+    body: { proofEvidence?: Record<string, any>; allocations?: any[]; verificationNotes?: string }
+  ) => erpMutate<any>(`/shop/buyer-payments/${id}/verify`, 'POST', body),
+  allocateBuyerPayment: (id: string, body: { allocations: any[]; notes?: string }) =>
+    erpMutate<any>(`/shop/buyer-payments/${id}/allocate`, 'POST', body),
+  rejectBuyerPayment: (id: string, body: { reason: string }) =>
+    erpMutate<any>(`/shop/buyer-payments/${id}/reject`, 'POST', body),
+  reverseBuyerPayment: (id: string, body: { reason: string }) =>
+    erpMutate<any>(`/shop/buyer-payments/${id}/reverse`, 'POST', body),
   getBuyerAuditHistory: (id: string, limit = 100) =>
     erpGet<any>(`/shop/buyers/${id}/audit-history${buildQs({ limit })}`),
   createBuyer: (body: Record<string, any>, idempotencyKey?: string) =>
