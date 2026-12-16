@@ -468,10 +468,25 @@ export const ErpBuyerDetailPage: React.FC = () => {
                       </td>
                       <td className="text-xs text-right font-semibold">
                         {formatIndianNumber(h.acceptedWeightKg ?? h.weightKg ?? h.expectedWeightKg ?? 0)}
+                        {h.isMultiBuyerHarvest && (
+                          <div className="text-[10px] font-normal text-indigo-700" data-testid="buyer-slice-share-badge">
+                            Share of {h.buyerCountInHarvest}-Buyer Harvest ({formatIndianNumber(h.fullHarvestWeightKg ?? 0)} kg total)
+                          </div>
+                        )}
                       </td>
                       <td className="text-xs text-right font-mono">{formatINRFromPair(h.ratePerKgPaise, h.ratePerKg)}</td>
                       <td className="text-xs text-right font-bold text-slate-900">
-                        {formatINRFromPair(h.grossValuePaise, h.grossValue)}
+                        <div>{formatINRFromPair(h.grossValuePaise, h.grossValue)}</div>
+                        {isFinancial && !h.commissionRestricted && Number(h.buyerCommissionPaise ?? 0) > 0 && (
+                          <div className="text-[10px] font-normal text-blue-800">
+                            Oblig: {formatINRFromPair(h.totalBuyerObligationPaise ?? h.grossValuePaise)} (Incl. {formatINRFromPair(h.buyerCommissionPaise)} Comm)
+                          </div>
+                        )}
+                        {h.isMultiBuyerHarvest && h.fullHarvestGrossValuePaise != null && (
+                          <div className="text-[10px] font-normal text-slate-500">
+                            Full Harvest: {formatINRFromPair(h.fullHarvestGrossValuePaise)}
+                          </div>
+                        )}
                         {h.isEstimated && (
                           <div className="text-[10px] font-normal text-amber-700">Estimated</div>
                         )}

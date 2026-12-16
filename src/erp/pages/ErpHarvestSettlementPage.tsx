@@ -28,6 +28,7 @@ import {
   ErpSuccessBanner,
 } from '../components/ErpUi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
+import { HarvestAllocationBreakdown } from '../components/HarvestAllocationBreakdown';
 import { shopErpApi } from '../services/shopErpApi';
 import {
   computeHarvestSettlementPreview,
@@ -99,6 +100,19 @@ export const ErpHarvestSettlementPage: React.FC = () => {
   const [opsApprovalNotes, setOpsApprovalNotes] = useState('');
   const [opsProposedRecovery, setOpsProposedRecovery] = useState('');
   const [opsReassignId, setOpsReassignId] = useState('');
+  const [opsBuyerEdits, setOpsBuyerEdits] = useState<
+    Array<{
+      allocationId: string;
+      label: string;
+      paymentArrangement: string;
+      commissionPercent: string;
+      defaultCommissionPercent?: number;
+      commissionApplicable: boolean;
+      commissionWaived: boolean;
+      commissionOverrideReason: string;
+      proposedCreditRecovery: string;
+    }>
+  >([]);
   const [postCorrForm, setPostCorrForm] = useState<{
     actualHarvestDate: string;
     harvestLocation: string;
@@ -671,6 +685,28 @@ export const ErpHarvestSettlementPage: React.FC = () => {
   }, [opsItems, tab, opsStatusFilter]);
 
   const openOpsReviewModal = async (row: any, initialMode: 'none' | 'approve' | 'correct' | 'cancel' | 'post_corr' = 'none') => {
+    const hydrateOpsBuyerEdits = (h: any) => {
+      const allocs: any[] = Array.isArray(h?.buyerAllocations) ? h.buyerAllocations : [];
+      setOpsBuyerEdits(
+        allocs.map((a: any, idx: number) => ({
+          allocationId: a.allocationId || `BAL-${idx + 1}`,
+          label: `${a.buyerCodeSnapshot || a.buyerId?.buyerCode || a.allocationId || `Buyer ${idx + 1}`} — ${a.buyerName || a.externalBuyerName || 'Buyer'}`,
+          paymentArrangement: a.paymentArrangement || (a.harvestArrangementType === 'FARMER_ARRANGED' ? 'DIRECT_TO_FARMER' : 'FULL_VIA_KAKATIYA'),
+          commissionPercent:
+            a.appliedCommissionPercent != null
+              ? String(a.appliedCommissionPercent)
+              : a.defaultCommissionPercentSnapshot != null
+                ? String(a.defaultCommissionPercentSnapshot)
+                : '0',
+          defaultCommissionPercent: a.defaultCommissionPercentSnapshot,
+          commissionApplicable: Boolean(a.commissionApplicable || Number(a.appliedCommissionPercent ?? 0) > 0),
+          commissionWaived: Boolean(a.commissionWaived),
+          commissionOverrideReason: a.commissionOverrideReason || '',
+          proposedCreditRecovery: a.proposedCreditRecoveryPaise != null ? String(Math.round(a.proposedCreditRecoveryPaise / 100)) : '0',
+        }))
+      );
+    };
+
     setOpsReviewTarget(row);
     setOpsActionMode(initialMode);
     setOpsActionReason('');
@@ -679,6 +715,7 @@ export const ErpHarvestSettlementPage: React.FC = () => {
       row.proposedCreditRecoveryPaise != null ? String(Math.round(row.proposedCreditRecoveryPaise / 100)) : ''
     );
     setOpsReassignId(row.assignedStaffId || '');
+    hydrateOpsBuyerEdits(row);
     setPostCorrForm({
       actualHarvestDate: row.actualHarvestDate ? String(row.actualHarvestDate).slice(0, 10) : getIstDateKey(),
       harvestLocation: row.harvestLocation || '',
@@ -709,7 +746,9 @@ export const ErpHarvestSettlementPage: React.FC = () => {
       try {
         const detail = await shopErpApi.getOperationalHarvest(lookupId);
         if (detail?.harvest) {
-          setOpsReviewTarget({ ...row, ...detail.harvest, settlementSnapshot: detail.settlement || null });
+          const mergedTarget = { ...row, ...detail.harvest, settlementSnapshot: detail.settlement || null };
+          setOpsReviewTarget(mergedTarget);
+          hydrateOpsBuyerEdits(mergedTarget);
         }
       } catch {
         // retain list row snapshot cleanly
@@ -749,9 +788,34 @@ export const ErpHarvestSettlementPage: React.FC = () => {
     try {
       const targetId = String(opsReviewTarget.harvestDraftId || opsReviewTarget._id);
       const rec = opsProposedRecovery.trim() ? Number(opsProposedRecovery) : undefined;
+      const existingAllocs: any[] = Array.isArray(opsReviewTarget.buyerAllocations) ? opsReviewTarget.buyerAllocations : [];
+      const buyerAllocsPayload =
+        isFinancial && !opsReviewTarget.commissionRestricted && existingAllocs.length > 0 && opsBuyerEdits.length > 0
+          ? existingAllocs.map((orig: any) => {
+              const ed = opsBuyerEdits.find((x) => x.allocationId === orig.allocationId);
+              if (!ed) return orig;
+              const pct = Math.max(0, Number(ed.commissionPercent || 0));
+              const recAmt = Math.max(0, Number(ed.proposedCreditRecovery || 0));
+              return {
+                ...orig,
+                paymentArrangement: ed.paymentArrangement,
+                commissionApplicable: !ed.commissionWaived && pct > 0,
+                commissionWaived: ed.commissionWaived,
+                appliedCommissionPercent: ed.commissionWaived ? 0 : pct,
+                ...(ed.commissionOverrideReason.trim() ? { commissionOverrideReason: ed.commissionOverrideReason.trim() } : {}),
+                proposedCreditRecovery: recAmt,
+                proposedCreditRecoveryPaise: Math.round(recAmt * 100),
+              };
+            })
+          : undefined;
+
       const res = await shopErpApi.approveOperationalHarvest(targetId, {
         approvalNotes: opsApprovalNotes.trim() || undefined,
-        ...(rec != null && Number.isFinite(rec) && rec >= 0 ? { proposedCreditRecovery: rec } : {}),
+        ...(buyerAllocsPayload
+          ? { buyerAllocations: buyerAllocsPayload }
+          : rec != null && Number.isFinite(rec) && rec >= 0
+            ? { proposedCreditRecovery: rec }
+            : {}),
       });
       setSuccess(
         `Operationally approved ${res.harvest?.harvestReference || opsReviewTarget.harvestReference}. Linked draft settlement ${res.settlement?.settlementNumber || ''} created without posting ledger or payment entries.`
@@ -818,6 +882,7 @@ export const ErpHarvestSettlementPage: React.FC = () => {
     setError(null);
     try {
       const targetId = String(opsReviewTarget.harvestDraftId || opsReviewTarget._id);
+      const isMultiBuyer = Array.isArray(opsReviewTarget.buyerAllocations) && opsReviewTarget.buyerAllocations.length > 1;
       const validLines = postCorrForm.countLines
         .filter((l) => Number(l.countPerKg) > 0 && Number(l.weightKg) > 0)
         .map((l) => ({
@@ -831,13 +896,17 @@ export const ErpHarvestSettlementPage: React.FC = () => {
         actualHarvestDate: postCorrForm.actualHarvestDate || undefined,
         harvestLocation: postCorrForm.harvestLocation.trim() || undefined,
         completionNotes: postCorrForm.completionNotes.trim() || undefined,
-        countLines: validLines,
-        vehicleDetails: {
-          vehicleNumber: postCorrForm.vehicleNumber.trim() || undefined,
-          driverName: postCorrForm.driverName.trim() || undefined,
-          driverPhone: postCorrForm.driverPhone.trim() || undefined,
-          deliveryDestination: postCorrForm.deliveryDestination.trim() || undefined,
-        },
+        ...(!isMultiBuyer
+          ? {
+              countLines: validLines,
+              vehicleDetails: {
+                vehicleNumber: postCorrForm.vehicleNumber.trim() || undefined,
+                driverName: postCorrForm.driverName.trim() || undefined,
+                driverPhone: postCorrForm.driverPhone.trim() || undefined,
+                deliveryDestination: postCorrForm.deliveryDestination.trim() || undefined,
+              },
+            }
+          : {}),
       });
       setSuccess(`Post-approval correction audited & applied on ${res.harvest?.harvestReference || opsReviewTarget.harvestReference}.`);
       setOpsReviewTarget(null);
@@ -1133,10 +1202,14 @@ export const ErpHarvestSettlementPage: React.FC = () => {
                       </td>
                       <td className="text-xs">
                         <div className="text-[10px] font-semibold text-slate-500">
-                          {formatArrangementLabel(op.harvestArrangementType)}
+                          {Array.isArray(op.buyerAllocations) && op.buyerAllocations.length > 1
+                            ? `${op.buyerAllocations.length} Buyers · ${op.vehicleAllocations?.length || op.vehicleCount || 0} Vehicles`
+                            : formatArrangementLabel(op.harvestArrangementType)}
                         </div>
                         <div className="font-semibold text-slate-900">
-                          {op.buyerName || op.externalBuyerName || 'Pending Buyer'}
+                          {Array.isArray(op.buyerAllocations) && op.buyerAllocations.length > 1
+                            ? op.buyerAllocations.map((a: any) => a.buyerName || a.externalBuyerName).filter(Boolean).join(', ')
+                            : op.buyerName || op.externalBuyerName || 'Pending Buyer'}
                         </div>
                       </td>
                       <td className="text-xs text-right">
@@ -1232,7 +1305,7 @@ export const ErpHarvestSettlementPage: React.FC = () => {
                         <div className="text-[11px] font-mono text-slate-600">{s.cultureId?.cultureId || 'Historical (No Cycle)'}</div>
                       </td>
                       <td className="text-xs">
-                        <div className="mb-0.5">
+                        <div className="mb-0.5 flex flex-wrap gap-1">
                           <span
                             className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                               s.harvestArrangementType === 'FARMER_ARRANGED'
@@ -1240,10 +1313,16 @@ export const ErpHarvestSettlementPage: React.FC = () => {
                                 : 'bg-blue-100 text-blue-900'
                             }`}
                           >
-                            {formatArrangementLabel(s.harvestArrangementType)}
+                            {Array.isArray(s.buyerAllocations) && s.buyerAllocations.length > 1
+                              ? `${s.buyerAllocations.length} Buyers · ${s.vehicleAllocations?.length || 0} Vehicles`
+                              : formatArrangementLabel(s.harvestArrangementType)}
                           </span>
                         </div>
-                        {linkedBuyerId ? (
+                        {Array.isArray(s.buyerAllocations) && s.buyerAllocations.length > 1 ? (
+                          <div className="font-semibold text-slate-900">
+                            {s.buyerAllocations.map((a: any) => a.buyerName || a.externalBuyerName).filter(Boolean).join(', ')}
+                          </div>
+                        ) : linkedBuyerId ? (
                           <div>
                             {canViewBuyers ? (
                               <Link
@@ -1285,9 +1364,9 @@ export const ErpHarvestSettlementPage: React.FC = () => {
                         <div className="text-[11px] text-slate-500">{formatINRFromPair(s.ratePerKgPaise, s.ratePerKg)}/kg</div>
                         {isFinancial && !s.commissionRestricted && (
                           <div className="text-[10px] text-blue-800">
-                            Oblig: {formatINRFromPair(s.totalBuyerObligationPaise ?? s.grossValuePaise)}
+                            Oblig: {formatINRFromPair(s.combinedBuyerObligationPaise ?? s.totalBuyerObligationPaise ?? s.grossValuePaise)}
                             {Number(s.buyerCommissionPaise ?? s.commissionAmountPaise ?? 0) > 0
-                              ? ` (+${s.appliedCommissionPercent ?? s.commissionPercent}% Comm)`
+                              ? ` (+${formatINRFromPair(s.buyerCommissionPaise ?? s.commissionAmountPaise)} Comm)`
                               : ' (0% Comm)'}
                           </div>
                         )}
@@ -2089,7 +2168,7 @@ export const ErpHarvestSettlementPage: React.FC = () => {
                 <div className="flex flex-wrap gap-4">
                   <span>Commission Applicable: <strong>{detailModal.commissionApplicable ? 'Yes' : 'No (0%)'}</strong></span>
                   <span>Applied Commission: <strong>{detailModal.appliedCommissionPercent ?? detailModal.commissionPercent ?? 0}%</strong> ({formatINRFromPair(detailModal.buyerCommissionPaise ?? detailModal.commissionAmountPaise)})</span>
-                  <span>Total Buyer Obligation: <strong>{formatINRFromPair(detailModal.totalBuyerObligationPaise ?? detailModal.grossValuePaise)}</strong></span>
+                  <span>Combined Buyer Obligation: <strong>{formatINRFromPair(detailModal.combinedBuyerObligationPaise ?? detailModal.totalBuyerObligationPaise ?? detailModal.grossValuePaise)}</strong></span>
                   <span>Expected Buyer → Kakatiya: <strong>{formatINRFromPair(detailModal.expectedBuyerPaymentToKakatiyaPaise)}</strong></span>
                 </div>
                 {detailModal.commissionOverridden && (
@@ -2099,6 +2178,13 @@ export const ErpHarvestSettlementPage: React.FC = () => {
                 )}
               </div>
             )}
+
+            <HarvestAllocationBreakdown
+              harvest={detailModal}
+              isFinancial={isFinancial}
+              canViewBuyers={canViewBuyers}
+              compact
+            />
 
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
               <button type="button" onClick={() => setDetailModal(null)} className="erp-btn-secondary">Close</button>
@@ -2245,8 +2331,8 @@ export const ErpHarvestSettlementPage: React.FC = () => {
                       <span>+{formatINRFromPair(statementDoc.financialSeparation?.buyerCommissionPaise ?? statementDoc.deductions?.commissionAmountPaise)}</span>
                     </div>
                     <div className="flex justify-between font-semibold text-blue-950">
-                      <span>Total Buyer Obligation:</span>
-                      <span>{formatINRFromPair(statementDoc.financialSeparation?.totalBuyerObligationPaise ?? statementDoc.produce?.grossValuePaise)}</span>
+                      <span>Combined Buyer Obligation:</span>
+                      <span>{formatINRFromPair(statementDoc.financialSeparation?.combinedBuyerObligationPaise ?? statementDoc.financialSeparation?.totalBuyerObligationPaise ?? statementDoc.produce?.grossValuePaise)}</span>
                     </div>
                     <div className="flex justify-between">
                       <span>Expected Buyer → Kakatiya:</span>
@@ -2267,6 +2353,31 @@ export const ErpHarvestSettlementPage: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {Array.isArray(statementDoc.buyerAllocations) && statementDoc.buyerAllocations.length > 0 && (
+              <div className="pt-2">
+                <HarvestAllocationBreakdown
+                  harvest={{
+                    buyerAllocations: statementDoc.buyerAllocations,
+                    vehicleAllocations: statementDoc.vehicleAllocations,
+                    weightReconciliation: statementDoc.weightReconciliation,
+                    expenseBreakdown: statementDoc.expenseBreakdown,
+                    operationalExpenses: statementDoc.operationalExpenses,
+                    commissionRestricted: statementDoc.financialSeparation?.commissionRestricted,
+                    grossValuePaise: statementDoc.produce?.grossValuePaise,
+                    buyerCommissionPaise: statementDoc.financialSeparation?.buyerCommissionPaise,
+                    combinedBuyerObligationPaise: statementDoc.financialSeparation?.combinedBuyerObligationPaise,
+                    kakatiyaEarningsPaise: statementDoc.financialSeparation?.kakatiyaEarningsPaise,
+                    proposedCreditRecoveryPaise: statementDoc.financialSeparation?.proposedCreditRecoveryPaise,
+                    expectedBuyerPaymentToKakatiyaPaise: statementDoc.financialSeparation?.expectedBuyerPaymentToKakatiyaPaise,
+                    expectedBuyerPaymentToFarmerPaise: statementDoc.financialSeparation?.expectedBuyerPaymentToFarmerPaise,
+                    expectedKakatiyaPayoutToFarmerPaise: statementDoc.financialSeparation?.expectedKakatiyaPayoutToFarmerPaise,
+                  }}
+                  isFinancial={isFinancial}
+                  compact
+                />
+              </div>
+            )}
           </ErpPrintLetterhead>
         )}
       </ErpModal>
@@ -2353,87 +2464,30 @@ export const ErpHarvestSettlementPage: React.FC = () => {
               )}
             </div>
 
-            {/* Count-wise Table */}
-            <div className="border border-slate-200 rounded-lg overflow-hidden">
-              <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex justify-between items-center font-bold text-slate-700">
-                <span>Count-Wise Accepted Weights &amp; Rates (Paise-Exact Server Computation)</span>
-                <span className="text-blue-950">
-                  Total: {formatIndianNumber(opsReviewTarget.acceptedWeightKg ?? opsReviewTarget.weightKg ?? 0)} kg · Gross:{' '}
-                  {formatINRFromPair(opsReviewTarget.grossValuePaise, opsReviewTarget.grossValue)}
-                </span>
-              </div>
-              <table className="w-full text-left erp-table">
-                <thead>
-                  <tr>
-                    <th>Count (/kg)</th>
-                    <th className="text-right">Accepted Weight (kg)</th>
-                    <th className="text-right">Rate (/kg)</th>
-                    <th className="text-right">Line Gross</th>
-                    <th>Notes</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {Array.isArray(opsReviewTarget.countLines) && opsReviewTarget.countLines.length > 0 ? (
-                    opsReviewTarget.countLines.map((cl: any, idx: number) => (
-                      <tr key={idx}>
-                        <td className="font-mono font-bold">{cl.countPerKg}/kg</td>
-                        <td className="text-right">{formatIndianNumber(cl.acceptedWeightKg ?? cl.weightKg ?? 0)} kg</td>
-                        <td className="text-right font-mono">{formatINRFromPair(cl.ratePerKgPaise, cl.ratePerKg)}</td>
-                        <td className="text-right font-bold">{formatINRFromPair(cl.lineValuePaise ?? cl.lineGrossValuePaise, cl.lineValue ?? cl.lineGrossValue)}</td>
-                        <td>{cl.notes || '—'}</td>
-                      </tr>
-                    ))
-                  ) : (
-                    <tr>
-                      <td className="font-mono">{opsReviewTarget.countPerKg ?? '—'}</td>
-                      <td className="text-right">{formatIndianNumber(opsReviewTarget.acceptedWeightKg ?? opsReviewTarget.weightKg ?? 0)} kg</td>
-                      <td className="text-right font-mono">{formatINRFromPair(opsReviewTarget.ratePerKgPaise, opsReviewTarget.ratePerKg)}</td>
-                      <td className="text-right font-bold">{formatINRFromPair(opsReviewTarget.grossValuePaise, opsReviewTarget.grossValue)}</td>
-                      <td>—</td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+            {/* Multi-Buyer, Count-wise, Vehicle Reconciliation & Expenses */}
+            <HarvestAllocationBreakdown
+              harvest={opsReviewTarget}
+              isFinancial={isFinancial}
+              canViewBuyers={canViewBuyers}
+            />
 
-            {/* Vehicle, Documents & Operational Expenses */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div className="p-3 rounded-lg border border-slate-200 bg-white space-y-1">
-                <p className="font-bold uppercase text-slate-600">Vehicle &amp; Dispatch Details</p>
-                <p>Vehicle No: <strong className="font-mono">{opsReviewTarget.vehicleDetails?.vehicleNumber || '—'}</strong></p>
-                <p>Driver: <strong>{opsReviewTarget.vehicleDetails?.driverName || '—'}</strong> {opsReviewTarget.vehicleDetails?.driverPhone ? `(${opsReviewTarget.vehicleDetails.driverPhone})` : ''}</p>
-                <p>Destination: <strong>{opsReviewTarget.vehicleDetails?.deliveryDestination || '—'}</strong></p>
-              </div>
-              <div className="p-3 rounded-lg border border-slate-200 bg-white space-y-1">
-                <p className="font-bold uppercase text-slate-600">Weight Slips &amp; Documents</p>
-                {Array.isArray(opsReviewTarget.supportingDocuments) && opsReviewTarget.supportingDocuments.length > 0 ? (
-                  opsReviewTarget.supportingDocuments.map((doc: any, i: number) => (
-                    <div key={i} className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1">
-                      <span>{doc.title || doc.label || doc.docType}{doc.referenceNumber ? ` (${doc.referenceNumber})` : ''}</span>
-                      {(doc.fileUrl || doc.url) ? (
-                        <a href={doc.fileUrl || doc.url} target="_blank" rel="noreferrer" className="text-blue-700 underline truncate max-w-[140px]">Open</a>
-                      ) : (
-                        <span className="text-slate-400">Ref Only</span>
-                      )}
-                    </div>
-                  ))
-                ) : (
-                  <p className="text-slate-500">No supporting documents attached.</p>
-                )}
-              </div>
-              <div className="p-3 rounded-lg border border-slate-200 bg-white space-y-1">
-                <p className="font-bold uppercase text-slate-600">Operational Expenses</p>
-                {Array.isArray(opsReviewTarget.operationalExpenses) && opsReviewTarget.operationalExpenses.length > 0 ? (
-                  opsReviewTarget.operationalExpenses.map((ex: any, i: number) => (
-                    <div key={i} className="flex justify-between">
-                      <span>{ex.description} ({ex.responsibleParty || ex.category})</span>
-                      <strong>{formatINRFromPair(ex.amountPaise, ex.amount)}</strong>
-                    </div>
-                  ))
-                ) : (
-                  <p className="text-slate-500">No operational expenses recorded.</p>
-                )}
-              </div>
+            {/* Supporting Weight Slips & Documents */}
+            <div className="p-3 rounded-lg border border-slate-200 bg-white space-y-1">
+              <p className="font-bold uppercase text-slate-600">Weight Slips &amp; Documents</p>
+              {Array.isArray(opsReviewTarget.supportingDocuments) && opsReviewTarget.supportingDocuments.length > 0 ? (
+                opsReviewTarget.supportingDocuments.map((doc: any, i: number) => (
+                  <div key={i} className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1">
+                    <span>{doc.title || doc.label || doc.docType}{doc.referenceNumber ? ` (${doc.referenceNumber})` : ''}</span>
+                    {(doc.fileUrl || doc.url) ? (
+                      <a href={doc.fileUrl || doc.url} target="_blank" rel="noreferrer" className="text-blue-700 underline truncate max-w-[140px]">Open</a>
+                    ) : (
+                      <span className="text-slate-400">Ref Only</span>
+                    )}
+                  </div>
+                ))
+              ) : (
+                <p className="text-slate-500">No supporting documents attached.</p>
+              )}
             </div>
 
             {opsReviewTarget.completionNotes && (
@@ -2533,28 +2587,103 @@ export const ErpHarvestSettlementPage: React.FC = () => {
                 <div className="p-2 rounded bg-white border border-emerald-200 text-emerald-950 font-medium">
                   Operational approval validates count-wise weights, buyer details, and vehicle documents and creates a linked 1:1 <strong>DRAFT</strong> settlement (<span className="font-mono">settlementPaymentStatus: pending</span>). Farmer credit &amp; buyer ledgers remain untouched until verified financial settlement.
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold mb-1">Proposed Credit Recovery ₹ (Optional, Unposted)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="1"
-                      value={opsProposedRecovery}
-                      onChange={(e) => setOpsProposedRecovery(e.target.value)}
-                      className="erp-input"
-                    />
+                {isFinancial && !opsReviewTarget.commissionRestricted && opsBuyerEdits.length > 0 ? (
+                  <div className="space-y-2">
+                    <p className="font-bold text-emerald-950 text-[11px] uppercase">Per-Buyer Commission Agreement &amp; Unposted Recovery Terms (Finance Only)</p>
+                    {opsBuyerEdits.map((ed, idx) => (
+                      <div key={ed.allocationId} className="p-2.5 rounded border border-emerald-200 bg-white grid grid-cols-1 sm:grid-cols-5 gap-2 items-end">
+                        <div className="sm:col-span-5 font-semibold text-slate-900">{ed.label}</div>
+                        <div>
+                          <label className="block text-[10px] text-slate-500 mb-0.5">Payment Mode</label>
+                          <select
+                            value={ed.paymentArrangement}
+                            onChange={(ev) => setOpsBuyerEdits((ls) => ls.map((x, i) => (i === idx ? { ...x, paymentArrangement: ev.target.value } : x)))}
+                            className="erp-input text-xs py-1"
+                          >
+                            <option value="FULL_VIA_KAKATIYA">Full Via Kakatiya</option>
+                            <option value="CREDIT_RECOVERY_ONLY">Credit Recovery Only</option>
+                            <option value="DIRECT_TO_FARMER">Direct To Farmer</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-500 mb-0.5">Commission % (Buyer-Paid)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            disabled={ed.commissionWaived}
+                            value={ed.commissionWaived ? '0' : ed.commissionPercent}
+                            onChange={(ev) => setOpsBuyerEdits((ls) => ls.map((x, i) => (i === idx ? { ...x, commissionPercent: ev.target.value } : x)))}
+                            className="erp-input text-xs py-1"
+                          />
+                        </div>
+                        <div>
+                          <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 py-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={ed.commissionWaived}
+                              onChange={(ev) => setOpsBuyerEdits((ls) => ls.map((x, i) => (i === idx ? { ...x, commissionWaived: ev.target.checked } : x)))}
+                            />
+                            Waive Commission
+                          </label>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-500 mb-0.5">Proposed Recovery (₹)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            data-testid={`ops-buyer-recovery-${idx}`}
+                            value={ed.proposedCreditRecovery}
+                            onChange={(ev) => setOpsBuyerEdits((ls) => ls.map((x, i) => (i === idx ? { ...x, proposedCreditRecovery: ev.target.value } : x)))}
+                            className="erp-input text-xs py-1"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-500 mb-0.5">Override / Waiver Reason</label>
+                          <input
+                            value={ed.commissionOverrideReason}
+                            onChange={(ev) => setOpsBuyerEdits((ls) => ls.map((x, i) => (i === idx ? { ...x, commissionOverrideReason: ev.target.value } : x)))}
+                            placeholder="If changed from default"
+                            className="erp-input text-xs py-1"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                    <div>
+                      <label className="block font-semibold mb-1">Approval Remarks (Optional)</label>
+                      <input
+                        value={opsApprovalNotes}
+                        onChange={(e) => setOpsApprovalNotes(e.target.value)}
+                        placeholder="Verified slips & buyer weights"
+                        className="erp-input"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block font-semibold mb-1">Approval Remarks (Optional)</label>
-                    <input
-                      value={opsApprovalNotes}
-                      onChange={(e) => setOpsApprovalNotes(e.target.value)}
-                      placeholder="Verified slips & buyer weights"
-                      className="erp-input"
-                    />
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold mb-1">Proposed Credit Recovery ₹ (Optional, Unposted)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        value={opsProposedRecovery}
+                        onChange={(e) => setOpsProposedRecovery(e.target.value)}
+                        className="erp-input"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">Approval Remarks (Optional)</label>
+                      <input
+                        value={opsApprovalNotes}
+                        onChange={(e) => setOpsApprovalNotes(e.target.value)}
+                        placeholder="Verified slips & buyer weights"
+                        className="erp-input"
+                      />
+                    </div>
                   </div>
-                </div>
+                )}
                 <div className="flex justify-end gap-2">
                   <button type="button" onClick={() => setOpsActionMode('none')} className="erp-btn-secondary">Back</button>
                   <button type="submit" disabled={saving} data-testid="ops-confirm-approve-btn" className="erp-btn-primary bg-emerald-700 border-emerald-700 hover:bg-emerald-800">
@@ -2596,39 +2725,53 @@ export const ErpHarvestSettlementPage: React.FC = () => {
                     <input type="date" value={postCorrForm.actualHarvestDate} onChange={(e) => setPostCorrForm((f) => ({ ...f, actualHarvestDate: e.target.value }))} className="erp-input" />
                   </div>
                   <div>
-                    <label className="block font-semibold mb-1">Vehicle Number</label>
-                    <input value={postCorrForm.vehicleNumber} onChange={(e) => setPostCorrForm((f) => ({ ...f, vehicleNumber: e.target.value }))} className="erp-input" />
+                    <label className="block font-semibold mb-1">Harvest Location</label>
+                    <input value={postCorrForm.harvestLocation} onChange={(e) => setPostCorrForm((f) => ({ ...f, harvestLocation: e.target.value }))} className="erp-input" />
                   </div>
                   <div>
-                    <label className="block font-semibold mb-1">Delivery Destination</label>
-                    <input value={postCorrForm.deliveryDestination} onChange={(e) => setPostCorrForm((f) => ({ ...f, deliveryDestination: e.target.value }))} className="erp-input" />
+                    <label className="block font-semibold mb-1">Completion Notes</label>
+                    <input value={postCorrForm.completionNotes} onChange={(e) => setPostCorrForm((f) => ({ ...f, completionNotes: e.target.value }))} className="erp-input" />
                   </div>
                 </div>
-                <div className="space-y-1.5">
-                  <div className="flex justify-between items-center">
-                    <span className="font-semibold">Count-Wise Lines</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPostCorrForm((f) => ({
-                          ...f,
-                          countLines: [...f.countLines, { countPerKg: '', weightKg: '', ratePerKg: '', notes: '' }],
-                        }))
-                      }
-                      className="erp-btn-secondary py-0.5 px-2 text-xs"
-                    >
-                      + Add Count Row
-                    </button>
-                  </div>
-                  {postCorrForm.countLines.map((cl, idx) => (
-                    <div key={idx} className="grid grid-cols-4 gap-2">
-                      <input type="number" step="0.1" min="0.1" placeholder="Count/kg" value={cl.countPerKg} onChange={(e) => setPostCorrForm((f) => ({ ...f, countLines: f.countLines.map((r, i) => i === idx ? { ...r, countPerKg: e.target.value } : r) }))} className="erp-input" />
-                      <input type="number" step="0.01" min="0.01" placeholder="Weight kg" value={cl.weightKg} onChange={(e) => setPostCorrForm((f) => ({ ...f, countLines: f.countLines.map((r, i) => i === idx ? { ...r, weightKg: e.target.value } : r) }))} className="erp-input" />
-                      <input type="number" step="0.01" min="0" placeholder="Rate ₹/kg" value={cl.ratePerKg} onChange={(e) => setPostCorrForm((f) => ({ ...f, countLines: f.countLines.map((r, i) => i === idx ? { ...r, ratePerKg: e.target.value } : r) }))} className="erp-input" />
-                      <input placeholder="Notes" value={cl.notes} onChange={(e) => setPostCorrForm((f) => ({ ...f, countLines: f.countLines.map((r, i) => i === idx ? { ...r, notes: e.target.value } : r) }))} className="erp-input" />
+                {!(Array.isArray(opsReviewTarget.buyerAllocations) && opsReviewTarget.buyerAllocations.length > 1) && (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label className="block font-semibold mb-1">Vehicle Number</label>
+                        <input value={postCorrForm.vehicleNumber} onChange={(e) => setPostCorrForm((f) => ({ ...f, vehicleNumber: e.target.value }))} className="erp-input" />
+                      </div>
+                      <div>
+                        <label className="block font-semibold mb-1">Delivery Destination</label>
+                        <input value={postCorrForm.deliveryDestination} onChange={(e) => setPostCorrForm((f) => ({ ...f, deliveryDestination: e.target.value }))} className="erp-input" />
+                      </div>
                     </div>
-                  ))}
-                </div>
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between items-center">
+                        <span className="font-semibold">Count-Wise Lines</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPostCorrForm((f) => ({
+                              ...f,
+                              countLines: [...f.countLines, { countPerKg: '', weightKg: '', ratePerKg: '', notes: '' }],
+                            }))
+                          }
+                          className="erp-btn-secondary py-0.5 px-2 text-xs"
+                        >
+                          + Add Count Row
+                        </button>
+                      </div>
+                      {postCorrForm.countLines.map((cl, idx) => (
+                        <div key={idx} className="grid grid-cols-4 gap-2">
+                          <input type="number" step="0.1" min="0.1" placeholder="Count/kg" value={cl.countPerKg} onChange={(e) => setPostCorrForm((f) => ({ ...f, countLines: f.countLines.map((r, i) => i === idx ? { ...r, countPerKg: e.target.value } : r) }))} className="erp-input" />
+                          <input type="number" step="0.01" min="0.01" placeholder="Weight kg" value={cl.weightKg} onChange={(e) => setPostCorrForm((f) => ({ ...f, countLines: f.countLines.map((r, i) => i === idx ? { ...r, weightKg: e.target.value } : r) }))} className="erp-input" />
+                          <input type="number" step="0.01" min="0" placeholder="Rate ₹/kg" value={cl.ratePerKg} onChange={(e) => setPostCorrForm((f) => ({ ...f, countLines: f.countLines.map((r, i) => i === idx ? { ...r, ratePerKg: e.target.value } : r) }))} className="erp-input" />
+                          <input placeholder="Notes" value={cl.notes} onChange={(e) => setPostCorrForm((f) => ({ ...f, countLines: f.countLines.map((r, i) => i === idx ? { ...r, notes: e.target.value } : r) }))} className="erp-input" />
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
                 <div>
                   <label className="block font-bold text-amber-950 mb-1">Mandatory Audit Correction Reason *</label>
                   <input required value={opsActionReason} onChange={(e) => setOpsActionReason(e.target.value)} placeholder="Reason for modifying an approved operational harvest..." className="erp-input" />

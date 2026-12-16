@@ -360,7 +360,20 @@ export const shopErpApi = {
     erpMutate<any>(`/harvests/operations/${id}/request-correction`, 'POST', { reason }),
   approveOperationalHarvest: (
     id: string,
-    body?: { approvalNotes?: string; proposedCreditRecovery?: number; paymentArrangement?: string }
+    body?: {
+      approvalNotes?: string;
+      proposedCreditRecovery?: number;
+      paymentArrangement?: string;
+      buyerAllocations?: Array<{
+        allocationId: string;
+        commissionApplicable?: boolean;
+        commissionWaived?: boolean;
+        appliedCommissionPercent?: number;
+        commissionOverrideReason?: string;
+        proposedCreditRecovery?: number;
+        paymentArrangement?: string;
+      }>;
+    }
   ) => erpMutate<any>(`/harvests/operations/${id}/approve`, 'POST', body || {}),
   postApprovalHarvestCorrection: (id: string, body: any) =>
     erpMutate<any>(`/harvests/operations/${id}/post-approval-correction`, 'POST', body),

@@ -19,6 +19,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
+import { HarvestAllocationBreakdown } from '../components/HarvestAllocationBreakdown';
 import { formatDateDMY, formatDateTimeIST, formatErpError, formatIndianNumber, formatINR, formatINRFromPair, getIstDateKey } from '../utils/formatters';
 import {
   ErpEmptyState,
@@ -65,6 +66,7 @@ export const ErpCultureDetailPage: React.FC = () => {
 
   // Printable Statement
   const [printOpen, setPrintOpen] = useState(false);
+  const [expandedHarvestId, setExpandedHarvestId] = useState<string | null>(null);
 
   const loadDetails = useCallback(async () => {
     if (!id) return;
@@ -541,17 +543,33 @@ export const ErpCultureDetailPage: React.FC = () => {
                       const ref = r.harvestReference || r.settlementNumber || 'Draft';
                       const opStatus = r.operationalStatus || r.status;
                       const countLines = Array.isArray(r.countLines) ? r.countLines : [];
+                      const allocs = Array.isArray(r.buyerAllocations) ? r.buyerAllocations : [];
+                      const vehicles = Array.isArray(r.vehicleAllocations) ? r.vehicleAllocations : [];
                       const wt = r.acceptedWeightKg ?? r.weightKg ?? r.expectedWeightKg ?? 0;
                       const isEst = r.isEstimated || ['CREATED', 'IN_PROGRESS'].includes(String(opStatus || ''));
+                      const rowKey = `${r.recordKind || 'rec'}-${r._id}`;
+                      const canExpand = allocs.length > 0 || vehicles.length > 0 || countLines.length > 0;
+                      const isExpanded = expandedHarvestId === rowKey;
                       return (
-                        <tr key={`${r.recordKind || 'rec'}-${r._id}`}>
+                        <React.Fragment key={rowKey}>
+                        <tr>
                           <td className="font-mono text-xs font-bold text-blue-900">
                             <div>{ref}</div>
-                            <div className="font-sans mt-0.5">
+                            <div className="font-sans mt-0.5 flex flex-wrap items-center gap-1">
                               <ErpStatusBadge
                                 status={r.settlementType === 'final' ? 'completed' : 'active'}
                                 label={r.settlementType === 'final' ? 'Final Harvest' : 'Parcel Harvest'}
                               />
+                              {canExpand && (
+                                <button
+                                  type="button"
+                                  data-testid={`culture-expand-harvest-${ref}`}
+                                  onClick={() => setExpandedHarvestId(isExpanded ? null : rowKey)}
+                                  className="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800 text-[10px] font-semibold hover:bg-blue-100"
+                                >
+                                  {isExpanded ? 'Hide' : 'Expand'}
+                                </button>
+                              )}
                             </div>
                           </td>
                           <td className="text-xs whitespace-nowrap">
@@ -562,11 +580,23 @@ export const ErpCultureDetailPage: React.FC = () => {
                           </td>
                           <td className="text-xs">
                             <div className="text-[10px] font-semibold text-slate-500">
-                              {r.harvestArrangementType === 'FARMER_ARRANGED' ? 'Farmer Arranged' : r.harvestArrangementType === 'KAKATIYA_ARRANGED' ? 'Kakatiya Arranged' : 'Standard'}
+                              {allocs.length > 1
+                                ? `${allocs.length} Buyers · ${vehicles.length || r.vehicleCount || 0} Vehicles`
+                                : r.harvestArrangementType === 'FARMER_ARRANGED'
+                                  ? 'Farmer Arranged'
+                                  : r.harvestArrangementType === 'KAKATIYA_ARRANGED'
+                                    ? 'Kakatiya Arranged'
+                                    : 'Standard'}
                             </div>
                             <div className="font-semibold">
-                              {r.buyerCodeSnapshot ? `${r.buyerCodeSnapshot} — ` : ''}
-                              {r.buyerName || r.externalBuyerName || 'Pending Buyer'}
+                              {allocs.length > 1
+                                ? allocs.map((a: any) => a.buyerName || a.externalBuyerName).filter(Boolean).join(', ')
+                                : (
+                                  <>
+                                    {r.buyerCodeSnapshot ? `${r.buyerCodeSnapshot} — ` : ''}
+                                    {r.buyerName || r.externalBuyerName || 'Pending Buyer'}
+                                  </>
+                                )}
                             </div>
                             {r.assignedStaffName && (
                               <div className="text-[10px] text-slate-500">Staff: {r.assignedStaffName}</div>
@@ -609,6 +639,14 @@ export const ErpCultureDetailPage: React.FC = () => {
                             </div>
                           </td>
                         </tr>
+                        {isExpanded && (
+                          <tr key={`${rowKey}-exp`}>
+                            <td colSpan={8} className="bg-slate-50/90 p-3">
+                              <HarvestAllocationBreakdown harvest={r} isFinancial={isFinancial} canViewBuyers compact />
+                            </td>
+                          </tr>
+                        )}
+                        </React.Fragment>
                       );
                     })}
                   </tbody>

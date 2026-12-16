@@ -745,4 +745,27 @@ test('Stage C, D & E operational harvest RBAC, manager delegation & Admin integr
 
   const farmerDetailSrc = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'erp', 'pages', 'ErpFarmerDetailPage.tsx'), 'utf8');
   assert.ok(farmerDetailSrc.includes('harvestData?.records'));
+  assert.ok(farmerDetailSrc.includes('HarvestAllocationBreakdown'));
+});
+
+test('Phase 3B multi-buyer, vehicle allocation, reconciliation and buyer slice integrations exist in Admin portal', () => {
+  const breakdownSrc = fs.readFileSync(
+    path.join(ADMIN_SRC_DIR, 'erp', 'components', 'HarvestAllocationBreakdown.tsx'),
+    'utf8'
+  );
+  assert.ok(breakdownSrc.includes('admin-weight-reconciliation'));
+  assert.ok(breakdownSrc.includes('admin-multi-buyer-financial-summary'));
+  assert.ok(breakdownSrc.includes('Combined Buyer Obligation'));
+  assert.ok(breakdownSrc.includes('Vehicle-Wise Dispatch Allocations'));
+  assert.ok(breakdownSrc.includes('isFinancial && !harvest.commissionRestricted'));
+
+  const harvestPageSrc = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'erp', 'pages', 'ErpHarvestSettlementPage.tsx'), 'utf8');
+  assert.ok(harvestPageSrc.includes('HarvestAllocationBreakdown'));
+  assert.ok(harvestPageSrc.includes('opsBuyerEdits'));
+
+  const cultureDetailSrc = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'erp', 'pages', 'ErpCultureDetailPage.tsx'), 'utf8');
+  assert.ok(cultureDetailSrc.includes('HarvestAllocationBreakdown'));
+
+  const buyerDetailSrc = fs.readFileSync(path.join(ADMIN_SRC_DIR, 'erp', 'pages', 'ErpBuyerDetailPage.tsx'), 'utf8');
+  assert.ok(buyerDetailSrc.includes('buyer-slice-share-badge'));
 });
