@@ -40,6 +40,7 @@ import {
   getIstDateKey,
   paiseToRupees,
 } from '../utils/formatters';
+import { SUPPLIER_PAYMENT_UPDATED_EVENT } from '../utils/supplierPaymentHelpers';
 import {
   ErpEmptyState,
   ErpErrorBanner,
@@ -146,6 +147,12 @@ export const ErpDashboardPage: React.FC = () => {
 
   useEffect(() => {
     loadDashboard();
+  }, [loadDashboard]);
+
+  useEffect(() => {
+    const onUpdated = () => { void loadDashboard(); };
+    window.addEventListener(SUPPLIER_PAYMENT_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(SUPPLIER_PAYMENT_UPDATED_EVENT, onUpdated);
   }, [loadDashboard]);
 
   const periodTotalSalesPaise = salesPeriods.reduce((s, r) => s + Number(r.grossSalesPaise || 0), 0);

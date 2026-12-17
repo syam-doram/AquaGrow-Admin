@@ -80,8 +80,8 @@ test('HTTP 401, 403, 409, and 422 error mapping returns clear operational messag
 });
 
 test('Canonical RBAC permission matrix separates financial and non-financial roles', () => {
-  // Canonical permission count includes 4 Phase 1 Buyer Master + 6 Stage C/E Harvest + 6 Phase 4 Buyer Payment permissions
-  assert.equal(ALL_ERP_PERMISSIONS.length, 56);
+  // Canonical permission count includes 4 Phase 1 Buyer Master + 6 Stage C/E Harvest + 6 Phase 4 Buyer Payment + 3 Phase 2 Supplier Payment permissions
+  assert.equal(ALL_ERP_PERMISSIONS.length, 59);
   assert.equal(normalizeRoleKey('admin'), 'super_admin');
 
   // Financial roles
@@ -280,7 +280,10 @@ test('Confidential financial redaction and workflow guards are wired across ERP 
   const farmerDetail = fs.readFileSync(path.join(erpDir, 'pages/ErpFarmerDetailPage.tsx'), 'utf8');
   assert.ok(farmerDetail.includes('isFinancial'), 'Farmer detail must gate cheques/opening-balance/adjustments');
 
-  const purchasesPage = fs.readFileSync(path.join(erpDir, 'pages/ErpPurchasesPage.tsx'), 'utf8');
+  const purchasesPage =
+    fs.readFileSync(path.join(erpDir, 'pages/ErpPurchasesPage.tsx'), 'utf8') +
+    '\n' +
+    fs.readFileSync(path.join(erpDir, 'components/PurchaseOrderDetailWorkspace.tsx'), 'utf8');
   assert.ok(purchasesPage.includes('isFinancial'), 'Purchases page must gate wholesale supplier prices');
   assert.ok(purchasesPage.includes('Reason not recorded'), 'Legacy cancelled POs must display Reason not recorded');
   assert.ok(purchasesPage.includes('Not Applicable'), 'Cancelled POs must display Not Applicable reconciliation');

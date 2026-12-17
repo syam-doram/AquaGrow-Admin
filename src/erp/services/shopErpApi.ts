@@ -163,6 +163,33 @@ export const shopErpApi = {
   getSupplierLedger: (id: string, params?: { from?: string; to?: string }) => erpGet<any>(`/suppliers/${id}/ledger${buildQs(params)}`),
   recordSupplierPayment: (id: string, body: any, idempotencyKey?: string) =>
     erpMutate<any>(`/suppliers/${id}/payments`, 'POST', body, idempotencyKey),
+  listSupplierPayments: (params?: {
+    supplierId?: string;
+    purchaseOrderId?: string;
+    verificationStatus?: string;
+    method?: string;
+    from?: string;
+    to?: string;
+    limit?: number;
+  }) => erpGet<any[]>(`/suppliers/payments${buildQs(params)}`),
+  getSupplierPaymentDetail: (paymentId: string) =>
+    erpGet<{ supplierPayment: any; linkedPurchaseOrders: any[]; auditHistory: any[] }>(`/suppliers/payments/${paymentId}`),
+  verifySupplierPayment: (
+    paymentId: string,
+    body?: { poAllocations?: any[]; allowAdvanceOnExcess?: boolean; notes?: string }
+  ) => erpMutate<any>(`/suppliers/payments/${paymentId}/verify`, 'POST', body || {}),
+  rejectSupplierPayment: (paymentId: string, reason: string) =>
+    erpMutate<any>(`/suppliers/payments/${paymentId}/reject`, 'POST', { reason }),
+  updateSupplierChequeStatus: (
+    paymentId: string,
+    body: { chequeClearanceStatus: 'CLEARED' | 'BOUNCED'; chequeBounceReason?: string }
+  ) => erpMutate<any>(`/suppliers/payments/${paymentId}/cheque-status`, 'PUT', body),
+  reverseSupplierPayment: (paymentId: string, reason: string) =>
+    erpMutate<any>(`/suppliers/payments/${paymentId}/reverse`, 'POST', { reason }),
+  allocateSupplierAdvance: (
+    supplierId: string,
+    body: { paymentId: string; poAllocations?: any[]; autoAllocateFifo?: boolean }
+  ) => erpMutate<any>(`/suppliers/${supplierId}/advances/allocate`, 'POST', body),
   getConsignmentSummary: (params?: { supplierId?: string }) => erpGet<any>(`/suppliers/consignments/summary${buildQs(params)}`),
   settleConsignment: (body: any, idempotencyKey?: string) =>
     erpMutate<any>('/suppliers/consignments/settlements', 'POST', body, idempotencyKey),
@@ -184,9 +211,21 @@ export const shopErpApi = {
   rejectPendingProductPricing: (id: string) => erpMutate<any>(`/products/${id}/reject-pending-pricing`, 'POST', {}),
 
   // ── Purchase Orders & Receipts ────────────────────────────────────────────
-  listPurchaseOrders: (params?: { status?: string; supplierId?: string; companyId?: string; purchaseType?: string; from?: string; to?: string }) =>
-    erpGet<any[]>(`/purchase-orders${buildQs(params)}`),
+  listPurchaseOrders: (params?: {
+    status?: string;
+    paymentStatus?: string;
+    supplierId?: string;
+    companyId?: string;
+    purchaseType?: string;
+    from?: string;
+    to?: string;
+  }) => erpGet<any[]>(`/purchase-orders${buildQs(params)}`),
   getPurchaseOrder: (id: string) => erpGet<any>(`/purchase-orders/${id}`),
+  getPODependencies: (id: string) => erpGet<any>(`/purchase-orders/${id}/dependencies`),
+  getPOPayments: (id: string, params?: { from?: string; to?: string }) =>
+    erpGet<{ summary: any; payments: any[] }>(`/purchase-orders/${id}/payments${buildQs(params)}`),
+  recordPOPayment: (id: string, body: any, idempotencyKey?: string) =>
+    erpMutate<any>(`/purchase-orders/${id}/payments`, 'POST', body, idempotencyKey),
   getPurchaseOrderPrint: (id: string) => apiFetch<any>(`/purchase-orders/${id}/print`),
   getPurchaseOrderCopyDraft: (id: string, mode: 'reorder' | 'clone') =>
     apiFetch<any>(`/purchase-orders/${id}/copy-draft${buildQs({ mode })}`),
@@ -201,6 +240,10 @@ export const shopErpApi = {
   getPOExpenses: (id: string) => erpGet<any>(`/purchase-orders/${id}/expenses`),
   addPOExpense: (id: string, body: any, idempotencyKey?: string) =>
     erpMutate<any>(`/purchase-orders/${id}/expenses`, 'POST', body, idempotencyKey),
+  payPOExpense: (id: string, expId: string, body: any, idempotencyKey?: string) =>
+    erpMutate<any>(`/purchase-orders/${id}/expenses/${expId}/pay`, 'POST', body, idempotencyKey),
+  reversePOExpense: (id: string, expId: string, reason: string) =>
+    erpMutate<any>(`/purchase-orders/${id}/expenses/${expId}/reverse`, 'POST', { reason }),
   allocatePOExpenses: (id: string, body: any, idempotencyKey?: string) =>
     erpMutate<any>(`/purchase-orders/${id}/expenses/allocate`, 'POST', body, idempotencyKey),
   listPendingCostingReceipts: () => erpGet<any[]>('/receipts/pending-costing'),

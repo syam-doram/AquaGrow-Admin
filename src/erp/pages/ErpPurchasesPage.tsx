@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Ban, CalendarRange, CheckCircle2, ClipboardList, Copy, Edit3, History, Layers, Plus, Printer, RefreshCw, RotateCcw, Trash2, Truck } from 'lucide-react';
+import { Ban, CalendarRange, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
@@ -8,8 +8,6 @@ import { formatDateDMY, formatDateTimeIST, formatErpError, formatINR, formatINRF
 import {
   buildDraftFormFromCopyPrefill,
   buildDraftFormFromPoDetail,
-  isPoCancellableStatus,
-  isPoCloneableStatus,
   normalizePoStatusKey,
   PO_CANCELLATION_REASONS,
   resolveMasterPackageRateInfo,
@@ -18,6 +16,11 @@ import {
   type PoDraftFormState,
 } from '../utils/poLifecycleHelpers';
 import { SupplierInvoiceReconcilePanel } from '../components/SupplierInvoiceReconcilePanel';
+import { SupplierPaymentModal } from '../components/SupplierPaymentModal';
+import { SupplierPaymentDetailModal } from '../components/SupplierPaymentDetailModal';
+import { PoExpensePaymentModal } from '../components/PoExpensePaymentModal';
+import { PurchaseOrderDetailWorkspace } from '../components/PurchaseOrderDetailWorkspace';
+import { formatPoDueStatusText, SUPPLIER_PAYMENT_UPDATED_EVENT } from '../utils/supplierPaymentHelpers';
 import {
   ErpConfirmDialog,
   ErpEmptyState,
@@ -34,13 +37,21 @@ import {
 export const ErpPurchasesPage: React.FC = () => {
   const { user } = useAuth();
   const isFinancial = isFinancialRole(user?.role, user?.backendRole);
-  const canCreate = hasErpPermission(user?.role, 'purchases:create', user?.backendRole);
-  const canReceive = hasErpPermission(user?.role, 'purchases:receive', user?.backendRole);
-  const canLogistics = hasErpPermission(user?.role, 'purchases:logistics:manage', user?.backendRole);
-  const canExpenses = isFinancial && hasErpPermission(user?.role, 'purchases:expenses', user?.backendRole);
+  const canCreate = hasErpPermission(user?.role, 'purchases:create', user?.backendRole, user?.permissions);
+  const canReceive = hasErpPermission(user?.role, 'purchases:receive', user?.backendRole, user?.permissions);
+  const canLogistics = hasErpPermission(user?.role, 'purchases:logistics:manage', user?.backendRole, user?.permissions);
+  const canExpenses = isFinancial && hasErpPermission(user?.role, 'purchases:expenses', user?.backendRole, user?.permissions);
+  const canRecordPayment =
+    isFinancial &&
+    (hasErpPermission(user?.role, 'purchases:payments:verify', user?.backendRole, user?.permissions) ||
+      hasErpPermission(user?.role, 'purchases:rates:view', user?.backendRole, user?.permissions));
+  const canSubmitPayment = hasErpPermission(user?.role, 'purchases:payments:submit', user?.backendRole, user?.permissions);
 
   const [tab, setTab] = useState<'pos' | 'invoices' | 'receipts'>('pos');
   const [statusFilter, setStatusFilter] = useState('');
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState('');
+  const [poFromDate, setPoFromDate] = useState('');
+  const [poToDate, setPoToDate] = useState('');
   const [pos, setPos] = useState<any[]>([]);
   const [pendingReceipts, setPendingReceipts] = useState<any[]>([]);
   const [openInvoicesCount, setOpenInvoicesCount] = useState(0);
@@ -141,7 +152,10 @@ export const ErpPurchasesPage: React.FC = () => {
   const [expKey, setExpKey] = useState('');
   const [expForm, setExpForm] = useState({
     category: 'transport',
+    payableParty: 'THIRD_PARTY' as 'THIRD_PARTY' | 'SUPPLIER' | 'SELF',
+    vendorName: '',
     amount: '',
+    paymentStatus: 'unpaid' as 'unpaid' | 'paid',
     paymentMethod: 'Cash',
     referenceNumber: '',
     vehicleNumber: '',
@@ -151,6 +165,14 @@ export const ErpPurchasesPage: React.FC = () => {
   const [allocConfirmOpen, setAllocConfirmOpen] = useState(false);
   const [allocError, setAllocError] = useState<string | null>(null);
   const [allocMethod, setAllocMethod] = useState<'by_value' | 'by_quantity'>('by_value');
+
+  // Phase 2: Supplier Payment Modal, Complete TX Detail Modal, Expense Payment Modal & History date filter
+  const [poPayOpen, setPoPayOpen] = useState(false);
+  const [detailTxId, setDetailTxId] = useState<string | null>(null);
+  const [expPayTarget, setExpPayTarget] = useState<any | null>(null);
+  const [payHistFrom, setPayHistFrom] = useState('');
+  const [payHistTo, setPayHistTo] = useState('');
+  const [payHistoryRows, setPayHistoryRows] = useState<any[] | null>(null);
 
   // Costing modal for direct receipts
   const [costReceipt, setCostReceipt] = useState<any>(null);
@@ -163,7 +185,12 @@ export const ErpPurchasesPage: React.FC = () => {
     setError(null);
     try {
       const [poRes, recRes, supRes, compRes, dealRes, prodRes, invRes] = await Promise.allSettled([
-        shopErpApi.listPurchaseOrders({ status: statusFilter || undefined }),
+        shopErpApi.listPurchaseOrders({
+          status: statusFilter || undefined,
+          paymentStatus: isFinancial && paymentStatusFilter ? paymentStatusFilter : undefined,
+          from: poFromDate || undefined,
+          to: poToDate || undefined,
+        }),
         isFinancial && tab === 'receipts' ? shopErpApi.listPendingCostingReceipts() : Promise.resolve([]),
         shopErpApi.listSuppliers({ isActive: 'true' }),
         shopErpApi.listCompanies({ isActive: 'true' }),
@@ -191,7 +218,7 @@ export const ErpPurchasesPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, tab, isFinancial]);
+  }, [statusFilter, paymentStatusFilter, poFromDate, poToDate, tab, isFinancial]);
 
   useEffect(() => {
     loadAll();
@@ -199,6 +226,7 @@ export const ErpPurchasesPage: React.FC = () => {
 
   const inspectPo = useCallback(async (po: any) => {
     setSelectedPo(po);
+    setPayHistoryRows(null);
     try {
       const [d, logRes] = await Promise.all([
         shopErpApi.getPurchaseOrder(po._id),
@@ -210,6 +238,15 @@ export const ErpPurchasesPage: React.FC = () => {
       setError(formatErpError(err));
     }
   }, []);
+
+  useEffect(() => {
+    const onPaymentUpdated = () => {
+      void loadAll();
+      if (selectedPo?._id) void inspectPo(selectedPo);
+    };
+    window.addEventListener(SUPPLIER_PAYMENT_UPDATED_EVENT, onPaymentUpdated);
+    return () => window.removeEventListener(SUPPLIER_PAYMENT_UPDATED_EVENT, onPaymentUpdated);
+  }, [loadAll, inspectPo, selectedPo]);
 
   const makeDefaultLine = (overrideCompanyId = '', blankSelection = false): PoDraftFormState['items'][number] => {
     const firstProd = blankSelection ? null : (products[0] || null);
@@ -603,8 +640,11 @@ export const ErpPurchasesPage: React.FC = () => {
         selectedPo._id,
         {
           category: expForm.category,
+          payableParty: expForm.payableParty,
+          vendorName: expForm.vendorName || undefined,
           amount: Number(expForm.amount),
-          paymentMethod: expForm.paymentMethod,
+          paymentStatus: expForm.paymentStatus,
+          paymentMethod: expForm.payableParty === 'SUPPLIER' ? 'Paid by Supplier' : expForm.paymentMethod,
           referenceNumber: expForm.referenceNumber || undefined,
           notes: expForm.notes || undefined,
           vehicleDetails: expForm.vehicleNumber || expForm.driverName
@@ -614,13 +654,44 @@ export const ErpPurchasesPage: React.FC = () => {
         expKey
       );
       setExpOpen(false);
-      setSuccess(`Added ₹${expForm.amount} ${expForm.category} expense to ${selectedPo.poNumber}.`);
-      setExpForm({ category: 'transport', amount: '', paymentMethod: 'Cash', referenceNumber: '', vehicleNumber: '', driverName: '', notes: '' });
-      await inspectPo(selectedPo);
+      setSuccess(`Added ₹${expForm.amount} ${expForm.category} expense (${expForm.payableParty}) to ${selectedPo.poNumber}.`);
+      setExpForm({
+        category: 'transport',
+        payableParty: 'THIRD_PARTY',
+        vendorName: '',
+        amount: '',
+        paymentStatus: 'unpaid',
+        paymentMethod: 'Cash',
+        referenceNumber: '',
+        vehicleNumber: '',
+        driverName: '',
+        notes: '',
+      });
+      await Promise.all([loadAll(), inspectPo(selectedPo)]);
     } catch (err) {
       setError(formatErpError(err));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleReverseExpense = async (expId: string, reason: string) => {
+    if (!selectedPo) return;
+    await shopErpApi.reversePOExpense(selectedPo._id, expId, reason);
+    setSuccess(`Procurement expense reversed cleanly with audit trail.`);
+    await Promise.all([loadAll(), inspectPo(selectedPo)]);
+  };
+
+  const handleFilterPoPayHistory = async () => {
+    if (!poDetail?._id) return;
+    try {
+      const res = await shopErpApi.getPOPayments(poDetail._id, {
+        from: payHistFrom || undefined,
+        to: payHistTo || undefined,
+      });
+      setPayHistoryRows(res.payments || []);
+    } catch (err) {
+      setError(formatErpError(err));
     }
   };
 
@@ -713,21 +784,62 @@ export const ErpPurchasesPage: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           {tab === 'pos' && (
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="erp-input text-xs w-44">
-              <option value="">All PO Statuses</option>
-              <option value="DRAFT">DRAFT</option>
-              <option value="APPROVED">APPROVED</option>
-              <option value="ORDERED">ORDERED</option>
-              <option value="DISPATCHED">DISPATCHED</option>
-              <option value="PARTIALLY_RECEIVED">PARTIALLY RECEIVED</option>
-              <option value="RECEIVED">RECEIVED</option>
-              <option value="CLOSED">CLOSED</option>
-              <option value="CANCELLED">CANCELLED</option>
-            </select>
+            <>
+              <select
+                aria-label="Procurement Status Filter"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                style={{ width: '160px' }}
+                className="erp-input text-xs py-1.5"
+              >
+                <option value="">All PO Statuses</option>
+                <option value="DRAFT">DRAFT</option>
+                <option value="APPROVED">APPROVED</option>
+                <option value="ORDERED">ORDERED</option>
+                <option value="DISPATCHED">DISPATCHED</option>
+                <option value="PARTIALLY_RECEIVED">PARTIALLY RECEIVED</option>
+                <option value="RECEIVED">RECEIVED</option>
+                <option value="CLOSED">CLOSED</option>
+                <option value="CANCELLED">CANCELLED</option>
+              </select>
+              {isFinancial && (
+                <select
+                  aria-label="Payment Status Filter"
+                  value={paymentStatusFilter}
+                  onChange={(e) => setPaymentStatusFilter(e.target.value)}
+                  style={{ width: '170px' }}
+                  className="erp-input text-xs py-1.5"
+                  data-testid="po-payment-status-filter"
+                >
+                  <option value="">All Payment Statuses</option>
+                  <option value="unpaid">Unpaid</option>
+                  <option value="partial">Partially Paid</option>
+                  <option value="paid">Paid</option>
+                  <option value="overdue">Overdue Only</option>
+                </select>
+              )}
+              <input type="date" aria-label="PO From Date" value={poFromDate} onChange={(e) => setPoFromDate(e.target.value)} style={{ width: '140px' }} className="erp-input text-xs py-1.5" />
+              <span className="text-xs text-slate-500">to</span>
+              <input type="date" aria-label="PO To Date" value={poToDate} onChange={(e) => setPoToDate(e.target.value)} style={{ width: '140px' }} className="erp-input text-xs py-1.5" />
+              {(statusFilter || paymentStatusFilter || poFromDate || poToDate) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter('');
+                    setPaymentStatusFilter('');
+                    setPoFromDate('');
+                    setPoToDate('');
+                  }}
+                  className="text-xs font-semibold text-blue-700 hover:underline px-1 cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </>
           )}
-          <button type="button" onClick={loadAll} className="erp-btn-secondary text-xs">
+          <button type="button" onClick={loadAll} className="erp-btn-secondary text-xs py-1.5">
             <RefreshCw size={13} /> Refresh
           </button>
         </div>
@@ -736,442 +848,182 @@ export const ErpPurchasesPage: React.FC = () => {
       {loading ? (
         <ErpLoadingState />
       ) : tab === 'pos' ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="erp-card overflow-hidden lg:col-span-5">
+        <div className="space-y-5">
+          {/* Purchase Order List (Full Width with Independent Procurement & Payment Statuses) */}
+          <div className="erp-card overflow-hidden">
             {pos.length === 0 ? (
-              <ErpEmptyState title="No Purchase Orders" description="Create a Draft Purchase Order to begin procurement." />
+              <ErpEmptyState title="No Purchase Orders" description="Adjust filters or create a Draft Purchase Order to begin procurement." />
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left erp-table">
+                <table className="w-full text-left erp-table text-xs" data-testid="po-list-table">
                   <thead>
                     <tr>
-                      <th>PO # / Date</th>
-                      <th>Supplier & Type</th>
-                      {isFinancial && <th className="text-right">Expected / Paid</th>}
-                      <th>Status</th>
+                      <th className="whitespace-nowrap">PO # &amp; Date</th>
+                      <th>Supplier</th>
+                      <th className="whitespace-nowrap">Procurement</th>
+                      {isFinancial && (
+                        <>
+                          <th className="text-right whitespace-nowrap">Confirmed Payable</th>
+                          <th className="text-right whitespace-nowrap">Paid</th>
+                          <th className="text-right whitespace-nowrap">Remaining</th>
+                          <th className="whitespace-nowrap">Due Date</th>
+                          <th className="whitespace-nowrap">Payment / Overdue</th>
+                        </>
+                      )}
                     </tr>
                   </thead>
                   <tbody>
-                    {pos.map((po) => (
-                      <tr
-                        key={po._id}
-                        onClick={() => inspectPo(po)}
-                        className={`cursor-pointer ${selectedPo?._id === po._id ? 'bg-blue-50/80' : ''}`}
-                      >
-                        <td>
-                          <p className="font-mono font-bold text-blue-900">{po.poNumber}</p>
-                          <p className="text-[11px] text-slate-500">{formatDateDMY(po.orderDate || po.createdAt)}</p>
-                          {po.sourcePoNumber && (
-                            <p className="text-[10px] text-blue-700 font-semibold">
-                              {po.sourceAction === 'reorder' ? 'Reorder' : 'Clone'} ← {po.sourcePoNumber}
-                            </p>
-                          )}
-                        </td>
-                        <td className="text-xs">
-                          <p className="font-semibold">{po.supplierId?.name || po.supplierName || 'Supplier'}</p>
-                          <ErpStatusBadge status={po.purchaseType || 'owned'} />
-                        </td>
-                        {isFinancial && (
-                          <td className="text-right text-xs">
-                            <p className="font-bold">{formatINRFromPair(po.totalExpectedAmountPaise, po.totalExpectedAmount)}</p>
-                            <p className="text-[11px] text-emerald-700">Paid {formatINRFromPair(po.paidAmountPaise, po.paidAmount)}</p>
+                    {pos.map((po) => {
+                      const dueInfo = isFinancial ? formatPoDueStatusText(po) : null;
+                      const isCanc = normalizePoStatusKey(po.status) === 'CANCELLED';
+                      return (
+                        <tr
+                          key={po._id}
+                          onClick={() => inspectPo(po)}
+                          data-testid={`po-row-${po.poNumber}`}
+                          className={`cursor-pointer ${selectedPo?._id === po._id ? 'bg-blue-50/80' : 'hover:bg-slate-50/80'}`}
+                        >
+                          <td>
+                            <p className="font-mono font-bold text-blue-900">{po.poNumber}</p>
+                            <p className="text-[11px] text-slate-500">{formatDateDMY(po.orderDate || po.createdAt)}</p>
+                            {po.sourcePoNumber && (
+                              <p className="text-[10px] text-blue-700 font-semibold">
+                                {po.sourceAction === 'reorder' ? 'Reorder' : 'Clone'} ← {po.sourcePoNumber}
+                              </p>
+                            )}
                           </td>
-                        )}
-                        <td><ErpStatusBadge status={po.status} /></td>
-                      </tr>
-                    ))}
+                          <td className="text-xs">
+                            <p className="font-semibold text-slate-900">{po.supplierId?.name || po.supplierName || 'Supplier'}</p>
+                            <ErpStatusBadge status={po.purchaseType || 'owned'} />
+                          </td>
+                          <td>
+                            <ErpStatusBadge status={po.status} />
+                          </td>
+                          {isFinancial && (
+                            <>
+                              <td className="text-right font-mono text-xs">
+                                <p className="font-bold text-slate-900">
+                                  {formatINRFromPair(po.confirmedPayablePaise ?? po.totalReceivedAmountPaise ?? 0)}
+                                </p>
+                                {(po.committedAmountPaise || 0) > 0 && (
+                                  <p className="text-[10px] text-slate-500">
+                                    PO Commit {formatINRFromPair(po.committedAmountPaise)}
+                                  </p>
+                                )}
+                              </td>
+                              <td className="text-right font-mono text-xs text-emerald-700 font-semibold">
+                                {formatINRFromPair(po.paidAmountPaise ?? 0)}
+                              </td>
+                              <td className="text-right font-mono text-xs font-extrabold text-rose-900">
+                                {isCanc ? '₹0.00' : formatINRFromPair(po.remainingPayablePaise ?? po.balancePaise ?? 0)}
+                              </td>
+                              <td className="text-xs">
+                                {isCanc ? '—' : formatDateDMY(po.paymentDueDate)}
+                              </td>
+                              <td>
+                                {isCanc ? (
+                                  <ErpStatusBadge status="Not Applicable" tone="slate" label="N/A" />
+                                ) : (
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <ErpStatusBadge
+                                      status={po.paymentStatus || 'unpaid'}
+                                      tone={po.paymentStatus === 'paid' ? 'green' : po.paymentStatus === 'partial' ? 'amber' : 'slate'}
+                                      label={String(po.paymentStatus || 'unpaid').toUpperCase()}
+                                    />
+                                    {po.isOverdue && dueInfo && (
+                                      <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200 text-[10px] font-bold">
+                                        {dueInfo.label}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                            </>
+                          )}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             )}
           </div>
 
-          {/* PO Workflow & GRN Workspace */}
-          <div className="erp-card p-5 lg:col-span-7 space-y-4">
-            {!poDetail ? (
-              <div className="text-center py-14 text-xs text-slate-500">
-                <ClipboardList size={30} className="mx-auto mb-2 text-slate-300" />
-                Select a Purchase Order to view line items, state actions, GRNs, printable view & freight allocation.
-              </div>
-            ) : (() => {
-              const normStatus = normalizePoStatusKey(poDetail.status);
-              const isCancelledPo = normStatus === 'CANCELLED';
-              const reconLabel = isCancelledPo ? 'Not Applicable' : (poDetail.reconciliationStatus || 'Pending');
-              const reconTone = isCancelledPo
-                ? 'slate'
-                : reconLabel === 'Discrepancy'
-                  ? 'red'
-                  : reconLabel === 'Completed'
-                    ? 'green'
-                    : 'amber';
-              return (
-              <>
-                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-3">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-base font-bold text-slate-900 font-mono">{poDetail.poNumber}</h3>
-                      <ErpStatusBadge status={poDetail.status} />
-                      <ErpStatusBadge status={poDetail.purchaseType || 'owned'} />
-                      <ErpStatusBadge
-                        status={reconLabel}
-                        tone={reconTone as any}
-                        label={`Recon: ${reconLabel}`}
-                      />
-                      {poDetail.sourcePoId && poDetail.sourcePoNumber && (
-                        <button
-                          type="button"
-                          onClick={() => void inspectPo({ _id: poDetail.sourcePoId, poNumber: poDetail.sourcePoNumber })}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100 cursor-pointer"
-                        >
-                          {poDetail.sourceAction === 'reorder' ? 'Reordered from' : 'Cloned from'} {poDetail.sourcePoNumber}
-                        </button>
-                      )}
-                    </div>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Supplier: {poDetail.supplierId?.name || poDetail.supplierName} · Invoice: {poDetail.supplierInvoiceNumber || (isCancelledPo ? 'Not Applicable' : 'Pending')}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <button type="button" onClick={() => openPrintPo(poDetail._id)} className="erp-btn-secondary text-xs py-1 px-2">
-                      <Printer size={13} /> Print PO
-                    </button>
-                    {canCreate && normStatus === 'DRAFT' && (
-                      <button
-                        type="button"
-                        data-testid="edit-draft-po-btn"
-                        onClick={openEditDraftModal}
-                        className="erp-btn-secondary text-xs py-1 px-2.5"
-                      >
-                        <Edit3 size={13} /> Edit Draft PO
-                      </button>
-                    )}
-                    {canCreate && isCancelledPo && (
-                      <button
-                        type="button"
-                        data-testid="reorder-po-btn"
-                        onClick={() => void openCopyDraftModal(poDetail._id, 'reorder')}
-                        className="erp-btn-primary text-xs py-1 px-2.5"
-                      >
-                        <RotateCcw size={13} /> Reorder
-                      </button>
-                    )}
-                    {canCreate && isPoCloneableStatus(normStatus) && (
-                      <button
-                        type="button"
-                        data-testid="clone-po-btn"
-                        onClick={() => void openCopyDraftModal(poDetail._id, 'clone')}
-                        className="erp-btn-secondary text-xs py-1 px-2.5"
-                      >
-                        <Copy size={13} /> Clone Order
-                      </button>
-                    )}
-                    {canCreate && normStatus === 'DRAFT' && isFinancial && (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmState({
-                          open: true,
-                          title: `Approve PO ${poDetail.poNumber}`,
-                          description: 'Transition Purchase Order from DRAFT to APPROVED so stock inward can be authorized?',
-                          onRun: () => runTransition('approve'),
-                        })}
-                        className="erp-btn-primary text-xs py-1 px-2.5"
-                      >
-                        <CheckCircle2 size={13} /> Approve
-                      </button>
-                    )}
-                    {canCreate && normStatus === 'APPROVED' && (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmState({
-                          open: true,
-                          title: `Mark ${poDetail.poNumber} Ordered`,
-                          description: 'Confirm PO has been placed with the supplier?',
-                          onRun: () => runTransition('order'),
-                        })}
-                        className="erp-btn-primary text-xs py-1 px-2.5"
-                      >
-                        Mark Ordered
-                      </button>
-                    )}
-                    {canCreate && ['APPROVED', 'ORDERED'].includes(normStatus) && (
-                      <button type="button" onClick={() => setDispatchOpen(true)} className="erp-btn-secondary text-xs py-1 px-2">
-                        <Truck size={13} /> Dispatch Info
-                      </button>
-                    )}
-                    {canLogistics && (
-                      <button
-                        type="button"
-                        disabled={isCancelledPo}
-                        title={isCancelledPo ? 'Logistics tracking is disabled for cancelled Purchase Orders' : 'Manage vehicle & delivery logistics'}
-                        onClick={() => {
-                          if (isCancelledPo) return;
-                          const s = poLogistics?.shipments?.[0];
-                          setLogForm({
-                            ownership: (s?.ownership || 'hired') as any,
-                            vehicleType: s?.vehicleType || 'lorry',
-                            vehicleNumber: s?.vehicleNumber || '',
-                            driverName: s?.driverName || '',
-                            driverPhone: s?.driverPhone || '',
-                            supplierLoadingLocation: s?.supplierLoadingLocation || poLogistics?.supplierLoadingLocation || '',
-                            shopUnloadingLocation: s?.shopUnloadingLocation || poLogistics?.shopUnloadingLocation || 'Kakatiya Aqua Needs Main Godown',
-                            logisticsStatus: s?.logisticsStatus && s.logisticsStatus !== 'grn_completed' ? s.logisticsStatus : 'dispatched',
-                            freightCost: '',
-                            fuelCost: '',
-                            loadingCost: '',
-                            unloadingCost: '',
-                            paymentMethod: 'Cash',
-                            notes: s?.notes || '',
-                          });
-                          setLogisticsError(null);
-                          setLogKey(generateIdempotencyKey('log'));
-                          setLogisticsOpen(true);
-                        }}
-                        className="erp-btn-secondary text-xs py-1 px-2 disabled:opacity-45 disabled:cursor-not-allowed"
-                      >
-                        <Truck size={13} /> Vehicle / Logistics
-                      </button>
-                    )}
-                    {canReceive && (isCancelledPo || ['APPROVED', 'ORDERED', 'DISPATCHED', 'PARTIALLY_RECEIVED'].includes(normStatus)) && (
-                      <button
-                        type="button"
-                        disabled={isCancelledPo}
-                        title={isCancelledPo ? 'Goods receipt is disabled for cancelled Purchase Orders' : 'Receive partial or full GRN'}
-                        onClick={() => { if (!isCancelledPo) openGrnModal(); }}
-                        className="erp-btn-primary text-xs py-1 px-2.5 disabled:opacity-45 disabled:cursor-not-allowed"
-                      >
-                        <Layers size={13} /> Receive GRN
-                      </button>
-                    )}
-                    {canCreate && normStatus === 'RECEIVED' && (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmState({
-                          open: true,
-                          title: `Close PO ${poDetail.poNumber}`,
-                          description: 'Close completed Purchase Order?',
-                          onRun: () => runTransition('close'),
-                        })}
-                        className="erp-btn-secondary text-xs py-1 px-2"
-                      >
-                        Close PO
-                      </button>
-                    )}
-                    {canCreate && isPoCancellableStatus(normStatus) && (
-                      <button
-                        type="button"
-                        data-testid="cancel-po-btn"
-                        onClick={() => {
-                          setCancelReason('');
-                          setCancelExplanation('');
-                          setCancelModalError(null);
-                          setCancelModalOpen(true);
-                        }}
-                        className="text-xs font-bold text-rose-700 hover:underline px-2 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Cancellation Details Banner */}
-                {isCancelledPo && (
-                  <div className="p-3.5 rounded-lg border border-rose-200 bg-rose-50/70 text-xs space-y-1.5" data-testid="po-cancellation-details">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h4 className="font-bold text-rose-900 flex items-center gap-1.5">
-                        <Ban size={14} className="text-rose-700" /> Cancellation Details
-                      </h4>
-                      <span className="text-[11px] font-semibold text-rose-800">
-                        Reconciliation: Not Applicable · Pending Qty: 0
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-slate-800">
-                      <p><strong>Reason:</strong> {poDetail.cancellationReason || 'Reason not recorded'}</p>
-                      <p><strong>Cancelled By:</strong> {poDetail.cancelledByName || poDetail.cancelledBy || '—'}</p>
-                      <p><strong>Cancelled At:</strong> {poDetail.cancelledAt ? formatDateTimeIST(poDetail.cancelledAt) : '—'}</p>
-                      {poDetail.cancellationExplanation && (
-                        <p className="sm:col-span-2"><strong>Explanation:</strong> {poDetail.cancellationExplanation}</p>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-rose-800">
-                      Operational logistics, GRN receiving, and Staff stock inward are disabled for this cancelled PO. Use <strong>Reorder</strong> to create a fresh Draft PO.
-                    </p>
-                  </div>
-                )}
-
-                {/* Line Items */}
-                <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                  <table className="w-full text-left erp-table">
-                    <thead>
-                      <tr>
-                        <th>Product / Brand / Pack</th>
-                        <th className="text-right">Ord Pkgs</th>
-                        <th className="text-right">Recd</th>
-                        <th className="text-right">Pend</th>
-                        <th className="text-right">Free</th>
-                        {isFinancial && <th className="text-right">Agreed Rate/Pkg → Total</th>}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(poDetail.items || []).map((it: any, idx: number) => {
-                        const ord = Number(it.orderedPackages ?? it.orderedQty ?? 0);
-                        const rec = Number(it.receivedPackages ?? it.receivedQty ?? 0);
-                        const pend = isCancelledPo ? 0 : Math.max(0, Math.round((ord - rec) * 1000) / 1000);
-                        return (
-                          <tr key={idx}>
-                            <td className="text-xs">
-                              <p className="font-bold text-slate-900">{it.productName}</p>
-                              <p className="text-[11px] text-slate-500">
-                                {it.brandName || '—'} · {it.category || 'Product'} ·{' '}
-                                <strong>{it.packageType || 'Bag'}</strong> ({it.packSize || 1} {it.measurementUnit || it.unit})
-                              </p>
-                            </td>
-                            <td className="text-right font-mono">{ord}</td>
-                            <td className="text-right font-mono font-bold">{rec}</td>
-                            <td className="text-right font-mono text-amber-800">{pend}</td>
-                            <td className="text-right text-emerald-700 font-mono">{it.freeQty || 0}</td>
-                            {isFinancial && (
-                              <td className="text-right text-xs font-mono">
-                                {formatINRFromPair(it.ratePerPackagePaise ?? it.ratePaise, it.ratePerPackage ?? it.rate)} →{' '}
-                                <strong>{formatINRFromPair(it.totalAmountPaise, it.totalAmount)}</strong>
-                              </td>
-                            )}
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Vehicle & Logistics Status */}
-                <div className="p-3 rounded-lg border border-blue-200 bg-blue-50/50 text-xs space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="font-bold text-blue-950 flex items-center gap-1.5">
-                      <Truck size={14} className="text-blue-700" /> Vehicle &amp; Delivery Logistics
-                    </h4>
-                    <ErpStatusBadge status={isCancelledPo ? 'cancelled' : (poLogistics?.logisticsStatus || poDetail.logisticsStatus || 'awaiting_loading')} />
-                  </div>
-                  {(poLogistics?.shipments || []).length > 0 ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-slate-700">
-                      <p><strong>Vehicle:</strong> {poLogistics.shipments[0].vehicleNumber || '—'} ({poLogistics.shipments[0].ownership === 'own' ? 'Own Vehicle' : 'Hired Vehicle'} · {poLogistics.shipments[0].vehicleType})</p>
-                      <p><strong>Driver:</strong> {poLogistics.shipments[0].driverName || '—'} {poLogistics.shipments[0].driverPhone ? `(${poLogistics.shipments[0].driverPhone})` : ''}</p>
-                      <p><strong>Loading Loc:</strong> {poLogistics.shipments[0].supplierLoadingLocation || '—'}</p>
-                      <p><strong>Unloading Loc:</strong> {poLogistics.shipments[0].shopUnloadingLocation || '—'}</p>
-                    </div>
-                  ) : (
-                    <p className="text-[11px] text-slate-500">No vehicle/logistics record added yet. Stock updates ONLY after accepted GRN below.</p>
-                  )}
-                </div>
-
-                {/* GRNs List */}
-                <div>
-                  <h4 className="text-xs font-bold uppercase text-slate-500 mb-1.5">Goods Receipts ({poDetail.goodsReceipts?.length || 0})</h4>
-                  {(poDetail.goodsReceipts || []).length === 0 ? (
-                    <p className="text-xs text-slate-500">No GRNs recorded yet.</p>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {(poDetail.goodsReceipts || []).map((gr: any) => (
-                        <div key={gr._id} className="p-2.5 rounded border border-slate-200 bg-slate-50 text-xs flex justify-between">
-                          <div>
-                            <span className="font-mono font-bold">{gr.receiptNumber}</span> · {formatDateDMY(gr.receiptDate || gr.createdAt)}
-                            {gr.supplierInvoiceNumber && <span className="ml-2 text-slate-500">Inv: {gr.supplierInvoiceNumber}</span>}
-                          </div>
-                          {isFinancial && <span className="font-bold">{formatINRFromPair(gr.totalExpectedCostPaise)}</span>}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Expenses & Allocation (Financial Only) */}
-                {isFinancial ? (
-                  <div className="border-t border-slate-200 pt-3 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h4 className="text-xs font-bold uppercase text-slate-600">
-                        Transport, Loading & Labour Expenses ({poDetail.expenses?.length || 0})
-                      </h4>
-                      {canExpenses && !isCancelledPo && (
-                        <div className="flex items-center gap-2">
-                          <button type="button" onClick={() => { setExpKey(generateIdempotencyKey('exp')); setExpOpen(true); }} className="erp-btn-secondary text-xs py-1 px-2">
-                            <Plus size={12} /> Add Expense
-                          </button>
-                          {(poDetail.expenses || []).some((e: any) => !e.allocatedToBatches) && (() => {
-                            const hasReceivedBatches = (poDetail.goodsReceipts || []).some((gr: any) =>
-                              (gr.items || []).some((it: any) => Boolean(it.batchId))
-                            );
-                            return (
-                              <button
-                                type="button"
-                                disabled={!hasReceivedBatches}
-                                title={
-                                  hasReceivedBatches
-                                    ? 'Allocate unallocated PO expenses into received batch landed costs'
-                                    : 'Post a Goods Receipt (GRN) with received stock batches before allocating expenses'
-                                }
-                                onClick={() => {
-                                  setAllocError(null);
-                                  setAllocConfirmOpen(true);
-                                }}
-                                className="erp-btn-primary text-xs py-1 px-2 disabled:opacity-50 disabled:cursor-not-allowed"
-                              >
-                                Allocate to Batches
-                              </button>
-                            );
-                          })()}
-                        </div>
-                      )}
-                    </div>
-                    {!isCancelledPo &&
-                      (poDetail.expenses || []).some((e: any) => !e.allocatedToBatches) &&
-                      !(poDetail.goodsReceipts || []).some((gr: any) =>
-                        (gr.items || []).some((it: any) => Boolean(it.batchId))
-                      ) && (
-                        <div className="p-2 rounded bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                          Awaiting Goods Receipt (GRN) stock batches: Approve/Order this PO and complete Stock Inward GRN first before allocating transport/freight costs into batch landed cost.
-                        </div>
-                      )}
-                    {(poDetail.expenses || []).map((exp: any) => (
-                      <div key={exp._id} className="p-2 rounded border border-slate-200 text-xs flex justify-between items-center">
-                        <div>
-                          <span className="font-bold uppercase">{exp.category}</span> · {exp.notes || exp.referenceNumber || 'Expense'}
-                          {exp.vehicleDetails?.vehicleNumber && <span className="ml-1 text-slate-500">({exp.vehicleDetails.vehicleNumber})</span>}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold">{formatINRFromPair(exp.amountPaise, exp.amount)}</span>
-                          <ErpStatusBadge status={exp.allocatedToBatches ? 'allocated' : 'pending'} label={exp.allocatedToBatches ? 'ALLOCATED' : 'UNALLOCATED'} />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <ErpRestrictedPanel title="Expenses & Landed Cost Hidden" description="Purchase rates, transport/loading expenses, and batch landed cost allocation are restricted to Financial Admins." />
-                )}
-
-                {/* PO Audit History */}
-                {(poDetail.auditHistory || []).length > 0 && (
-                  <div className="border-t border-slate-200 pt-3 space-y-1.5" data-testid="po-audit-history">
-                    <h4 className="text-xs font-bold uppercase text-slate-600 flex items-center gap-1.5">
-                      <History size={13} /> PO Audit History ({poDetail.auditHistory.length})
-                    </h4>
-                    <div className="space-y-1 max-h-40 overflow-y-auto pr-1">
-                      {poDetail.auditHistory.map((ev: any) => (
-                        <div key={ev._id} className="p-2 rounded bg-slate-50 border border-slate-200 text-[11px] flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <span className="font-mono font-bold text-slate-800">{ev.action}</span>
-                            {ev.reason && <span className="ml-2 text-slate-700">— {ev.reason}</span>}
-                          </div>
-                          <span className="text-slate-500">
-                            {ev.userName || ev.userId} · {formatDateTimeIST(ev.createdAt)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </>
-              );
-            })()}
-          </div>
+          {/* 9-Section Purchase Order Details Workspace */}
+          <PurchaseOrderDetailWorkspace
+            poDetail={poDetail}
+            poLogistics={poLogistics}
+            isFinancial={isFinancial}
+            canCreate={canCreate}
+            canReceive={canReceive}
+            canLogistics={canLogistics}
+            canExpenses={canExpenses}
+            canRecordPayment={canRecordPayment}
+            canSubmitPayment={canSubmitPayment}
+            saving={saving}
+            payHistFrom={payHistFrom}
+            payHistTo={payHistTo}
+            payHistoryRows={payHistoryRows}
+            onChangePayHistFrom={setPayHistFrom}
+            onChangePayHistTo={setPayHistTo}
+            onFilterPayHistory={handleFilterPoPayHistory}
+            onClearPayHistory={() => {
+              setPayHistFrom('');
+              setPayHistTo('');
+              setPayHistoryRows(null);
+            }}
+            onInspectSourcePo={(sourcePoId, sourcePoNumber) => void inspectPo({ _id: sourcePoId, poNumber: sourcePoNumber })}
+            onPrintPo={(id) => void openPrintPo(id)}
+            onEditDraftPo={openEditDraftModal}
+            onReorderPo={(id) => void openCopyDraftModal(id, 'reorder')}
+            onClonePo={(id) => void openCopyDraftModal(id, 'clone')}
+            onTransition={(action, title, description) =>
+              setConfirmState({ open: true, title, description, onRun: () => runTransition(action) })
+            }
+            onOpenDispatch={() => setDispatchOpen(true)}
+            onOpenLogistics={() => {
+              if (!selectedPo) return;
+              const s = poLogistics?.shipments?.[0];
+              setLogForm({
+                ownership: (s?.ownership || 'hired') as any,
+                vehicleType: s?.vehicleType || 'lorry',
+                vehicleNumber: s?.vehicleNumber || '',
+                driverName: s?.driverName || '',
+                driverPhone: s?.driverPhone || '',
+                supplierLoadingLocation: s?.supplierLoadingLocation || poLogistics?.supplierLoadingLocation || '',
+                shopUnloadingLocation: s?.shopUnloadingLocation || poLogistics?.shopUnloadingLocation || 'Kakatiya Aqua Needs Main Godown',
+                logisticsStatus: s?.logisticsStatus && s.logisticsStatus !== 'grn_completed' ? s.logisticsStatus : 'dispatched',
+                freightCost: '',
+                fuelCost: '',
+                loadingCost: '',
+                unloadingCost: '',
+                paymentMethod: 'Cash',
+                notes: s?.notes || '',
+              });
+              setLogisticsError(null);
+              setLogKey(generateIdempotencyKey('log'));
+              setLogisticsOpen(true);
+            }}
+            onOpenGrn={openGrnModal}
+            onOpenCancel={() => {
+              setCancelReason('');
+              setCancelExplanation('');
+              setCancelModalError(null);
+              setCancelModalOpen(true);
+            }}
+            onOpenRecordPayment={() => setPoPayOpen(true)}
+            onOpenPaymentDetail={(paymentId) => setDetailTxId(paymentId)}
+            onOpenAddExpense={() => {
+              setExpKey(generateIdempotencyKey('exp'));
+              setExpOpen(true);
+            }}
+            onOpenAllocateExpenses={() => {
+              setAllocError(null);
+              setAllocConfirmOpen(true);
+            }}
+            onOpenPayExpense={(exp) => setExpPayTarget(exp)}
+            onReverseExpense={handleReverseExpense}
+          />
         </div>
       ) : tab === 'invoices' ? (
         <SupplierInvoiceReconcilePanel
@@ -1839,6 +1691,7 @@ export const ErpPurchasesPage: React.FC = () => {
               <label className="text-xs font-bold text-slate-700">Expense Category *</label>
               <select value={expForm.category} onChange={(e) => setExpForm({ ...expForm, category: e.target.value })} className="erp-input mt-1">
                 <option value="transport">Transport</option>
+                <option value="freight">Freight</option>
                 <option value="truck_rent">Truck Rent</option>
                 <option value="own_vehicle_fuel">Own Vehicle Fuel</option>
                 <option value="loading">Loading</option>
@@ -1848,21 +1701,42 @@ export const ErpPurchasesPage: React.FC = () => {
               </select>
             </div>
             <div>
+              <label className="text-xs font-bold text-slate-700">Payable Party *</label>
+              <select value={expForm.payableParty} onChange={(e) => setExpForm({ ...expForm, payableParty: e.target.value as any })} className="erp-input mt-1">
+                <option value="THIRD_PARTY">Third-Party Transporter / Labour (Excl. from Supplier Payable)</option>
+                <option value="SUPPLIER">Supplier-Reimbursable (Included in Supplier Payable)</option>
+                <option value="SELF">Self / Own Vehicle</option>
+              </select>
+            </div>
+            <div>
               <label className="text-xs font-bold text-slate-700">Amount (₹) *</label>
-              <input required type="number" min="0" step="0.01" value={expForm.amount} onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })} className="erp-input mt-1" />
+              <input required type="number" min="0.01" step="0.01" value={expForm.amount} onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })} className="erp-input mt-1 font-mono" />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-slate-700">Initial Payment Status</label>
+              <select value={expForm.paymentStatus} onChange={(e) => setExpForm({ ...expForm, paymentStatus: e.target.value as any })} className="erp-input mt-1">
+                <option value="unpaid">Unpaid (Pay Later / Partial)</option>
+                <option value="paid">Paid Immediately</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-bold text-slate-700">Transporter / Vendor Name</label>
+              <input value={expForm.vendorName} onChange={(e) => setExpForm({ ...expForm, vendorName: e.target.value })} className="erp-input mt-1" placeholder="e.g. Sri Sai Logistics" />
             </div>
             <div>
               <label className="text-xs font-bold text-slate-700">Vehicle #</label>
               <input value={expForm.vehicleNumber} onChange={(e) => setExpForm({ ...expForm, vehicleNumber: e.target.value })} className="erp-input mt-1 font-mono" />
             </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="text-xs font-bold text-slate-700">Driver Name</label>
               <input value={expForm.driverName} onChange={(e) => setExpForm({ ...expForm, driverName: e.target.value })} className="erp-input mt-1" />
             </div>
-          </div>
-          <div>
-            <label className="text-xs font-bold text-slate-700">Notes</label>
-            <input value={expForm.notes} onChange={(e) => setExpForm({ ...expForm, notes: e.target.value })} className="erp-input mt-1" />
+            <div>
+              <label className="text-xs font-bold text-slate-700">Notes</label>
+              <input value={expForm.notes} onChange={(e) => setExpForm({ ...expForm, notes: e.target.value })} className="erp-input mt-1" />
+            </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setExpOpen(false)} className="erp-btn-secondary">Cancel</button>
@@ -2289,6 +2163,67 @@ export const ErpPurchasesPage: React.FC = () => {
           </div>
         </form>
       </ErpModal>
+
+      {/* Shared PO-Level Supplier Payment Modal */}
+      <SupplierPaymentModal
+        open={poPayOpen}
+        onClose={() => setPoPayOpen(false)}
+        poContext={
+          poDetail
+            ? {
+                purchaseOrderId: poDetail._id,
+                poNumber: poDetail.poNumber,
+                supplierId: String(poDetail.supplierId?._id || poDetail.supplierId || ''),
+                supplierName: poDetail.supplierId?.name || poDetail.supplierName || 'Supplier',
+                supplierCode: poDetail.supplierId?.code,
+                confirmedPayablePaise:
+                  poDetail.payableSummary?.totalSupplierPayablePaise ?? poDetail.confirmedPayablePaise ?? poDetail.totalReceivedAmountPaise ?? 0,
+                verifiedPaidPaise: poDetail.payableSummary?.paidAmountPaise ?? poDetail.paidAmountPaise ?? 0,
+                remainingPayablePaise: poDetail.payableSummary?.remainingPayablePaise ?? poDetail.balancePaise ?? 0,
+                pendingVerificationAmountPaise: poDetail.payableSummary?.pendingVerificationAmountPaise ?? 0,
+                paymentDueDate: poDetail.payableSummary?.paymentDueDate ?? poDetail.paymentDueDate,
+                isOverdue: poDetail.payableSummary?.isOverdue ?? poDetail.isOverdue,
+                overdueDays: poDetail.payableSummary?.overdueDays ?? poDetail.overdueDays,
+              }
+            : null
+        }
+        onSuccess={async (res) => {
+          const sp = res?.supplierPayment;
+          setSuccess(
+            sp?.verificationStatus === 'PENDING_VERIFICATION'
+              ? `Payment ${sp.paymentNumber} submitted as PENDING_VERIFICATION.`
+              : `Payment ${sp?.paymentNumber || ''} posted & synchronized cleanly across PO and Supplier ledgers.`
+          );
+          await Promise.all([loadAll(), poDetail?._id ? inspectPo(poDetail) : Promise.resolve()]);
+        }}
+      />
+
+      {/* Complete Payment Transaction & Verification Modal */}
+      <SupplierPaymentDetailModal
+        open={Boolean(detailTxId)}
+        paymentId={detailTxId}
+        onClose={() => setDetailTxId(null)}
+        onUpdated={async () => {
+          await Promise.all([loadAll(), poDetail?._id ? inspectPo(poDetail) : Promise.resolve()]);
+        }}
+        onSelectPoId={(poId) => {
+          const match = pos.find((p) => String(p._id) === String(poId));
+          void inspectPo(match || { _id: poId, poNumber: 'PO' });
+        }}
+      />
+
+      {/* Procurement Expense Partial / Full Payment Modal */}
+      <PoExpensePaymentModal
+        open={Boolean(expPayTarget)}
+        purchaseOrderId={poDetail?._id || ''}
+        poNumber={poDetail?.poNumber || ''}
+        expense={expPayTarget}
+        onClose={() => setExpPayTarget(null)}
+        onSuccess={async () => {
+          setSuccess(`Expense payment recorded cleanly for ${poDetail?.poNumber || 'PO'}.`);
+          await Promise.all([loadAll(), poDetail?._id ? inspectPo(poDetail) : Promise.resolve()]);
+        }}
+      />
     </div>
   );
 };

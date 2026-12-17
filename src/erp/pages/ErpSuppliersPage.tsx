@@ -3,9 +3,10 @@ import { Banknote, Plus, RefreshCw, Search, Truck } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
-import { formatDateDMY, formatErpError, formatINRFromPair, generateIdempotencyKey } from '../utils/formatters';
+import { formatDateDMY, formatErpError, formatINRFromPair } from '../utils/formatters';
+import { SUPPLIER_PAYMENT_UPDATED_EVENT } from '../utils/supplierPaymentHelpers';
+import { SupplierPaymentModal } from '../components/SupplierPaymentModal';
 import {
-  ErpConfirmDialog,
   ErpEmptyState,
   ErpErrorBanner,
   ErpLoadingState,
@@ -19,8 +20,12 @@ import {
 export const ErpSuppliersPage: React.FC = () => {
   const { user } = useAuth();
   const isFinancial = isFinancialRole(user?.role, user?.backendRole);
-  const canCreate = hasErpPermission(user?.role, 'purchases:create', user?.backendRole);
-  const canPay = isFinancial && hasErpPermission(user?.role, 'purchases:rates:view', user?.backendRole);
+  const canCreate = hasErpPermission(user?.role, 'purchases:create', user?.backendRole, user?.permissions);
+  const canPay =
+    (isFinancial &&
+      (hasErpPermission(user?.role, 'purchases:rates:view', user?.backendRole, user?.permissions) ||
+        hasErpPermission(user?.role, 'purchases:payments:verify', user?.backendRole, user?.permissions))) ||
+    hasErpPermission(user?.role, 'purchases:payments:submit', user?.backendRole, user?.permissions);
 
   const [q, setQ] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
@@ -53,16 +58,6 @@ export const ErpSuppliersPage: React.FC = () => {
   });
 
   const [payOpen, setPayOpen] = useState(false);
-  const [payConfirmOpen, setPayConfirmOpen] = useState(false);
-  const [payKey, setPayKey] = useState('');
-  const [payForm, setPayForm] = useState({
-    amount: '',
-    method: 'Bank',
-    referenceNumber: '',
-    notes: '',
-    mode: 'auto_fifo' as 'auto_fifo' | 'single_po',
-    purchaseOrderId: '',
-  });
 
   const loadSuppliers = useCallback(async () => {
     setLoading(true);
@@ -100,6 +95,15 @@ export const ErpSuppliersPage: React.FC = () => {
     }
   }, [isFinancial, ledgerFrom, ledgerTo]);
 
+  useEffect(() => {
+    const onPaymentUpdated = () => {
+      void loadSuppliers();
+      if (selected) void inspectSupplier(selected);
+    };
+    window.addEventListener(SUPPLIER_PAYMENT_UPDATED_EVENT, onPaymentUpdated);
+    return () => window.removeEventListener(SUPPLIER_PAYMENT_UPDATED_EVENT, onPaymentUpdated);
+  }, [loadSuppliers, inspectSupplier, selected]);
+
   const handleCreateSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
@@ -122,34 +126,15 @@ export const ErpSuppliersPage: React.FC = () => {
     }
   };
 
-  const executeSupplierPayment = async () => {
-    if (!selected || saving) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await shopErpApi.recordSupplierPayment(
-        selected._id,
-        {
-          amount: Number(payForm.amount),
-          method: payForm.method,
-          referenceNumber: payForm.referenceNumber || undefined,
-          notes: payForm.notes || undefined,
-          autoAllocateFifo: payForm.mode === 'auto_fifo',
-          purchaseOrderId: payForm.mode === 'single_po' ? payForm.purchaseOrderId : undefined,
-        },
-        payKey
-      );
-      setPayConfirmOpen(false);
-      setPayOpen(false);
-      setSuccess(`Supplier payment of ₹${payForm.amount} recorded successfully.`);
-      setPayForm({ amount: '', method: 'Bank', referenceNumber: '', notes: '', mode: 'auto_fifo', purchaseOrderId: '' });
-      await loadSuppliers();
-      await inspectSupplier(selected);
-    } catch (err) {
-      setError(formatErpError(err));
-    } finally {
-      setSaving(false);
-    }
+  const handleSupplierPaymentSuccess = async (res: any) => {
+    const sp = res?.supplierPayment;
+    setSuccess(
+      sp?.verificationStatus === 'PENDING_VERIFICATION'
+        ? `Supplier payment entry (${sp.paymentNumber}) submitted as PENDING_VERIFICATION.`
+        : `Supplier payment (${sp?.paymentNumber || ''}) recorded and synchronized cleanly.`
+    );
+    await loadSuppliers();
+    if (selected) await inspectSupplier(selected);
   };
 
   return (
@@ -254,10 +239,7 @@ export const ErpSuppliersPage: React.FC = () => {
                   {canPay && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setPayKey(generateIdempotencyKey('spay'));
-                        setPayOpen(true);
-                      }}
+                      onClick={() => setPayOpen(true)}
                       className="erp-btn-primary text-xs"
                     >
                       <Banknote size={14} /> Record Payment
@@ -425,78 +407,23 @@ export const ErpSuppliersPage: React.FC = () => {
         </form>
       </ErpModal>
 
-      {/* Supplier Payment Modal */}
-      <ErpModal open={payOpen} onClose={() => setPayOpen(false)} title={`Record Supplier Payment — ${selected?.name || ''}`} size="md">
-        <div className="space-y-3">
-          <div className="p-3 rounded bg-blue-50 border border-blue-200 text-xs text-blue-900 flex justify-between">
-            <span>Current Outstanding Payable:</span>
-            <strong>{formatINRFromPair(ledger?.outstandingPaise ?? selected?.outstandingPayablePaise)}</strong>
-          </div>
-          <div>
-            <label className="text-xs font-bold text-slate-700">Payment Amount (₹) *</label>
-            <input type="number" min="0.01" step="0.01" required value={payForm.amount} onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} className="erp-input mt-1" />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="text-xs font-bold text-slate-700">Method</label>
-              <select value={payForm.method} onChange={(e) => setPayForm({ ...payForm, method: e.target.value })} className="erp-input mt-1">
-                <option value="Bank">Bank / NEFT / RTGS</option>
-                <option value="UPI">UPI</option>
-                <option value="Cash">Cash</option>
-                <option value="Cheque">Cheque</option>
-              </select>
-            </div>
-            <div>
-              <label className="text-xs font-bold text-slate-700">Allocation Strategy</label>
-              <select value={payForm.mode} onChange={(e) => setPayForm({ ...payForm, mode: e.target.value as any })} className="erp-input mt-1">
-                <option value="auto_fifo">Auto-Allocate FIFO Across Open POs</option>
-                <option value="single_po">Specific Purchase Order</option>
-              </select>
-            </div>
-          </div>
-          {payForm.mode === 'single_po' && (
-            <div>
-              <label className="text-xs font-bold text-slate-700">Target Purchase Order</label>
-              <select value={payForm.purchaseOrderId} onChange={(e) => setPayForm({ ...payForm, purchaseOrderId: e.target.value })} className="erp-input mt-1">
-                <option value="">-- Select PO --</option>
-                {(ledger?.purchases || []).map((po: any) => (
-                  <option key={po._id} value={po._id}>
-                    {po.poNumber} (Bal: {formatINRFromPair((po.totalExpectedAmountPaise || 0) - (po.paidAmountPaise || 0))})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-          <div>
-            <label className="text-xs font-bold text-slate-700">Reference / UTR Number</label>
-            <input value={payForm.referenceNumber} onChange={(e) => setPayForm({ ...payForm, referenceNumber: e.target.value })} className="erp-input mt-1" />
-          </div>
-          <div>
-            <label className="text-xs font-bold text-slate-700">Notes</label>
-            <input value={payForm.notes} onChange={(e) => setPayForm({ ...payForm, notes: e.target.value })} className="erp-input mt-1" />
-          </div>
-          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
-            <button type="button" onClick={() => setPayOpen(false)} className="erp-btn-secondary">Cancel</button>
-            <button
-              type="button"
-              disabled={!payForm.amount || Number(payForm.amount) <= 0 || (payForm.mode === 'single_po' && !payForm.purchaseOrderId)}
-              onClick={() => setPayConfirmOpen(true)}
-              className="erp-btn-primary"
-            >
-              Review & Post Payment
-            </button>
-          </div>
-        </div>
-      </ErpModal>
-
-      <ErpConfirmDialog
-        open={payConfirmOpen}
-        title="Confirm Supplier Payment"
-        description={`Post supplier payment of ₹${payForm.amount} via ${payForm.method} (${payForm.mode === 'auto_fifo' ? 'FIFO multi-PO allocation' : 'Selected PO'}) for ${selected?.name}? This creates an immutable SPAY record and updates payable balances.`}
-        confirmLabel="Post Supplier Payment"
-        loading={saving}
-        onConfirm={executeSupplierPayment}
-        onCancel={() => setPayConfirmOpen(false)}
+      {/* Shared Supplier Payment Modal */}
+      <SupplierPaymentModal
+        open={payOpen}
+        onClose={() => setPayOpen(false)}
+        supplierContext={
+          selected
+            ? {
+                supplierId: selected._id,
+                supplierName: selected.name,
+                supplierCode: selected.code,
+                outstandingPayablePaise: ledger?.outstandingPaise ?? selected.outstandingPayablePaise,
+                unallocatedAdvancePaise: ledger?.unallocatedAdvancePaise ?? selected.unallocatedAdvancePaise,
+                purchaseOrders: ledger?.purchases || [],
+              }
+            : null
+        }
+        onSuccess={handleSupplierPaymentSuccess}
       />
     </div>
   );
