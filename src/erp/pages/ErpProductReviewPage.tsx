@@ -60,12 +60,14 @@ export const ErpProductReviewPage: React.FC = () => {
     const pend = item.pendingPriceReview?.hasPending ? item.pendingPriceReview : null;
     setEditItem(item);
     setModalError(null);
+    const prefillMrp = pend?.mrp ?? item.mrp ?? item.latestReceivedMrp;
+    const prefillGst = pend?.gstRate ?? ((Number(item.gstRate || 0) === 0 && item.latestPurchaseGstPercent != null) ? item.latestPurchaseGstPercent : item.gstRate) ?? 0;
     setPForm({
-      mrp: (pend?.mrp ?? item.mrp) != null ? String(pend?.mrp ?? item.mrp) : '',
+      mrp: prefillMrp != null ? String(prefillMrp) : '',
       cashSellingDiscountPercent: String(pend?.cashSellingDiscountPercent ?? item.cashSellingDiscountPercent ?? item.sellingDiscountPercent ?? 0),
       creditSellingDiscountPercent: String(pend?.creditSellingDiscountPercent ?? item.creditSellingDiscountPercent ?? item.sellingDiscountPercent ?? 0),
       hsnCode: item.hsnCode || '',
-      gstRate: String((pend?.gstRate ?? item.gstRate) ?? 0),
+      gstRate: String(prefillGst),
       taxClassificationStatus: item.taxClassificationStatus || 'unverified',
       taxVerified: Boolean(item.taxVerified),
     });
@@ -179,11 +181,12 @@ export const ErpProductReviewPage: React.FC = () => {
         <ErpLoadingState />
       ) : (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-5 gap-4">
             <ErpKpiCard label="Total Active SKUs" value={data?.totalProducts ?? 0} tone="royal" />
             <ErpKpiCard label="Billing Eligible" value={data?.billingEligibleCount ?? 0} tone="emerald" />
             <ErpKpiCard label="Billing Blocked" value={data?.billingBlockedCount ?? 0} tone="rose" />
             <ErpKpiCard label="Needs Pricing / Tax Review" value={data?.reviewRequiredCount ?? 0} tone="amber" />
+            <ErpKpiCard label="Missing GST / HSN" value={data?.missingGstOrHsnCount ?? 0} tone="amber" />
           </div>
 
           {pendingApprovalItems.length > 0 && (
@@ -260,8 +263,10 @@ export const ErpProductReviewPage: React.FC = () => {
                     <th>SKU / Product &amp; Pack</th>
                     <th>Company</th>
                     <th className="text-right">MRP / Pkg</th>
+                    {isFinancial && <th className="text-right">Procurement Cost / Discount / Landed</th>}
                     <th className="text-right">Cash Rate (Disc %)</th>
                     <th className="text-right">Credit Rate (Disc %)</th>
+                    {isFinancial && <th className="text-right">Expected Profit &amp; Margin</th>}
                     <th>GST / HSN</th>
                     <th>Flags & Billing Errors</th>
                     <th>Action</th>
@@ -270,7 +275,12 @@ export const ErpProductReviewPage: React.FC = () => {
                 <tbody>
                   {items.map((item) => {
                     const flags: string[] = item.adminReviewFlags || [];
-                    const errs: string[] = item.billingErrors || [];
+                    const errs: string[] = Array.isArray(item.billingErrors)
+                      ? item.billingErrors
+                          .map((e: any) => (typeof e === 'string' ? e : e?.message || e?.code || ''))
+                          .filter(Boolean)
+                      : [];
+                    const summaryBadges = Array.from(new Set([...flags, ...errs]));
                     const isDiscrepancy = flags.includes('SELLING_RATE_EXCEEDS_MRP');
                     const pkgLabel = item.packageType || 'Bag';
                     return (
@@ -287,7 +297,31 @@ export const ErpProductReviewPage: React.FC = () => {
                         <td className="text-right font-semibold">
                           {formatINRFromPair(item.mrpPerPackagePaise ?? item.mrpPaise, item.mrp)}
                           <div className="text-[10px] text-slate-500">/ {pkgLabel}</div>
+                          {isFinancial && item.latestReceivedMrpPaise != null && item.latestReceivedMrpPaise !== (item.mrpPerPackagePaise ?? item.mrpPaise) && (
+                            <div className="text-[10px] font-semibold text-amber-700">
+                              Recd MRP: {formatINRFromPair(item.latestReceivedMrpPaise)}
+                            </div>
+                          )}
                         </td>
+                        {isFinancial && (
+                          <td className="text-right text-xs">
+                            <div className="font-semibold text-slate-900">
+                              Rate: {item.purchaseRatePerPackagePaise != null || item.latestPurchaseRatePaise != null
+                                ? formatINRFromPair(item.latestPurchaseRatePaise ?? item.purchaseRatePerPackagePaise)
+                                : '—'}
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              Disc: {item.purchaseDiscountPercent != null ? `${Number(item.purchaseDiscountPercent).toFixed(2)}%` : '—'}
+                              {item.purchaseDiscountAmountPaise != null ? ` (${formatINRFromPair(item.purchaseDiscountAmountPaise)})` : ''}
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              Exp: {formatINRFromPair(item.latestAllocatedExpensePerPackagePaise ?? 0)}
+                            </div>
+                            <div className="text-[10px] font-bold text-blue-900">
+                              Landed: {formatINRFromPair(item.latestBatchLandedCostPerPackagePaise ?? item.landedCostInclGstPerPackagePaise)}
+                            </div>
+                          </td>
+                        )}
                         <td className={`text-right font-bold ${isDiscrepancy ? 'text-rose-700' : 'text-emerald-800'}`}>
                           {item.cashSellingRatePerPackagePaise != null || item.approvedSellingRate != null ? (
                             <>
@@ -308,9 +342,29 @@ export const ErpProductReviewPage: React.FC = () => {
                             </>
                           ) : 'Missing'}
                         </td>
+                        {isFinancial && (
+                          <td className="text-right text-[11px]">
+                            <div className={`font-bold ${(item.cashGrossProfitPaise ?? 0) < 0 ? 'text-rose-700' : 'text-emerald-800'}`}>
+                              Cash: {item.cashGrossProfitPaise != null ? `${formatINRFromPair(item.cashGrossProfitPaise)} (${Number(item.cashGrossMarginPercent ?? 0).toFixed(1)}% GM)` : '—'}
+                            </div>
+                            <div className={`font-semibold ${(item.creditGrossProfitPaise ?? 0) < 0 ? 'text-rose-700' : 'text-blue-800'}`}>
+                              Credit: {item.creditGrossProfitPaise != null ? `${formatINRFromPair(item.creditGrossProfitPaise)} (${Number(item.creditGrossMarginPercent ?? 0).toFixed(1)}% GM)` : '—'}
+                            </div>
+                            {item.cashMarkupPercent != null && (
+                              <div className="text-[10px] text-slate-500">
+                                Markup: {Number(item.cashMarkupPercent).toFixed(1)}%
+                              </div>
+                            )}
+                          </td>
+                        )}
                         <td className="text-xs">
                           <p>{item.gstRate ?? 0}% · {item.hsnCode || 'Missing HSN'}</p>
                           <ErpStatusBadge status={item.taxVerified ? 'verified' : item.taxClassificationStatus || 'unverified'} />
+                          {!item.taxVerified && (!item.hsnCode || Number(item.gstRate || 0) === 0) && (
+                            <div className="text-[10px] text-rose-700 font-semibold mt-0.5">
+                              Unconfirmed (Billing Blocked)
+                            </div>
+                          )}
                         </td>
                         <td className="text-xs">
                           {item.billingEligible ? (
@@ -323,7 +377,7 @@ export const ErpProductReviewPage: React.FC = () => {
                             </span>
                           )}
                           <div className="text-[11px] text-slate-600 mt-0.5">
-                            {[...flags, ...errs].filter(Boolean).slice(0, 4).join(' · ') || 'Complete'}
+                            {summaryBadges.slice(0, 4).join(' · ') || 'Complete'}
                           </div>
                         </td>
                         <td>
@@ -357,6 +411,22 @@ export const ErpProductReviewPage: React.FC = () => {
           {editItem?.pendingPriceReview?.hasPending && (
             <div className="p-2.5 rounded bg-amber-50 border border-amber-200 text-xs text-amber-900">
               Pending submission prefilled below. Previously approved prices remain live until you click Approve Pricing.
+            </div>
+          )}
+          {isFinancial && editItem && (
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1.5">
+              <div className="font-bold text-slate-800">
+                Synchronized Procurement Summary {editItem.latestSupplierName ? `· ${editItem.latestSupplierName}` : ''}
+                {editItem.latestProcurementRef ? ` (${editItem.latestProcurementRef})` : ''}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                <div>Wholesale Rate: <strong>{formatINRFromPair(editItem.latestPurchaseRatePaise ?? editItem.purchaseRatePerPackagePaise)}</strong></div>
+                <div>Purchase Disc: <strong>{editItem.purchaseDiscountPercent != null ? `${Number(editItem.purchaseDiscountPercent).toFixed(2)}%` : '—'}</strong> ({formatINRFromPair(editItem.purchaseDiscountAmountPaise)})</div>
+                <div>Alloc Expense/Pkg: <strong>{formatINRFromPair(editItem.latestAllocatedExpensePerPackagePaise ?? 0)}</strong></div>
+                <div>Landed Cost/Pkg: <strong className="text-blue-900">{formatINRFromPair(editItem.latestBatchLandedCostPerPackagePaise ?? editItem.landedCostInclGstPerPackagePaise)}</strong></div>
+                <div>Cash GP &amp; GM: <strong className="text-emerald-800">{formatINRFromPair(editItem.cashGrossProfitPaise)} ({editItem.cashGrossMarginPercent ?? 0}% GM / {editItem.cashMarkupPercent ?? 0}% Markup)</strong></div>
+                <div>Credit GP &amp; GM: <strong className="text-blue-900">{formatINRFromPair(editItem.creditGrossProfitPaise)} ({editItem.creditGrossMarginPercent ?? 0}% GM / {editItem.creditMarkupPercent ?? 0}% Markup)</strong></div>
+              </div>
             </div>
           )}
           <div className="grid grid-cols-2 gap-3">

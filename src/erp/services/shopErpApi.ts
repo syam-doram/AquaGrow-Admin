@@ -308,7 +308,9 @@ export const shopErpApi = {
     limit?: number;
     paginate?: boolean;
   }) => erpGet<any>(`/shop/inventory/movements${buildQs(params)}`),
-  getInventoryAlerts: (days = 60) => erpGet<any>(`/shop/inventory/alerts${buildQs({ days })}`),
+  getInventoryAlerts: (days = 30) => erpGet<any>(`/shop/inventory/alerts${buildQs({ days })}`),
+  getInventoryAlertsPreview: (days = 30) =>
+    erpGet<any>(`/shop/inventory/alerts/whatsapp-preview${buildQs({ days })}`),
   getDailyInventoryReport: (params?: string | { date?: string; company?: string; category?: string; productId?: string; stockFilter?: string }) =>
     erpGet<any>(`/shop/inventory/daily-report${buildQs(typeof params === 'string' ? { date: params } : params)}`),
   listPhysicalStockCounts: (params?: { date?: string; status?: string; productId?: string }) =>

@@ -14,6 +14,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Sliders,
+  MessageSquare,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
@@ -74,7 +75,11 @@ export const ErpInventoryPage: React.FC = () => {
   const [tab, setTab] = useState<'batches' | 'alerts' | 'movements' | 'by-company' | 'daily-print'>('batches');
   const [ownershipFilter, setOwnershipFilter] = useState('');
   const [productFilter, setProductFilter] = useState('');
-  const [expDays, setExpDays] = useState('60');
+  const [expDays, setExpDays] = useState('30');
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewData, setPreviewData] = useState<any>(null);
+  const [copiedPreview, setCopiedPreview] = useState(false);
   const [dailyDate, setDailyDate] = useState(() => getIstDateKey());
   const [dailyCompany, setDailyCompany] = useState('');
   const [dailyCategory, setDailyCategory] = useState('');
@@ -188,7 +193,7 @@ export const ErpInventoryPage: React.FC = () => {
           productId: productFilter || undefined,
           ownershipType: ownershipFilter || undefined,
         }),
-        shopErpApi.getInventoryAlerts(Number(expDays || 60)),
+        shopErpApi.getInventoryAlerts(Number(expDays || 30)),
         isFinancial ? shopErpApi.getInventoryValuation() : Promise.resolve(null),
         shopErpApi.listStockMovements({ productId: productFilter || undefined, paginate: true, page: 1, limit: 1 }),
         shopErpApi.getInventoryByCompany(),
@@ -955,9 +960,14 @@ export const ErpInventoryPage: React.FC = () => {
                             </span>
                           )}
                         </td>
-                        <td className="font-mono font-bold text-xs">
-                          <div>{b.batchNumber}</div>
-                          {hasZeroCost && (
+        <td className="font-mono font-bold text-xs">
+          <div>{b.batchNumber}</div>
+          {b.manufacturerBatchNumber && b.manufacturerBatchNumber !== b.batchNumber && (
+            <div className="text-[10px] font-normal text-slate-500 font-sans">
+              Mfg Batch: {b.manufacturerBatchNumber}
+            </div>
+          )}
+          {hasZeroCost && (
                             <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-sans">
                               Cost Missing
                             </span>
@@ -984,6 +994,11 @@ export const ErpInventoryPage: React.FC = () => {
                                 <div className="text-[10px] text-slate-500">
                                   {formatINRFromPair(unitCostBase)} / {disp.baseUnitLabel}
                                 </div>
+                                {Number(b.allocatedExpensePerPackagePaise || 0) > 0 && (
+                                  <div className="text-[10px] text-blue-700">
+                                    Incl. {formatINRFromPair(b.allocatedExpensePerPackagePaise)} exp/pkg
+                                  </div>
+                                )}
                               </>
                             )}
                           </td>
@@ -1039,9 +1054,31 @@ export const ErpInventoryPage: React.FC = () => {
         </div>
       ) : tab === 'alerts' ? (
         <div className="space-y-4">
-          <div className="erp-card p-3 flex items-center gap-2 text-xs">
-            <label className="font-bold text-slate-700">Expiry Window (Days):</label>
-            <input type="number" min="1" value={expDays} onChange={(e) => setExpDays(e.target.value)} className="erp-input w-24 text-xs" />
+          <div className="erp-card p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <label className="font-bold text-slate-700">Expiry Window (Days):</label>
+              <input type="number" min="1" value={expDays} onChange={(e) => setExpDays(e.target.value)} className="erp-input w-24 text-xs" />
+            </div>
+            <button
+              type="button"
+              data-testid="prepare-wa-expiry-preview-btn"
+              onClick={async () => {
+                setPreviewOpen(true);
+                setPreviewLoading(true);
+                setCopiedPreview(false);
+                try {
+                  const res = await shopErpApi.getInventoryAlertsPreview(Number(expDays || 30));
+                  setPreviewData(res);
+                } catch (e) {
+                  setPreviewData({ error: formatErpError(e) });
+                } finally {
+                  setPreviewLoading(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
+            >
+              <MessageSquare size={13} /> Prepare Office WhatsApp Expiry Alert (Dry-Run)
+            </button>
           </div>
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             <div className="erp-card p-4 space-y-2">
@@ -1057,22 +1094,38 @@ export const ErpInventoryPage: React.FC = () => {
               })}
             </div>
             <div className="erp-card p-4 space-y-2">
-              <h3 className="text-xs font-bold uppercase text-amber-800">Near Expiry Batches ({alerts?.nearExpiryCount ?? 0})</h3>
-              {(alerts?.nearExpiryBatches || []).map((b: any) => (
-                <div key={b._id} className="p-2 rounded border border-amber-200 bg-amber-50/50 text-xs flex justify-between">
-                  <span>{b.productId?.name} ({b.batchNumber})</span>
-                  <strong>{formatDateDMY(b.expiryDate)}</strong>
-                </div>
-              ))}
+              <h3 className="text-xs font-bold uppercase text-amber-800">Near Expiry Batches ≤{alerts?.daysWindow ?? (Number(expDays) || 30)}d ({alerts?.nearExpiryCount ?? 0})</h3>
+              {(alerts?.nearExpiryBatches || []).map((b: any) => {
+                const d = formatPackageAndBaseDisplay(b.availableQuantity ?? 0, b.productId || {});
+                return (
+                  <div key={b._id} className="p-2 rounded border border-amber-200 bg-amber-50/50 text-xs flex justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-slate-900">{b.productId?.name} ({b.manufacturerBatchNumber || b.batchNumber})</p>
+                      <p className="text-[10px] text-slate-600">
+                        Rem: {d.packageLabel} ({d.secondaryLabel})
+                        {isFinancial && b.supplierId?.name ? ` · ${b.supplierId.name}` : ''}
+                        {b.goodsReceiptId?.receiptNumber ? ` · ${b.goodsReceiptId.receiptNumber}` : ''}
+                      </p>
+                    </div>
+                    <strong className="shrink-0">{formatDateDMY(b.expiryDate)}</strong>
+                  </div>
+                );
+              })}
             </div>
             <div className="erp-card p-4 space-y-2">
               <h3 className="text-xs font-bold uppercase text-rose-800">Expired With Stock ({alerts?.expiredWithStockCount ?? 0})</h3>
               {(alerts?.expiredBatches || []).map((b: any) => {
                 const d = formatPackageAndBaseDisplay(b.availableQuantity ?? 0, b.productId || {});
                 return (
-                  <div key={b._id} className="p-2 rounded border border-rose-200 bg-rose-50/60 text-xs flex justify-between">
-                    <span>{b.productId?.name} ({b.batchNumber})</span>
-                    <strong>{d.packageLabel} exp {formatDateDMY(b.expiryDate)}</strong>
+                  <div key={b._id} className="p-2 rounded border border-rose-200 bg-rose-50/60 text-xs flex justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-slate-900">{b.productId?.name} ({b.manufacturerBatchNumber || b.batchNumber})</p>
+                      <p className="text-[10px] text-slate-600">
+                        {d.packageLabel} ({d.secondaryLabel}) · Billing Blocked
+                        {isFinancial && b.supplierId?.name ? ` · ${b.supplierId.name}` : ''}
+                      </p>
+                    </div>
+                    <strong className="shrink-0 text-rose-800">Exp {formatDateDMY(b.expiryDate)}</strong>
                   </div>
                 );
               })}
@@ -2006,6 +2059,50 @@ export const ErpInventoryPage: React.FC = () => {
         onConfirm={executeAdjustment}
         onCancel={() => setAdjConfirm(false)}
       />
+
+      {/* Dry-Run Office WhatsApp Expiry Summary Modal (Zero Live Dispatch) */}
+      <ErpModal
+        open={previewOpen}
+        onClose={() => setPreviewOpen(false)}
+        title="Office WhatsApp Expiry Alert Preview (Dry-Run Only)"
+        subtitle="Automatic sending stays disabled until owner activation; preview includes zero wholesale costs or margins."
+        size="lg"
+      >
+        {previewLoading ? (
+          <ErpLoadingState message="Preparing expiry alert summary..." />
+        ) : previewData?.error ? (
+          <ErpErrorBanner message={previewData.error} />
+        ) : previewData ? (
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded bg-blue-50 border border-blue-200 text-blue-900">
+              <span>
+                Window: <strong>{previewData.windowDays} days</strong> · Expired: <strong>{previewData.expiredCount}</strong> · Near Expiry: <strong>{previewData.nearExpiryCount}</strong>
+              </span>
+              <span className="px-2 py-0.5 rounded bg-slate-800 text-white font-bold text-[10px]">
+                Auto-Send: {previewData.autoSendEnabled ? 'ENABLED' : 'DISABLED (Dry-Run Only)'}
+              </span>
+            </div>
+            <pre className="p-3 rounded-lg bg-slate-950 text-emerald-100 font-mono text-[11px] whitespace-pre-wrap max-h-72 overflow-y-auto border border-slate-800">
+              {previewData.previewText}
+            </pre>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(previewData.previewText || '');
+                  setCopiedPreview(true);
+                }}
+                className="erp-btn-primary text-xs"
+              >
+                {copiedPreview ? 'Copied Summary!' : 'Copy Summary Text'}
+              </button>
+              <button type="button" onClick={() => setPreviewOpen(false)} className="erp-btn-secondary text-xs">
+                Close
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </ErpModal>
     </div>
   );
 };

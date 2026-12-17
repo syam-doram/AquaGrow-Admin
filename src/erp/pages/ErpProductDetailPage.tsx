@@ -94,7 +94,10 @@ export const ErpProductDetailPage: React.FC = () => {
             <dt className="text-slate-500">Loose Sale Allowed:</dt>
             <dd className="font-semibold">{product.allowLooseSale ? 'Yes (kg / g / L / ml)' : 'No (Sealed Packages Only)'}</dd>
             <dt className="text-slate-500">Stock on Hand:</dt>
-            <dd className="font-bold">{product.stockQuantity ?? 0} {product.baseStockUnit}</dd>
+            <dd className="font-bold">
+              {product.packagesInStock != null ? `${product.packagesInStock} ${product.packageType || 'Pkg'} · ` : ''}
+              {product.stockQuantity ?? 0} {product.baseStockUnit}
+            </dd>
             <dt className="text-slate-500">MRP / {product.packageType || 'Pkg'}:</dt>
             <dd className="font-bold">{formatINRFromPair(product.mrpPerPackagePaise ?? product.mrpPaise, product.mrp)}</dd>
             <dt className="text-slate-500">Cash Selling Rate:</dt>
@@ -133,6 +136,42 @@ export const ErpProductDetailPage: React.FC = () => {
               </>
             )}
           </dl>
+
+          {isFinancial && (
+            <div className="mt-4 pt-3 border-t border-slate-200 space-y-2 text-xs">
+              <p className="text-[11px] font-bold uppercase text-blue-800">Latest Synchronized Procurement Snapshot</p>
+              <dl className="grid grid-cols-2 gap-y-1.5 gap-x-3">
+                <dt className="text-slate-500">Latest Supplier:</dt>
+                <dd className="font-semibold text-slate-900">
+                  {product.latestSupplierName || '—'}
+                  {Array.isArray(product.supplierIds) && product.supplierIds.length > 1
+                    ? ` (+${product.supplierIds.length - 1} other supplier)`
+                    : ''}
+                </dd>
+                <dt className="text-slate-500">Latest PO / GRN Ref:</dt>
+                <dd className="font-mono font-semibold text-slate-800">{product.latestProcurementRef || '—'}</dd>
+                <dt className="text-slate-500">Latest Purchase Date:</dt>
+                <dd className="font-semibold">{product.latestPurchaseDate ? formatDateDMY(product.latestPurchaseDate) : '—'}</dd>
+                <dt className="text-slate-500">Latest / Prev Rate:</dt>
+                <dd className="font-semibold">
+                  {product.latestPurchaseRatePaise != null ? formatINRFromPair(product.latestPurchaseRatePaise) : '—'}
+                  {product.previousPurchaseRatePaise != null
+                    ? ` (Prev ${formatINRFromPair(product.previousPurchaseRatePaise)})`
+                    : ''}
+                </dd>
+                <dt className="text-slate-500">Received MRP (GRN):</dt>
+                <dd className="font-semibold">{product.latestReceivedMrpPaise != null ? formatINRFromPair(product.latestReceivedMrpPaise) : '—'}</dd>
+                <dt className="text-slate-500">Allocated Expense / Pkg:</dt>
+                <dd className="font-semibold">{formatINRFromPair(product.latestAllocatedExpensePerPackagePaise ?? 0)}</dd>
+                <dt className="text-slate-500">Latest Batch Landed Cost:</dt>
+                <dd className="font-bold text-blue-900">
+                  {product.latestBatchLandedCostPerPackagePaise != null
+                    ? formatINRFromPair(product.latestBatchLandedCostPerPackagePaise)
+                    : '—'}
+                </dd>
+              </dl>
+            </div>
+          )}
           {Array.isArray(product.adminReviewFlags) && product.adminReviewFlags.length > 0 && (
             <div className="p-2.5 rounded bg-amber-50 border border-amber-200 text-xs text-amber-900">
               <strong>Readiness Flags:</strong> {product.adminReviewFlags.join(', ')}
@@ -160,11 +199,29 @@ export const ErpProductDetailPage: React.FC = () => {
                 ) : (
                   batches.map((b) => (
                     <tr key={b._id}>
-                      <td className="font-mono font-bold">{b.batchNumber}</td>
+                      <td className="font-mono font-bold">
+                        <div>{b.batchNumber}</div>
+                        {b.manufacturerBatchNumber && b.manufacturerBatchNumber !== b.batchNumber && (
+                          <div className="text-[10px] font-normal text-slate-500">Mfg: {b.manufacturerBatchNumber}</div>
+                        )}
+                      </td>
                       <td><ErpStatusBadge status={b.ownershipType || 'owned'} /></td>
                       <td>{b.availableQuantity ?? b.quantity} / {b.quantity} {product.baseStockUnit}</td>
                       <td>{formatDateDMY(b.expiryDate)}</td>
-                      {isFinancial && <td className="text-right font-semibold">{formatINRFromPair(b.landedCostPaise ?? b.unitCostPaise)}</td>}
+                      {isFinancial && (
+                        <td className="text-right font-semibold">
+                          <div>
+                            {b.landedCostPerPackagePaise != null
+                              ? `${formatINRFromPair(b.landedCostPerPackagePaise)} / ${product.packageType || 'Pkg'}`
+                              : formatINRFromPair(b.landedCostPaise ?? b.unitCostPaise)}
+                          </div>
+                          {b.landedCostPerPackagePaise != null && (b.landedCostPaise ?? b.unitCostPaise) != null && (
+                            <div className="text-[10px] font-normal text-slate-500">
+                              {formatINRFromPair(b.landedCostPaise ?? b.unitCostPaise)} / {product.baseStockUnit || 'unit'}
+                            </div>
+                          )}
+                        </td>
+                      )}
                       <td><ErpStatusBadge status={b.status} /></td>
                     </tr>
                   ))

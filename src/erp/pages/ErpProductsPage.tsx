@@ -4,7 +4,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
-import { formatErpError, formatINR, formatINRFromPair, generateIdempotencyKey } from '../utils/formatters';
+import { formatDateDMY, formatErpError, formatINR, formatINRFromPair, generateIdempotencyKey } from '../utils/formatters';
 import { computeProductPricingPreview } from '../utils/productPricing';
 import {
   ALLOWED_BASE_STOCK_UNITS,
@@ -394,6 +394,7 @@ export const ErpProductsPage: React.FC = () => {
                       <th className="text-right">GST %</th>
                       {isFinancial && <th className="text-right">Purchase Incl. GST</th>}
                       {isFinancial && <th className="text-right">Purchase Disc %</th>}
+                      {isFinancial && <th className="text-right">Landed Cost &amp; Latest Sync</th>}
                       <th className="text-right">Cash Disc %</th>
                       <th className="text-right">Cash Selling Rate</th>
                       <th className="text-right">Credit Disc %</th>
@@ -427,11 +428,12 @@ export const ErpProductsPage: React.FC = () => {
                                 const uInfo = validateProductUnitConfig(p);
                                 const factor = computeBaseUnitsPerPackage(p);
                                 const pkgs = baseQtyToPackages(p.stockQuantity ?? 0, factor);
+                                const sellablePkgs = baseQtyToPackages(p.sellableStockQuantity ?? p.stockQuantity ?? 0, factor);
                                 const effUnit = uInfo.effectiveBaseUnit || p.baseStockUnit || p.unit || '';
                                 return (
                                   <>
                                     <span className="font-bold">
-                                      {pkgs} {pluralizePackageType(pkgName, pkgs)}
+                                      Avail: {sellablePkgs} / Curr: {pkgs} {pluralizePackageType(pkgName, pkgs)}
                                     </span>{' '}
                                     ({p.stockQuantity ?? 0} {effUnit}) · {pkgName} ({p.packSize || 1} {uInfo.effectivePackUnit || effUnit})
                                     {p.allowLooseSale ? ' · Loose OK' : ''}
@@ -443,13 +445,27 @@ export const ErpProductsPage: React.FC = () => {
                           <td className="text-right font-semibold text-xs">
                             {formatINRFromPair(p.mrpPerPackagePaise ?? p.mrpPaise, p.mrp)}
                             <p className="text-[10px] font-normal text-slate-500">/ {pkgName}</p>
+                            {isFinancial && p.latestReceivedMrpPaise != null && p.latestReceivedMrpPaise !== (p.mrpPerPackagePaise ?? p.mrpPaise) && (
+                              <p className="text-[10px] font-semibold text-amber-700">
+                                Recd: {formatINRFromPair(p.latestReceivedMrpPaise)}
+                              </p>
+                            )}
                           </td>
                           {isFinancial && (
                             <td className="text-right text-xs">
-                              {p.purchaseRate != null || p.purchaseRatePaise != null ? (
+                              {p.purchaseRate != null || p.purchaseRatePaise != null || p.latestPurchaseRatePaise != null ? (
                                 <>
-                                  <span className="font-semibold">{formatINRFromPair(p.purchaseRatePerPackagePaise ?? p.purchaseRatePaise, p.purchaseRate)}</span>
-                                  <p className="text-[10px] text-slate-500">{p.rateTaxBasis === 'exclusive' ? 'Excl. GST' : 'Incl. GST'}</p>
+                                  <span className="font-semibold">
+                                    {formatINRFromPair(p.latestPurchaseRatePaise ?? p.purchaseRatePerPackagePaise ?? p.purchaseRatePaise, p.purchaseRate)}
+                                  </span>
+                                  <p className="text-[10px] text-slate-500">
+                                    {(p.latestPurchaseRateTaxBasis || p.rateTaxBasis) === 'exclusive' ? 'Excl. GST' : 'Incl. GST'}
+                                  </p>
+                                  {p.previousPurchaseRatePaise != null && (
+                                    <p className="text-[10px] text-slate-500">
+                                      Prev: {formatINRFromPair(p.previousPurchaseRatePaise)}
+                                    </p>
+                                  )}
                                 </>
                               ) : 'Unset'}
                             </td>
@@ -472,6 +488,32 @@ export const ErpProductsPage: React.FC = () => {
                                   {Number(p.purchaseDiscountPercent).toFixed(2)}%
                                 </span>
                               ) : '—'}
+                            </td>
+                          )}
+                          {isFinancial && (
+                            <td className="text-right text-xs">
+                              <span className="font-bold text-blue-900">
+                                {p.latestBatchLandedCostPerPackagePaise != null
+                                  ? formatINRFromPair(p.latestBatchLandedCostPerPackagePaise)
+                                  : p.landedCostInclGstPerPackagePaise != null
+                                    ? formatINRFromPair(p.landedCostInclGstPerPackagePaise)
+                                    : '—'}
+                              </span>
+                              {p.latestSupplierName && (
+                                <p className="text-[10px] text-slate-700 font-semibold truncate max-w-[140px] ml-auto" title={p.latestSupplierName}>
+                                  {p.latestSupplierName}
+                                </p>
+                              )}
+                              {p.latestPurchaseDate && (
+                                <p className="text-[10px] text-slate-500">
+                                  {formatDateDMY(p.latestPurchaseDate)}
+                                </p>
+                              )}
+                              {p.latestProcurementRef && (
+                                <p className="text-[10px] font-mono text-slate-500">
+                                  {p.latestProcurementRef}
+                                </p>
+                              )}
                             </td>
                           )}
                           <td className="text-right text-xs font-semibold text-emerald-800">
