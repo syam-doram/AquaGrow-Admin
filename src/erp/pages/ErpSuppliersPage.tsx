@@ -1,429 +1,580 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Banknote, Plus, RefreshCw, Search, Truck } from 'lucide-react';
+import {
+  AlertTriangle,
+  Banknote,
+  Building2,
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  ShoppingBag,
+  Truck,
+  Wallet,
+} from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { shopErpApi } from '../services/shopErpApi';
+import { clearErpApiCache, shopErpApi } from '../services/shopErpApi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
 import { formatDateDMY, formatErpError, formatINRFromPair } from '../utils/formatters';
 import { SUPPLIER_PAYMENT_UPDATED_EVENT } from '../utils/supplierPaymentHelpers';
-import { SupplierPaymentModal } from '../components/SupplierPaymentModal';
+import { SupplierEditModal } from '../components/SupplierEditModal';
 import {
   ErpEmptyState,
   ErpErrorBanner,
+  ErpKpiCard,
   ErpLoadingState,
-  ErpModal,
   ErpPageHeader,
+  ErpPaginationBar,
   ErpRestrictedPanel,
   ErpStatusBadge,
   ErpSuccessBanner,
 } from '../components/ErpUi';
 
+function formatPaymentStatusBadge(status?: string): { label: string; tone: 'green' | 'amber' | 'red' | 'royal' | 'slate' } {
+  switch (String(status || '').toUpperCase()) {
+    case 'OVERDUE':
+      return { label: 'OVERDUE', tone: 'red' };
+    case 'UNPAID':
+      return { label: 'UNPAID', tone: 'amber' };
+    case 'PARTIAL':
+      return { label: 'PARTIAL', tone: 'royal' };
+    case 'PAID':
+      return { label: 'PAID', tone: 'green' };
+    case 'NO_DUES':
+    default:
+      return { label: 'NO DUES', tone: 'slate' };
+  }
+}
+
 export const ErpSuppliersPage: React.FC = () => {
   const { user } = useAuth();
   const isFinancial = isFinancialRole(user?.role, user?.backendRole);
   const canCreate = hasErpPermission(user?.role, 'purchases:create', user?.backendRole, user?.permissions);
-  const canPay =
-    (isFinancial &&
-      (hasErpPermission(user?.role, 'purchases:rates:view', user?.backendRole, user?.permissions) ||
-        hasErpPermission(user?.role, 'purchases:payments:verify', user?.backendRole, user?.permissions))) ||
-    hasErpPermission(user?.role, 'purchases:payments:submit', user?.backendRole, user?.permissions);
 
   const [q, setQ] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'true' | 'false'>('all');
   const [typeFilter, setTypeFilter] = useState('');
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState('');
+  const [sortBy, setSortBy] = useState('name');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [page, setPage] = useState(1);
+  const limit = 25;
+
   const [suppliers, setSuppliers] = useState<any[]>([]);
   const [companies, setCompanies] = useState<any[]>([]);
+  const [summary, setSummary] = useState<any>(null);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  const [selected, setSelected] = useState<any>(null);
-  const [supProducts, setSupProducts] = useState<any[]>([]);
-  const [ledger, setLedger] = useState<any>(null);
-  const [ledgerFrom, setLedgerFrom] = useState('');
-  const [ledgerTo, setLedgerTo] = useState('');
-  const [detailLoading, setDetailLoading] = useState(false);
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editingSupplier, setEditingSupplier] = useState<any | null>(null);
 
-  const [createOpen, setCreateOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [sForm, setSForm] = useState({
-    name: '',
-    code: '',
-    supplierType: 'wholesaler',
-    phoneNumber: '',
-    city: '',
-    state: 'Telangana',
-    gstin: '',
-    paymentTermsDays: '30',
-    creditLimit: '0',
-    companyIds: [] as string[],
-  });
-
-  const [payOpen, setPayOpen] = useState(false);
-
-  const loadSuppliers = useCallback(async () => {
+  const loadDirectory = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const [supRes, compRes] = await Promise.all([
-        shopErpApi.listSuppliers({ q, supplierType: typeFilter || undefined, isActive: 'all' }),
+        shopErpApi.listSuppliers({
+          q: q.trim() || undefined,
+          isActive: statusFilter,
+          supplierType: typeFilter || undefined,
+          paymentStatus: isFinancial && paymentStatusFilter ? paymentStatusFilter : undefined,
+          sortBy,
+          sortDir,
+          page,
+          limit,
+          paginate: true,
+        }),
         shopErpApi.listCompanies({ isActive: 'true' }),
       ]);
-      setSuppliers(Array.isArray(supRes) ? supRes : supRes?.items || []);
+
+      const rows = Array.isArray(supRes) ? supRes : supRes?.items || [];
+      setSuppliers(rows);
+      setTotal(supRes?.total ?? rows.length);
+      setTotalPages(supRes?.totalPages ?? 1);
+      setSummary(supRes?.summary || null);
       setCompanies(Array.isArray(compRes) ? compRes : compRes?.items || []);
     } catch (err) {
       setError(formatErpError(err));
     } finally {
       setLoading(false);
     }
-  }, [q, typeFilter]);
+  }, [q, statusFilter, typeFilter, paymentStatusFilter, sortBy, sortDir, page, isFinancial]);
 
   useEffect(() => {
-    loadSuppliers();
-  }, [loadSuppliers]);
-
-  const inspectSupplier = useCallback(async (sup: any, fDate = ledgerFrom, tDate = ledgerTo) => {
-    setSelected(sup);
-    setDetailLoading(true);
-    try {
-      const [pRes, lRes] = await Promise.allSettled([
-        shopErpApi.getSupplierProducts(sup._id),
-        isFinancial ? shopErpApi.getSupplierLedger(sup._id, { from: fDate || undefined, to: tDate || undefined }) : Promise.resolve(null),
-      ]);
-      setSupProducts(pRes.status === 'fulfilled' ? pRes.value?.products || [] : []);
-      setLedger(lRes.status === 'fulfilled' ? lRes.value : null);
-    } finally {
-      setDetailLoading(false);
-    }
-  }, [isFinancial, ledgerFrom, ledgerTo]);
+    void loadDirectory();
+  }, [loadDirectory]);
 
   useEffect(() => {
     const onPaymentUpdated = () => {
-      void loadSuppliers();
-      if (selected) void inspectSupplier(selected);
+      clearErpApiCache();
+      void loadDirectory();
     };
     window.addEventListener(SUPPLIER_PAYMENT_UPDATED_EVENT, onPaymentUpdated);
     return () => window.removeEventListener(SUPPLIER_PAYMENT_UPDATED_EVENT, onPaymentUpdated);
-  }, [loadSuppliers, inspectSupplier, selected]);
+  }, [loadDirectory]);
 
-  const handleCreateSupplier = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (saving) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const created = await shopErpApi.createSupplier({
-        ...sForm,
-        paymentTermsDays: Number(sForm.paymentTermsDays || 0),
-        creditLimit: Number(sForm.creditLimit || 0),
-      });
-      setCreateOpen(false);
-      setSuccess(`Supplier "${created.name}" created.`);
-      setSForm({ name: '', code: '', supplierType: 'wholesaler', phoneNumber: '', city: '', state: 'Telangana', gstin: '', paymentTermsDays: '30', creditLimit: '0', companyIds: [] });
-      await loadSuppliers();
-    } catch (err) {
-      setError(formatErpError(err));
-    } finally {
-      setSaving(false);
+  const handleSortToggle = (col: string) => {
+    setPage(1);
+    if (sortBy === col) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortBy(col);
+      setSortDir(col === 'name' || col === 'code' ? 'asc' : 'desc');
     }
   };
 
-  const handleSupplierPaymentSuccess = async (res: any) => {
-    const sp = res?.supplierPayment;
-    setSuccess(
-      sp?.verificationStatus === 'PENDING_VERIFICATION'
-        ? `Supplier payment entry (${sp.paymentNumber}) submitted as PENDING_VERIFICATION.`
-        : `Supplier payment (${sp?.paymentNumber || ''}) recorded and synchronized cleanly.`
-    );
-    await loadSuppliers();
-    if (selected) await inspectSupplier(selected);
+  const resetFilters = () => {
+    setQ('');
+    setStatusFilter('all');
+    setTypeFilter('');
+    setPaymentStatusFilter('');
+    setSortBy('name');
+    setSortDir('asc');
+    setPage(1);
   };
 
   return (
     <div className="space-y-5">
       <ErpPageHeader
-        title="Suppliers, Payment Terms & Chronological Ledger"
-        subtitle="Manage wholesale suppliers, mapped products, date-wise ledgers & FIFO/multi-PO settlements"
-        breadcrumbs={[{ label: 'Shop ERP' }, { label: 'Suppliers' }]}
+        title="Supplier Management & Procurement Directory"
+        subtitle="Manage wholesale suppliers, procurement commitments, verified payables, overdue bills & unallocated advances"
+        breadcrumbs={[{ label: 'KAKATIYA AQUA NEEDS' }, { label: 'Supplier Management' }]}
         actions={
           canCreate && (
-            <button type="button" onClick={() => setCreateOpen(true)} className="erp-btn-primary text-xs">
+            <button
+              type="button"
+              data-testid="add-supplier-btn"
+              onClick={() => {
+                setEditingSupplier(null);
+                setEditModalOpen(true);
+              }}
+              className="erp-btn-primary text-xs"
+            >
               <Plus size={15} /> Add Supplier
             </button>
           )
         }
       />
 
-      {error && <ErpErrorBanner message={error} onRetry={loadSuppliers} onDismiss={() => setError(null)} />}
+      {error && <ErpErrorBanner message={error} onRetry={loadDirectory} onDismiss={() => setError(null)} />}
       {success && <ErpSuccessBanner message={success} onDismiss={() => setSuccess(null)} />}
 
+      {/* 8 Canonical Backend KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <ErpKpiCard
+          label="Total Suppliers"
+          value={summary?.totalSuppliers ?? total}
+          sublabel="Registered wholesale master"
+          icon={<Truck size={18} />}
+          tone="royal"
+        />
+        <ErpKpiCard
+          label="Active Suppliers"
+          value={summary?.activeSuppliers ?? suppliers.filter((s) => s.isActive !== false).length}
+          sublabel={`${summary?.inactiveSuppliers ?? 0} inactive`}
+          icon={<CheckCircle2 size={18} />}
+          tone="emerald"
+        />
+        {isFinancial && (
+          <>
+            <ErpKpiCard
+              label="Total Booked Purchases"
+              value={formatINRFromPair(summary?.totalBookedPurchasesPaise)}
+              sublabel="Posted GRNs + settlements"
+              icon={<ShoppingBag size={18} />}
+              tone="slate"
+            />
+            <ErpKpiCard
+              label="Total Verified Payments"
+              value={formatINRFromPair(summary?.totalVerifiedPaymentsPaise)}
+              sublabel="Confirmed cash / bank / UPI / cleared cheques"
+              icon={<Banknote size={18} />}
+              tone="emerald"
+            />
+            <ErpKpiCard
+              label="Outstanding Supplier Payable"
+              value={formatINRFromPair(summary?.outstandingPayablePaise)}
+              sublabel="Canonical unpaid liability"
+              icon={<Wallet size={18} />}
+              tone={Number(summary?.outstandingPayablePaise || 0) > 0 ? 'amber' : 'emerald'}
+            />
+            <ErpKpiCard
+              label="Overdue Payable"
+              value={formatINRFromPair(summary?.overduePayablePaise)}
+              sublabel="Past credit due date"
+              icon={<AlertTriangle size={18} />}
+              tone={Number(summary?.overduePayablePaise || 0) > 0 ? 'rose' : 'slate'}
+              onClick={() => {
+                setPaymentStatusFilter('OVERDUE');
+                setPage(1);
+              }}
+            />
+            <ErpKpiCard
+              label="Unallocated Supplier Advances"
+              value={formatINRFromPair(summary?.unallocatedAdvancePaise)}
+              sublabel="Available to allocate to POs"
+              icon={<Clock size={18} />}
+              tone="royal"
+            />
+            <ErpKpiCard
+              label="Open PO Commitments"
+              value={formatINRFromPair(summary?.openPoCommitmentPaise)}
+              sublabel="Approved unreceived orders"
+              icon={<Building2 size={18} />}
+              tone="slate"
+            />
+          </>
+        )}
+      </div>
+
+      {!isFinancial && (
+        <ErpRestrictedPanel
+          title="Financial Supplier Balances Redacted"
+          description="Operational supplier directory and PO counts are visible. GSTIN, payment terms, bank details, booked payable totals, and ledgers require Owner or Finance Admin authorization."
+        />
+      )}
+
+      {/* Search, Status, Type, Payment Status & Sort Filter Bar */}
       <div className="erp-card p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="relative">
+        <div
+          className={`grid grid-cols-1 sm:grid-cols-2 ${
+            isFinancial ? 'lg:grid-cols-6' : 'lg:grid-cols-4'
+          } gap-2.5 flex-1 min-w-[280px]`}
+        >
+          <div className="relative sm:col-span-2">
             <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search supplier, city, phone..." className="erp-input pl-8 text-xs w-60" />
+            <input
+              value={q}
+              onChange={(e) => {
+                setPage(1);
+                setQ(e.target.value);
+              }}
+              placeholder="Search name, code, mobile, brand, city..."
+              data-testid="supplier-search-input"
+              className="erp-input text-xs"
+              style={{ paddingLeft: '2.1rem' }}
+            />
           </div>
-          <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} aria-label="Filter supplier type" className="erp-input text-xs w-44">
+
+          <select
+            value={statusFilter}
+            onChange={(e) => {
+              setPage(1);
+              setStatusFilter(e.target.value as any);
+            }}
+            aria-label="Filter supplier active status"
+            className="erp-input text-xs"
+          >
+            <option value="all">All Statuses</option>
+            <option value="true">Active Only</option>
+            <option value="false">Inactive Only</option>
+          </select>
+
+          <select
+            value={typeFilter}
+            onChange={(e) => {
+              setPage(1);
+              setTypeFilter(e.target.value);
+            }}
+            aria-label="Filter supplier type"
+            className="erp-input text-xs"
+          >
             <option value="">All Supplier Types</option>
             <option value="manufacturer">Manufacturer</option>
             <option value="distributor">Distributor</option>
             <option value="wholesaler">Wholesaler</option>
-            <option value="consignment_partner">Consignment Partner</option>
+            <option value="dealer">Dealer</option>
+            <option value="other">Other</option>
           </select>
+
+          {isFinancial && (
+            <>
+              <select
+                value={paymentStatusFilter}
+                onChange={(e) => {
+                  setPage(1);
+                  setPaymentStatusFilter(e.target.value);
+                }}
+                aria-label="Filter payment status"
+                className="erp-input text-xs"
+              >
+                <option value="">All Payment Statuses</option>
+                <option value="OVERDUE">Overdue Only</option>
+                <option value="UNPAID">Unpaid</option>
+                <option value="PARTIAL">Partially Paid</option>
+                <option value="PAID">Paid</option>
+                <option value="NO_DUES">No Dues</option>
+              </select>
+
+              <select
+                value={`${sortBy}:${sortDir}`}
+                onChange={(e) => {
+                  const [sb, sd] = e.target.value.split(':');
+                  setSortBy(sb || 'name');
+                  setSortDir((sd as 'asc' | 'desc') || 'asc');
+                  setPage(1);
+                }}
+                aria-label="Sort suppliers"
+                className="erp-input text-xs"
+              >
+                <option value="name:asc">Sort: Name (A–Z)</option>
+                <option value="code:asc">Sort: Code (A–Z)</option>
+                <option value="outstanding:desc">Sort: Highest Payable</option>
+                <option value="purchased:desc">Sort: Highest Purchased</option>
+                <option value="paid:desc">Sort: Highest Verified Paid</option>
+                <option value="lastPurchaseDate:desc">Sort: Latest Purchase</option>
+                <option value="totalPurchaseOrders:desc">Sort: Most POs</option>
+              </select>
+            </>
+          )}
         </div>
-        <button type="button" onClick={loadSuppliers} className="erp-btn-secondary text-xs">
-          <RefreshCw size={13} /> Refresh
-        </button>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {(q || statusFilter !== 'all' || typeFilter || paymentStatusFilter || sortBy !== 'name') && (
+            <button type="button" onClick={resetFilters} className="erp-btn-secondary text-xs py-1.5">
+              Reset
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              clearErpApiCache();
+              void loadDirectory();
+            }}
+            className="erp-btn-secondary text-xs"
+          >
+            <RefreshCw size={13} /> Refresh
+          </button>
+        </div>
       </div>
 
+      {/* Full-Width 13-Column Directory Table */}
       {loading ? (
-        <ErpLoadingState />
+        <ErpLoadingState message="Loading canonical supplier directory..." />
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Suppliers Table */}
-          <div className="erp-card overflow-hidden lg:col-span-5">
-            {suppliers.length === 0 ? (
-              <ErpEmptyState title="No suppliers found" description="Add distributors or manufacturers to track inward procurement and payables." />
-            ) : (
+        <div className="erp-card overflow-hidden">
+          {suppliers.length === 0 ? (
+            <ErpEmptyState
+              title="No Wholesale Suppliers Found"
+              description="Adjust active search or filters, or register a new wholesale supplier."
+            />
+          ) : (
+            <>
               <div className="overflow-x-auto">
-                <table className="w-full text-left erp-table">
+                <table className="w-full text-left erp-table [&>thead>tr>th]:px-1.5 [&>thead>tr>th]:py-2 [&>tbody>tr>td]:px-1.5 [&>tbody>tr>td]:py-2 text-[11px]">
                   <thead>
                     <tr>
-                      <th>Supplier</th>
-                      <th>Type</th>
-                      {isFinancial && <th>Payable / Terms</th>}
-                      <th>Action</th>
+                      <th className="cursor-pointer select-none whitespace-nowrap" onClick={() => handleSortToggle('code')}>
+                        Code
+                      </th>
+                      <th className="cursor-pointer select-none" onClick={() => handleSortToggle('name')}>
+                        Supplier Name
+                      </th>
+                      <th>Company &amp; Type</th>
+                      <th>Mobile</th>
+                      <th>Location</th>
+                      <th
+                        className="text-center cursor-pointer select-none whitespace-nowrap"
+                        onClick={() => handleSortToggle('totalPurchaseOrders')}
+                      >
+                        POs
+                      </th>
+                      {isFinancial && (
+                        <>
+                          <th
+                            className="text-right cursor-pointer select-none whitespace-nowrap"
+                            onClick={() => handleSortToggle('purchased')}
+                          >
+                            Purchased
+                          </th>
+                          <th
+                            className="text-right cursor-pointer select-none whitespace-nowrap"
+                            onClick={() => handleSortToggle('paid')}
+                          >
+                            Verified Paid
+                          </th>
+                          <th
+                            className="text-right cursor-pointer select-none whitespace-nowrap"
+                            onClick={() => handleSortToggle('outstanding')}
+                          >
+                            Outstanding
+                          </th>
+                          <th className="whitespace-nowrap">Terms</th>
+                        </>
+                      )}
+                      <th
+                        className="cursor-pointer select-none whitespace-nowrap"
+                        onClick={() => handleSortToggle('lastPurchaseDate')}
+                      >
+                        Last Purchase
+                      </th>
+                      {isFinancial && <th className="whitespace-nowrap">Status</th>}
+                      <th className="text-right sticky right-0 bg-slate-50 shadow-[-4px_0_6px_-4px_rgba(0,0,0,0.08)]">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {suppliers.map((s) => (
-                      <tr key={s._id} className={selected?._id === s._id ? 'bg-blue-50/70' : ''}>
-                        <td>
-                          <p className="font-bold text-slate-900">{s.name}</p>
-                          <p className="text-[11px] text-slate-500">{s.phoneNumber || '—'} · {s.city || '—'}</p>
-                        </td>
-                        <td><ErpStatusBadge status={s.supplierType || 'wholesaler'} /></td>
-                        {isFinancial && (
-                          <td className="text-xs">
-                            <p className="font-bold text-rose-700">{formatINRFromPair(s.outstandingPayablePaise)}</p>
-                            <p className="text-[11px] text-slate-500">{s.paymentTermsDays ?? 0}d terms</p>
+                    {suppliers.map((s) => {
+                      const payBadge = formatPaymentStatusBadge(s.paymentStatus);
+                      const companiesText = Array.isArray(s.companyNames) && s.companyNames.length > 0
+                        ? s.companyNames.slice(0, 1).join(', ') +
+                          (s.companyNames.length > 1 ? ` +${s.companyNames.length - 1}` : '')
+                        : '—';
+                      const fullCompanies = Array.isArray(s.companyNames) ? s.companyNames.join(', ') : '';
+                      const fullLoc = [s.city, s.state].filter(Boolean).join(', ') || '—';
+                      const shortLoc = s.city || s.state || '—';
+                      const advPaise = Number(s.unallocatedAdvancePaise || 0);
+
+                      return (
+                        <tr key={s._id} data-testid={`supplier-row-${s.code || s._id}`}>
+                          <td className="font-mono font-semibold text-blue-900 whitespace-nowrap">
+                            {s.code || 'SUP'}
                           </td>
-                        )}
-                        <td>
-                          <button type="button" onClick={() => inspectSupplier(s)} className="text-xs font-bold text-blue-700 hover:underline cursor-pointer">
-                            View
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                          <td className="min-w-[125px] max-w-[160px]">
+                            <Link
+                              to={`/erp/suppliers/${s._id}`}
+                              className="font-bold text-slate-900 hover:text-blue-700 hover:underline leading-snug block"
+                            >
+                              {s.name}
+                            </Link>
+                            {s.isActive === false && (
+                              <span className="mt-0.5 inline-block px-1.5 py-0.2 rounded bg-slate-200 text-slate-700 text-[9px] font-semibold">
+                                INACTIVE
+                              </span>
+                            )}
+                          </td>
+                          <td className="max-w-[130px]">
+                            <p className="text-slate-800 font-medium truncate" title={fullCompanies || companiesText}>
+                              {companiesText}
+                            </p>
+                            <div className="mt-0.5">
+                              <ErpStatusBadge status={s.supplierType || 'wholesaler'} />
+                            </div>
+                          </td>
+                          <td className="font-mono whitespace-nowrap">{s.phoneNumber || '—'}</td>
+                          <td className="text-slate-600 whitespace-nowrap" title={fullLoc}>
+                            {shortLoc}
+                          </td>
+                          <td className="text-center font-semibold text-slate-800">
+                            {s.totalPurchaseOrders ?? 0}
+                          </td>
+
+                          {isFinancial && (
+                            <>
+                              <td className="text-right font-semibold text-slate-900 whitespace-nowrap">
+                                {formatINRFromPair(s.totalBookedPurchasesPaise)}
+                              </td>
+                              <td className="text-right font-semibold text-emerald-700 whitespace-nowrap">
+                                {formatINRFromPair(s.totalVerifiedPaymentsPaise)}
+                              </td>
+                              <td className="text-right whitespace-nowrap">
+                                <p
+                                  className={`font-extrabold ${
+                                    Number(s.overduePayablePaise || 0) > 0
+                                      ? 'text-rose-700'
+                                      : Number(s.outstandingPayablePaise || 0) > 0
+                                        ? 'text-amber-800'
+                                        : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {formatINRFromPair(s.outstandingPayablePaise)}
+                                </p>
+                                {advPaise > 0 && (
+                                  <p className="text-[10px] text-sky-700 font-semibold">
+                                    Adv: {formatINRFromPair(advPaise)}
+                                  </p>
+                                )}
+                              </td>
+                              <td className="whitespace-nowrap text-slate-700">
+                                {Number(s.paymentTermsDays || 0) > 0 ? `${s.paymentTermsDays}d` : 'Due'}
+                              </td>
+                            </>
+                          )}
+
+                          <td className="whitespace-nowrap text-slate-600">
+                            {s.lastPurchaseDate ? formatDateDMY(s.lastPurchaseDate) : '—'}
+                          </td>
+
+                          {isFinancial && (
+                            <td>
+                              <ErpStatusBadge
+                                status={s.paymentStatus || 'NO_DUES'}
+                                label={payBadge.label}
+                                tone={payBadge.tone}
+                              />
+                              {Number(s.overduePayablePaise || 0) > 0 && (
+                                <p className="text-[10px] text-rose-700 font-semibold mt-0.5 whitespace-nowrap">
+                                  Overdue: {formatINRFromPair(s.overduePayablePaise)}
+                                </p>
+                              )}
+                            </td>
+                          )}
+
+                          <td className="text-right whitespace-nowrap sticky right-0 bg-white shadow-[-4px_0_6px_-4px_rgba(0,0,0,0.06)]">
+                            <div className="inline-flex items-center gap-1">
+                              <Link
+                                to={`/erp/suppliers/${s._id}`}
+                                data-testid={`view-supplier-${s.code || s._id}`}
+                                className="erp-btn-secondary py-1 px-1.5 text-[11px]"
+                              >
+                                Profile <ExternalLink size={10} />
+                              </Link>
+                              {canCreate && (
+                                <button
+                                  type="button"
+                                  data-testid={`edit-supplier-${s.code || s._id}`}
+                                  onClick={() => {
+                                    setEditingSupplier(s);
+                                    setEditModalOpen(true);
+                                  }}
+                                  className="erp-btn-secondary py-1 px-1.5 text-[11px]"
+                                  title="Edit Supplier"
+                                >
+                                  <Pencil size={10} />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
-            )}
-          </div>
 
-          {/* Detail & Financial Ledger */}
-          <div className="erp-card p-5 lg:col-span-7 space-y-4">
-            {!selected ? (
-              <div className="text-center py-14 text-xs text-slate-500">
-                <Truck size={30} className="mx-auto mb-2 text-slate-300" />
-                Select a supplier to inspect mapped SKUs{isFinancial ? ', date-wise financial ledger, and record PO/FIFO payments' : ' and product catalog mappings'}.
-              </div>
-            ) : detailLoading ? (
-              <ErpLoadingState message="Loading supplier details & ledger..." />
-            ) : (
-              <>
-                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-3">
-                  <div>
-                    <h3 className="text-base font-bold text-slate-900">{selected.name}</h3>
-                    <p className="text-xs text-slate-500">{selected.code || 'SUP'} · {selected.phoneNumber || 'No phone'} · {selected.city || ''}</p>
-                  </div>
-                  {canPay && (
-                    <button
-                      type="button"
-                      onClick={() => setPayOpen(true)}
-                      className="erp-btn-primary text-xs"
-                    >
-                      <Banknote size={14} /> Record Payment
-                    </button>
-                  )}
-                </div>
-
-                {/* Mapped Products */}
-                <div>
-                  <h4 className="text-xs font-bold uppercase text-slate-500 mb-1.5">Mapped Products ({supProducts.length})</h4>
-                  {supProducts.length === 0 ? (
-                    <p className="text-xs text-slate-500">No products directly mapped yet.</p>
-                  ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                      {supProducts.map((p: any) => (
-                        <span key={p._id} className="px-2 py-1 rounded bg-slate-100 text-xs font-medium text-slate-800 border border-slate-200">
-                          {p.name} ({p.code})
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Confidential Financial Ledger */}
-                {isFinancial ? (
-                  <div className="space-y-3 border-t border-slate-200 pt-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h4 className="text-xs font-bold uppercase text-slate-600">Chronological Financial Ledger</h4>
-                      <div className="flex items-center gap-1.5 text-xs">
-                        <input type="date" value={ledgerFrom} onChange={(e) => setLedgerFrom(e.target.value)} className="erp-input w-auto text-xs py-1" />
-                        <span>to</span>
-                        <input type="date" value={ledgerTo} onChange={(e) => setLedgerTo(e.target.value)} className="erp-input w-auto text-xs py-1" />
-                        <button type="button" onClick={() => inspectSupplier(selected, ledgerFrom, ledgerTo)} className="erp-btn-secondary py-1 px-2 text-xs">
-                          Apply
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                      <div className="p-2.5 rounded bg-slate-50 border border-slate-200">
-                        <p className="text-[10px] font-bold text-slate-500">Total Purchased</p>
-                        <p className="font-bold text-slate-900">{formatINRFromPair(ledger?.totalPurchasedPaise)}</p>
-                      </div>
-                      <div className="p-2.5 rounded bg-slate-50 border border-slate-200">
-                        <p className="text-[10px] font-bold text-slate-500">Consignment Settled</p>
-                        <p className="font-bold text-slate-900">{formatINRFromPair(ledger?.totalConsignmentSettledPaise)}</p>
-                      </div>
-                      <div className="p-2.5 rounded bg-emerald-50 border border-emerald-200">
-                        <p className="text-[10px] font-bold text-emerald-700">Paid + Credit Notes</p>
-                        <p className="font-bold text-emerald-950">{formatINRFromPair((ledger?.totalPaidPaise || 0) + (ledger?.totalReturnsCreditedPaise || 0))}</p>
-                      </div>
-                      <div className="p-2.5 rounded bg-rose-50 border border-rose-200">
-                        <p className="text-[10px] font-bold text-rose-700">Outstanding Payable</p>
-                        <p className="font-extrabold text-rose-900">{formatINRFromPair(ledger?.outstandingPaise)}</p>
-                      </div>
-                    </div>
-
-                    <div className="overflow-x-auto max-h-72 border border-slate-200 rounded-lg">
-                      <table className="w-full text-left erp-table">
-                        <thead>
-                          <tr>
-                            <th>Date</th>
-                            <th>Type</th>
-                            <th>Reference</th>
-                            <th className="text-right">Credit (+)</th>
-                            <th className="text-right">Debit (-)</th>
-                            <th className="text-right">Balance</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {(ledger?.entries || []).length === 0 ? (
-                            <tr>
-                              <td colSpan={6} className="text-center text-slate-500 py-4">No ledger movements in selected period.</td>
-                            </tr>
-                          ) : (
-                            (ledger?.entries || []).map((row: any, idx: number) => (
-                              <tr key={`${row.documentId}-${idx}`}>
-                                <td>{formatDateDMY(row.date)}</td>
-                                <td><ErpStatusBadge status={row.type} /></td>
-                                <td className="font-mono text-xs">{row.reference}</td>
-                                <td className="text-right text-slate-800">{row.creditPaise ? formatINRFromPair(row.creditPaise) : '—'}</td>
-                                <td className="text-right text-emerald-700">{row.debitPaise ? formatINRFromPair(row.debitPaise) : '—'}</td>
-                                <td className="text-right font-bold">{formatINRFromPair(row.balanceAfterPaise)}</td>
-                              </tr>
-                            ))
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                ) : (
-                  <ErpRestrictedPanel description="Supplier GSTIN, credit limits, payment terms, financial ledgers, and payable settlements are accessible to Owner and Finance Admin only." />
-                )}
-              </>
-            )}
-          </div>
+              <ErpPaginationBar
+                page={page}
+                totalPages={totalPages}
+                total={total}
+                limit={limit}
+                onPageChange={setPage}
+              />
+            </>
+          )}
         </div>
       )}
 
-      {/* Create Supplier Modal */}
-      <ErpModal open={createOpen} onClose={() => setCreateOpen(false)} title="Register Wholesale Supplier">
-        <form onSubmit={handleCreateSupplier} className="space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="text-xs font-bold text-slate-700">Supplier Name *</label>
-              <input required value={sForm.name} onChange={(e) => setSForm({ ...sForm, name: e.target.value })} className="erp-input mt-1" />
-            </div>
-            <div>
-              <label className="text-xs font-bold text-slate-700">Supplier Type</label>
-              <select value={sForm.supplierType} onChange={(e) => setSForm({ ...sForm, supplierType: e.target.value })} className="erp-input mt-1">
-                <option value="wholesaler">Wholesaler</option>
-                <option value="distributor">Distributor</option>
-                <option value="manufacturer">Manufacturer</option>
-                <option value="consignment_partner">Consignment Partner</option>
-              </select>
-            </div>
-            <div>
-              <label className="text-xs font-bold text-slate-700">Phone</label>
-              <input value={sForm.phoneNumber} onChange={(e) => setSForm({ ...sForm, phoneNumber: e.target.value })} className="erp-input mt-1" />
-            </div>
-            <div>
-              <label className="text-xs font-bold text-slate-700">City</label>
-              <input value={sForm.city} onChange={(e) => setSForm({ ...sForm, city: e.target.value })} className="erp-input mt-1" />
-            </div>
-            {isFinancial && (
-              <>
-                <div>
-                  <label className="text-xs font-bold text-slate-700">GSTIN</label>
-                  <input value={sForm.gstin} onChange={(e) => setSForm({ ...sForm, gstin: e.target.value })} className="erp-input mt-1 font-mono" />
-                </div>
-                <div>
-                  <label className="text-xs font-bold text-slate-700">Payment Terms (Days)</label>
-                  <input type="number" min="0" value={sForm.paymentTermsDays} onChange={(e) => setSForm({ ...sForm, paymentTermsDays: e.target.value })} className="erp-input mt-1" />
-                </div>
-              </>
-            )}
-          </div>
-          <div>
-            <label className="text-xs font-bold text-slate-700">Linked Companies / Brands</label>
-            <div className="max-h-28 overflow-y-auto border border-slate-200 rounded p-2 mt-1 grid grid-cols-2 gap-1 text-xs">
-              {companies.map((c) => {
-                const checked = sForm.companyIds.includes(c._id);
-                return (
-                  <label key={c._id} className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() =>
-                        setSForm((p) => ({
-                          ...p,
-                          companyIds: checked ? p.companyIds.filter((x) => x !== c._id) : [...p.companyIds, c._id],
-                        }))
-                      }
-                    />
-                    <span className="truncate">{c.name}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setCreateOpen(false)} className="erp-btn-secondary">Cancel</button>
-            <button type="submit" disabled={saving} className="erp-btn-primary">Register Supplier</button>
-          </div>
-        </form>
-      </ErpModal>
-
-      {/* Shared Supplier Payment Modal */}
-      <SupplierPaymentModal
-        open={payOpen}
-        onClose={() => setPayOpen(false)}
-        supplierContext={
-          selected
-            ? {
-                supplierId: selected._id,
-                supplierName: selected.name,
-                supplierCode: selected.code,
-                outstandingPayablePaise: ledger?.outstandingPaise ?? selected.outstandingPayablePaise,
-                unallocatedAdvancePaise: ledger?.unallocatedAdvancePaise ?? selected.unallocatedAdvancePaise,
-                purchaseOrders: ledger?.purchases || [],
-              }
-            : null
-        }
-        onSuccess={handleSupplierPaymentSuccess}
+      <SupplierEditModal
+        open={editModalOpen}
+        onClose={() => setEditModalOpen(false)}
+        supplier={editingSupplier}
+        companies={companies}
+        isFinancial={isFinancial}
+        onSaved={async (saved, isNew) => {
+          setSuccess(
+            isNew
+              ? `Supplier "${saved?.name}" (${saved?.code || ''}) registered.`
+              : `Supplier "${saved?.name}" updated.`
+          );
+          clearErpApiCache();
+          await loadDirectory();
+        }}
       />
     </div>
   );

@@ -43,6 +43,7 @@ import { canAccessErpRule, type ErpNavRule } from './erp/rbac/erpPermissions';
 import { ErpDashboardPage } from './erp/pages/ErpDashboardPage';
 import { ErpCompaniesPage } from './erp/pages/ErpCompaniesPage';
 import { ErpSuppliersPage } from './erp/pages/ErpSuppliersPage';
+import { ErpSupplierProfilePage } from './erp/pages/ErpSupplierProfilePage';
 import { ErpProductsPage } from './erp/pages/ErpProductsPage';
 import { ErpProductDetailPage } from './erp/pages/ErpProductDetailPage';
 import { ErpProductReviewPage } from './erp/pages/ErpProductReviewPage';
@@ -160,6 +161,7 @@ const App = () => {
         <Route path="/erp/dashboard" element={<ErpRoute rule={{ requiredPermissions: [] }}><ErpDashboardPage /></ErpRoute>} />
         <Route path="/erp/companies" element={<ErpRoute rule={{ requiredPermissions: ['products:view'] }}><ErpCompaniesPage /></ErpRoute>} />
         <Route path="/erp/suppliers" element={<ErpRoute rule={{ requiredPermissions: ['purchases:view'] }}><ErpSuppliersPage /></ErpRoute>} />
+        <Route path="/erp/suppliers/:id" element={<ErpRoute rule={{ requiredPermissions: ['purchases:view'] }}><ErpSupplierProfilePage /></ErpRoute>} />
         <Route path="/erp/products" element={<ErpRoute rule={{ requiredPermissions: ['products:view'] }}><ErpProductsPage /></ErpRoute>} />
         <Route path="/erp/products/review" element={<ErpRoute rule={{ requiredPermissions: ['products:view'] }}><ErpProductReviewPage /></ErpRoute>} />
         <Route path="/erp/products/:id" element={<ErpRoute rule={{ requiredPermissions: ['products:view'] }}><ErpProductDetailPage /></ErpRoute>} />

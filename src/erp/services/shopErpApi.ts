@@ -153,14 +153,45 @@ export const shopErpApi = {
   updateCompanyDeal: (dealId: string, body: any) => erpMutate<any>(`/shop/company/deals/${dealId}`, 'PUT', body),
 
   // ── Suppliers, Ledgers, Payments, Consignment & Supplier Returns ──────────
-  listSuppliers: (params?: { q?: string; supplierType?: string; companyId?: string; isActive?: string; page?: number; limit?: number; paginate?: boolean }) =>
-    erpGet<any>(`/suppliers${buildQs(params)}`, REFERENCE_GET_CACHE_TTL_MS),
+  listSuppliers: (params?: {
+    q?: string;
+    supplierType?: string;
+    companyId?: string;
+    isActive?: string;
+    paymentStatus?: string;
+    sortBy?: string;
+    sortDir?: string;
+    page?: number;
+    limit?: number;
+    paginate?: boolean;
+  }) => erpGet<any>(`/suppliers${buildQs(params)}`, REFERENCE_GET_CACHE_TTL_MS),
   getSupplier: (id: string) => erpGet<any>(`/suppliers/${id}`),
   createSupplier: (body: any, idempotencyKey?: string) => erpMutate<any>('/suppliers', 'POST', body, idempotencyKey),
   updateSupplier: (id: string, body: any) => erpMutate<any>(`/suppliers/${id}`, 'PUT', body),
-  getSupplierProducts: (id: string) => erpGet<any>(`/suppliers/${id}/products`),
-  getSupplierPurchases: (id: string, params?: { status?: string; from?: string; to?: string }) => erpGet<any[]>(`/suppliers/${id}/purchases${buildQs(params)}`),
-  getSupplierLedger: (id: string, params?: { from?: string; to?: string }) => erpGet<any>(`/suppliers/${id}/ledger${buildQs(params)}`),
+  getSupplierProducts: (id: string, params?: { q?: string }) =>
+    erpGet<any>(`/suppliers/${id}/products${buildQs(params)}`),
+  getSupplierProductHistory: (id: string, productId: string) =>
+    erpGet<any>(`/suppliers/${id}/products/${productId}/history`),
+  getSupplierPurchases: (id: string, params?: { status?: string; from?: string; to?: string; enriched?: boolean }) =>
+    erpGet<any>(`/suppliers/${id}/purchases${buildQs(params)}`),
+  getSupplierLedger: (id: string, params?: { from?: string; to?: string; page?: number; limit?: number }) =>
+    erpGet<any>(`/suppliers/${id}/ledger${buildQs(params)}`),
+  getSupplierDocuments: (id: string) =>
+    erpGet<{ supplierId: string; documents: any[] }>(`/suppliers/${id}/documents`),
+  addSupplierDocument: (id: string, body: { title: string; documentType?: string; url?: string; notes?: string }) =>
+    erpMutate<any>(`/suppliers/${id}/documents`, 'POST', body),
+  getSupplierStatementPdfBlob: async (id: string, params?: { from?: string; to?: string }): Promise<Blob> => {
+    const token = getAdminToken();
+    const res = await fetch(buildApiUrl(`/suppliers/${id}/statement.pdf${buildQs(params)}`, BASE_URL), {
+      method: 'GET',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+      throw new ApiError(res.status, (err as any).error || (err as any).message || `Statement PDF failed: ${res.status}`);
+    }
+    return res.blob();
+  },
   recordSupplierPayment: (id: string, body: any, idempotencyKey?: string) =>
     erpMutate<any>(`/suppliers/${id}/payments`, 'POST', body, idempotencyKey),
   listSupplierPayments: (params?: {

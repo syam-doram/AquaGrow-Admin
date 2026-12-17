@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Ban, CalendarRange, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
@@ -224,6 +224,9 @@ export const ErpPurchasesPage: React.FC = () => {
     loadAll();
   }, [loadAll]);
 
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [handledSearchSig, setHandledSearchSig] = useState('');
+
   const inspectPo = useCallback(async (po: any) => {
     setSelectedPo(po);
     setPayHistoryRows(null);
@@ -238,6 +241,48 @@ export const ErpPurchasesPage: React.FC = () => {
       setError(formatErpError(err));
     }
   }, []);
+
+  useEffect(() => {
+    if (loading) return;
+    const poIdParam = searchParams.get('poId');
+    const actionParam = searchParams.get('action');
+    const supplierIdParam = searchParams.get('supplierId');
+    const sig = `${poIdParam || ''}|${actionParam || ''}|${supplierIdParam || ''}`;
+    if (!sig || sig === '||' || sig === handledSearchSig) return;
+
+    if (poIdParam) {
+      setHandledSearchSig(sig);
+      const match = pos.find((p) => String(p._id) === String(poIdParam));
+      void inspectPo(match || { _id: poIdParam, poNumber: 'PO' });
+      return;
+    }
+
+    if (actionParam === 'create' && canCreate) {
+      setHandledSearchSig(sig);
+      setPoModalMode('create');
+      setEditingPoId(null);
+      setSourcePoContext(null);
+      setPoModalError(null);
+      setPoKey(generateIdempotencyKey('po'));
+      const firstLine = makeDefaultLine();
+      firstLine.orderedPackages = '10';
+      setPoForm({
+        companyId: '',
+        supplierId: supplierIdParam || suppliers[0]?._id || '',
+        companyDealId: '',
+        purchaseType: 'owned',
+        paymentType: 'credit',
+        paymentTermsDays: '30',
+        orderDiscountPercent: '0',
+        orderDate: getIstDateKey(),
+        expectedDeliveryDate: '',
+        notes: '',
+        items: [firstLine],
+      });
+      setPoModalOpen(true);
+      setSearchParams({}, { replace: true });
+    }
+  }, [loading, searchParams, handledSearchSig, pos, suppliers, canCreate, inspectPo, setSearchParams]);
 
   useEffect(() => {
     const onPaymentUpdated = () => {
