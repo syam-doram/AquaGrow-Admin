@@ -767,8 +767,21 @@ export const shopErpApi = {
     erpMutate<any>(`/shop/finance/accounts/${id}`, 'PUT', body),
   approveAccountOpeningBalance: (
     id: string,
-    body: { openingBalance?: number; openingBalancePaise?: number; openingBalanceDate?: string; reason: string }
+    body: {
+      openingBalance?: number;
+      openingBalancePaise?: number;
+      openingBalanceDate?: string;
+      openingBalanceMode?: 'CUTOFF_DATE' | 'FULL_HISTORICAL_BACKFILL';
+      openingCutoffDate?: string;
+      reason: string;
+    }
   ) => erpMutate<any>(`/shop/finance/accounts/${id}/approve-opening`, 'POST', body),
+  listFinanceReconciliationQueue: (params?: { status?: string; category?: string; page?: number; limit?: number }) =>
+    erpGet<any>(`/shop/finance/reconciliation-queue${buildQs(params)}`),
+  resolveFinanceReconciliationItem: (
+    id: string,
+    body: { action: 'POST_TO_ACCOUNT' | 'MARK_PRE_CUTOFF' | 'DISMISS_AUDITED'; financialAccountId?: string; reason: string }
+  ) => erpMutate<any>(`/shop/finance/reconciliation-queue/${id}/resolve`, 'POST', body),
   adjustFinanceAccountBalance: (id: string, body: Record<string, any>, idempotencyKey?: string) =>
     erpMutate<any>(`/shop/finance/accounts/${id}/adjust`, 'POST', body, idempotencyKey),
   reconcileFinanceAccountStatement: (id: string, body: Record<string, any>) =>

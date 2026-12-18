@@ -73,6 +73,20 @@ export const ErpCashBankPage: React.FC = () => {
   const [txData, setTxData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [txLoading, setTxLoading] = useState(false);
+  const [reconData, setReconData] = useState<any>(null);
+  const [reconLoading, setReconLoading] = useState(false);
+  const [reconStatusFilter, setReconStatusFilter] = useState('RECONCILIATION_REQUIRED');
+  const [activeFinanceTab, setActiveFinanceTab] = useState<'register' | 'reconciliation'>('register');
+  const [reconModalItem, setReconModalItem] = useState<any>(null);
+  const [reconForm, setReconForm] = useState<{
+    action: 'POST_TO_ACCOUNT' | 'MARK_PRE_CUTOFF' | 'DISMISS_AUDITED';
+    financialAccountId: string;
+    reason: string;
+  }>({
+    action: 'POST_TO_ACCOUNT',
+    financialAccountId: '',
+    reason: '',
+  });
   const [error, setError] = useState<string | null>(null);
   const [showInactive, setShowInactive] = useState(false);
 
@@ -112,6 +126,8 @@ export const ErpCashBankPage: React.FC = () => {
     isDefaultUpi: false,
     openingBalance: '',
     openingBalanceDate: getIstDateKey(),
+    openingBalanceMode: 'CUTOFF_DATE' as 'CUTOFF_DATE' | 'FULL_HISTORICAL_BACKFILL',
+    openingCutoffDate: getIstDateKey(),
     approveOpeningImmediately: false,
     openingBalanceNotes: '',
     notes: '',
@@ -121,6 +137,8 @@ export const ErpCashBankPage: React.FC = () => {
   const [openingForm, setOpeningForm] = useState({
     openingBalance: '',
     openingBalanceDate: getIstDateKey(),
+    openingBalanceMode: 'CUTOFF_DATE' as 'CUTOFF_DATE' | 'FULL_HISTORICAL_BACKFILL',
+    openingCutoffDate: getIstDateKey(),
     reason: '',
   });
 
@@ -211,6 +229,22 @@ export const ErpCashBankPage: React.FC = () => {
     }
   }, [canView, accountId, accountTypeFilter, sourceModule, direction, paymentMethod, verificationStatus, from, to, search, page]);
 
+  const loadReconciliationQueue = useCallback(async () => {
+    if (!canView) return;
+    setReconLoading(true);
+    try {
+      const res = await shopErpApi.listFinanceReconciliationQueue({
+        status: reconStatusFilter || undefined,
+        limit: 100,
+      });
+      setReconData(res);
+    } catch {
+      // Non-fatal if endpoint unavailable on older builds
+    } finally {
+      setReconLoading(false);
+    }
+  }, [canView, reconStatusFilter]);
+
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
@@ -219,8 +253,12 @@ export const ErpCashBankPage: React.FC = () => {
     void loadTransactions();
   }, [loadTransactions]);
 
+  useEffect(() => {
+    void loadReconciliationQueue();
+  }, [loadReconciliationQueue]);
+
   const refreshAll = async () => {
-    await Promise.all([loadDashboard(), loadTransactions()]);
+    await Promise.all([loadDashboard(), loadTransactions(), loadReconciliationQueue()]);
   };
 
   if (!canView) {
@@ -235,7 +273,11 @@ export const ErpCashBankPage: React.FC = () => {
   const accounts: any[] = dashboard?.accounts || [];
   const activeAccounts = accounts.filter((a) => a.isActive !== false);
   const bankAccounts = activeAccounts.filter((a) => a.accountType === 'BANK');
-  const kpis = dashboard?.kpis || {};
+  const kpis = dashboard?.kpis || dashboard?.summary || {};
+  const reconPendingCount =
+    Number(kpis.reconciliationQueueCount ?? reconData?.countsByStatus?.RECONCILIATION_REQUIRED?.count ?? 0);
+  const needsOwnerSetup =
+    Number(kpis.unconfiguredOpeningAccountsCount ?? 0) > 0 || bankAccounts.length === 0;
 
   const openNewAccountModal = () => {
     setEditingAccount(null);
@@ -256,6 +298,8 @@ export const ErpCashBankPage: React.FC = () => {
       isDefaultUpi: false,
       openingBalance: '',
       openingBalanceDate: getIstDateKey(),
+      openingBalanceMode: 'CUTOFF_DATE',
+      openingCutoffDate: getIstDateKey(),
       approveOpeningImmediately: false,
       openingBalanceNotes: '',
       notes: '',
@@ -332,11 +376,34 @@ export const ErpCashBankPage: React.FC = () => {
     setError(null);
     try {
       await shopErpApi.approveAccountOpeningBalance(openingModalAcc._id, {
-        openingBalance: Number(openingForm.openingBalance || 0),
+        openingBalance: Number(openingForm.openingBalance),
         openingBalanceDate: openingForm.openingBalanceDate,
+        openingBalanceMode: openingForm.openingBalanceMode,
+        openingCutoffDate:
+          openingForm.openingBalanceMode === 'CUTOFF_DATE' ? openingForm.openingCutoffDate : undefined,
         reason: openingForm.reason,
       });
       setOpeningModalAcc(null);
+      await refreshAll();
+    } catch (err) {
+      setError(formatErpError(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleResolveReconItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reconModalItem || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await shopErpApi.resolveFinanceReconciliationItem(reconModalItem._id, {
+        action: reconForm.action,
+        financialAccountId: reconForm.action === 'POST_TO_ACCOUNT' ? reconForm.financialAccountId : undefined,
+        reason: reconForm.reason,
+      });
+      setReconModalItem(null);
       await refreshAll();
     } catch (err) {
       setError(formatErpError(err));
@@ -563,6 +630,25 @@ export const ErpCashBankPage: React.FC = () => {
         </span>
       </div>
 
+      {/* Owner Setup & Cutoff Guidance Notice */}
+      {needsOwnerSetup && (
+        <div className="p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="font-bold text-amber-900">
+              Owner Opening Balance &amp; Bank Setup Required
+            </p>
+            <p className="text-amber-800 mt-0.5">
+              Unconfigured accounts never fabricate opening cash/bank balances. Configure Shop Cash Counter, Business Bank(s), UPI destination bank (vs standalone clearing), Initial Capital/Loan balances, and choose Go-Live Cutoff Date vs Full Historical Backfill.
+            </p>
+          </div>
+          {canManageAccounts && (
+            <button type="button" onClick={openNewAccountModal} className="erp-btn-primary text-xs shrink-0">
+              <Plus size={13} /> Add Bank / UPI Account
+            </button>
+          )}
+        </div>
+      )}
+
       {/* 8 Dashboard KPI Cards */}
       {loading ? (
         <ErpLoadingState />
@@ -678,14 +764,21 @@ export const ErpCashBankPage: React.FC = () => {
                             {!acc.bankName && !acc.maskedAccountNumber && !acc.upiId && '—'}
                           </td>
                           <td className="text-right">
-                            <div className="font-mono font-semibold">{formatINRFromPair(acc.openingBalancePaise)}</div>
-                            <div className="text-[10px]">
-                              {acc.openingBalanceApproved ? (
-                                <span className="text-emerald-700 font-semibold">Approved {acc.openingBalanceDate || ''}</span>
-                              ) : (
-                                <span className="text-amber-700 font-semibold">Pending Approval</span>
-                              )}
-                            </div>
+                            {acc.openingBalanceApproved ? (
+                              <>
+                                <div className="font-mono font-semibold">{formatINRFromPair(acc.openingBalancePaise)}</div>
+                                <div className="text-[10px]">
+                                  <span className="text-emerald-700 font-semibold">
+                                    Approved {acc.openingBalanceDate || ''} ({acc.openingBalanceMode === 'FULL_HISTORICAL_BACKFILL' ? 'Full Backfill' : `Cutoff ${acc.openingCutoffDate || acc.openingBalanceDate || ''}`})
+                                  </span>
+                                </div>
+                              </>
+                            ) : (
+                              <>
+                                <div className="font-semibold text-amber-800">Not Configured</div>
+                                <div className="text-[10px] text-amber-700">Owner Opening Setup Pending</div>
+                              </>
+                            )}
                           </td>
                           <td className="text-right font-mono font-extrabold text-slate-900">
                             {formatINRFromPair(acc.currentBalancePaise)}
@@ -722,8 +815,10 @@ export const ErpCashBankPage: React.FC = () => {
                                     onClick={() => {
                                       setOpeningModalAcc(acc);
                                       setOpeningForm({
-                                        openingBalance: String(paiseToRupees(acc.openingBalancePaise || 0)),
+                                        openingBalance: acc.openingBalanceApproved ? String(paiseToRupees(acc.openingBalancePaise || 0)) : '',
                                         openingBalanceDate: acc.openingBalanceDate || getIstDateKey(),
+                                        openingBalanceMode: acc.openingBalanceMode === 'FULL_HISTORICAL_BACKFILL' ? 'FULL_HISTORICAL_BACKFILL' : 'CUTOFF_DATE',
+                                        openingCutoffDate: acc.openingCutoffDate || acc.openingBalanceDate || getIstDateKey(),
                                         reason: '',
                                       });
                                     }}
@@ -782,7 +877,129 @@ export const ErpCashBankPage: React.FC = () => {
             )}
           </div>
 
-          {/* Centralized Money Movement Register */}
+          {/* Register vs Historical Reconciliation Queue Tabs */}
+          <div className="flex flex-wrap items-center gap-2 no-print">
+            <button
+              type="button"
+              onClick={() => setActiveFinanceTab('register')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer border ${
+                activeFinanceTab === 'register'
+                  ? 'bg-blue-950 text-white border-blue-950'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              Money Movement Register
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveFinanceTab('reconciliation')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer border ${
+                activeFinanceTab === 'reconciliation'
+                  ? 'bg-amber-700 text-white border-amber-700'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              Reconciliation-Required Queue ({reconPendingCount})
+            </button>
+          </div>
+
+          {activeFinanceTab === 'reconciliation' ? (
+            <div className="erp-card overflow-hidden">
+              <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">Historical Reconciliation &amp; Account Mapping Queue</h2>
+                  <p className="text-xs text-slate-500">
+                    Historical payments, unmapped UPI receipts/payouts, and forensic anomalies awaiting explicit owner account assignment or cutoff verification. Never arbitrarily assigned to bank accounts.
+                  </p>
+                </div>
+                <select
+                  value={reconStatusFilter}
+                  onChange={(e) => setReconStatusFilter(e.target.value)}
+                  className="erp-input text-xs w-60"
+                >
+                  <option value="RECONCILIATION_REQUIRED">Pending Reconciliation ({reconData?.countsByStatus?.RECONCILIATION_REQUIRED?.count ?? 0})</option>
+                  <option value="POSTED_TO_ACCOUNT">Posted to Account ({reconData?.countsByStatus?.POSTED_TO_ACCOUNT?.count ?? 0})</option>
+                  <option value="MARKED_PRE_CUTOFF">Marked Pre-Cutoff ({reconData?.countsByStatus?.MARKED_PRE_CUTOFF?.count ?? 0})</option>
+                  <option value="DISMISSED_AUDITED">Dismissed Audited ({reconData?.countsByStatus?.DISMISSED_AUDITED?.count ?? 0})</option>
+                  <option value="">All Items</option>
+                </select>
+              </div>
+              {reconLoading ? (
+                <div className="p-6"><ErpLoadingState /></div>
+              ) : (reconData?.items || []).length === 0 ? (
+                <div className="p-6">
+                  <ErpEmptyState title="No items in this queue view" description="All filtered reconciliation items have been resolved or none exist." />
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="erp-table text-xs">
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Source Ref &amp; Module</th>
+                        <th>Method &amp; Counterparty</th>
+                        <th className="text-right">Amount</th>
+                        <th>Reason / Forensic Summary</th>
+                        <th>Status</th>
+                        <th className="text-right">Resolve</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(reconData?.items || []).map((it: any) => (
+                        <tr key={it._id}>
+                          <td>{it.transactionDateKey || '—'}</td>
+                          <td>
+                            <div className="font-mono font-bold text-slate-900">{it.sourceNumber || it.sourceId}</div>
+                            <div className="text-[11px] text-slate-500">{it.sourceModule} · {it.category}</div>
+                          </td>
+                          <td>
+                            <div>{it.paymentMethod || '—'} · <strong>{it.counterpartyName || 'N/A'}</strong></div>
+                            {it.reasonCode && <div className="font-mono text-[10px] text-amber-800">{it.reasonCode}</div>}
+                          </td>
+                          <td className="text-right font-mono font-bold">
+                            {it.amountPaise > 0 ? (
+                              <span className={it.direction === 'MONEY_IN' ? 'text-emerald-700' : it.direction === 'MONEY_OUT' ? 'text-rose-700' : 'text-slate-800'}>
+                                {it.direction === 'MONEY_IN' ? '+' : it.direction === 'MONEY_OUT' ? '-' : ''}{formatINRFromPair(it.amountPaise)}
+                              </span>
+                            ) : '—'}
+                          </td>
+                          <td className="max-w-md text-slate-700">{it.summary}</td>
+                          <td>
+                            <ErpStatusBadge status={it.status} />
+                            {it.resolvedAccountName && <div className="text-[10px] text-slate-500 mt-0.5">{it.resolvedAccountName}</div>}
+                          </td>
+                          <td className="text-right">
+                            {it.status === 'RECONCILIATION_REQUIRED' && canManageAccounts ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const suggested = it.suggestedAccountType === 'CASH_COUNTER'
+                                    ? activeAccounts.find((a) => a.accountType === 'CASH_COUNTER')?._id || ''
+                                    : bankAccounts[0]?._id || '';
+                                  setReconModalItem(it);
+                                  setReconForm({
+                                    action: it.direction === 'MONEY_IN' || it.direction === 'MONEY_OUT' ? 'POST_TO_ACCOUNT' : 'DISMISS_AUDITED',
+                                    financialAccountId: suggested,
+                                    reason: '',
+                                  });
+                                }}
+                                className="px-2.5 py-1 rounded bg-amber-100 text-amber-900 hover:bg-amber-200 font-bold text-[11px] cursor-pointer"
+                              >
+                                Resolve
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">{it.resolutionNotes ? 'Verified' : '—'}</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          ) : (
+          /* Centralized Money Movement Register */
           <div className="erp-card overflow-hidden">
             <div className="p-4 border-b border-slate-100 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -910,7 +1127,7 @@ export const ErpCashBankPage: React.FC = () => {
                 <div className="p-3 border-t border-slate-100">
                   <ErpPaginationBar
                     page={txData.pagination?.page || 1}
-                    totalPages={txData.pagination?.pages || 1}
+                    totalPages={txData.pagination?.totalPages || txData.pagination?.pages || 1}
                     total={txData.pagination?.total || 0}
                     limit={25}
                     onPageChange={setPage}
@@ -919,6 +1136,7 @@ export const ErpCashBankPage: React.FC = () => {
               </>
             )}
           </div>
+          )}
         </>
       )}
 
@@ -1048,20 +1266,28 @@ export const ErpCashBankPage: React.FC = () => {
                 Set and authorize verified Opening Balance now (leave unchecked to start safely at ₹0.00)
               </label>
               {accForm.approveOpeningImmediately && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
                     type="number"
                     step="0.01"
                     min="0"
                     value={accForm.openingBalance}
                     onChange={(e) => setAccForm((f) => ({ ...f, openingBalance: e.target.value }))}
-                    placeholder="Opening Amount (₹)"
+                    placeholder="Verified Opening Amount (₹, enter 0 only if ₹0)"
                     className="erp-input font-mono"
                   />
+                  <select
+                    value={accForm.openingBalanceMode}
+                    onChange={(e) => setAccForm((f) => ({ ...f, openingBalanceMode: e.target.value as any }))}
+                    className="erp-input"
+                  >
+                    <option value="CUTOFF_DATE">Go-Live Cutoff Date (no double-count before cutoff)</option>
+                    <option value="FULL_HISTORICAL_BACKFILL">Full Historical Backfill Mode</option>
+                  </select>
                   <input
                     type="date"
                     value={accForm.openingBalanceDate}
-                    onChange={(e) => setAccForm((f) => ({ ...f, openingBalanceDate: e.target.value }))}
+                    onChange={(e) => setAccForm((f) => ({ ...f, openingBalanceDate: e.target.value, openingCutoffDate: e.target.value }))}
                     className="erp-input"
                   />
                   <input
@@ -1125,17 +1351,33 @@ export const ErpCashBankPage: React.FC = () => {
         title={`Authorize Opening Balance — ${openingModalAcc?.accountName || ''}`}
       >
         <form onSubmit={handleApproveOpening} className="space-y-3 text-xs">
+          <div className="p-2.5 rounded bg-blue-50 border border-blue-200 text-blue-950">
+            Explicitly enter verified ₹0.00 only if the actual starting balance was zero. Leave cutoff date mode selected to prevent double-counting prior historical transactions.
+          </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="font-semibold text-slate-700">Verified Opening Balance (₹) *</label>
               <input
                 type="number"
                 step="0.01"
+                min="0"
                 required
                 value={openingForm.openingBalance}
                 onChange={(e) => setOpeningForm((f) => ({ ...f, openingBalance: e.target.value }))}
+                placeholder="Enter verified balance"
                 className="erp-input mt-1 font-mono"
               />
+            </div>
+            <div>
+              <label className="font-semibold text-slate-700">Accounting Start Mode *</label>
+              <select
+                value={openingForm.openingBalanceMode}
+                onChange={(e) => setOpeningForm((f) => ({ ...f, openingBalanceMode: e.target.value as any }))}
+                className="erp-input mt-1"
+              >
+                <option value="CUTOFF_DATE">Go-Live Cutoff Date</option>
+                <option value="FULL_HISTORICAL_BACKFILL">Full Historical Backfill</option>
+              </select>
             </div>
             <div>
               <label className="font-semibold text-slate-700">Effective Date (IST) *</label>
@@ -1147,6 +1389,18 @@ export const ErpCashBankPage: React.FC = () => {
                 className="erp-input mt-1"
               />
             </div>
+            {openingForm.openingBalanceMode === 'CUTOFF_DATE' && (
+              <div>
+                <label className="font-semibold text-slate-700">Cutoff Date (No Pre-Cutoff Double-Count) *</label>
+                <input
+                  type="date"
+                  required
+                  value={openingForm.openingCutoffDate}
+                  onChange={(e) => setOpeningForm((f) => ({ ...f, openingCutoffDate: e.target.value }))}
+                  className="erp-input mt-1"
+                />
+              </div>
+            )}
           </div>
           <div>
             <label className="font-semibold text-slate-700">Mandatory Audit Reason *</label>
@@ -1595,6 +1849,74 @@ export const ErpCashBankPage: React.FC = () => {
               </div>
             )}
           </div>
+        )}
+      </ErpModal>
+
+      {/* Resolve Reconciliation Item Modal */}
+      <ErpModal
+        open={Boolean(reconModalItem)}
+        onClose={() => !saving && setReconModalItem(null)}
+        title={`Resolve Queue Item — ${reconModalItem?.sourceNumber || reconModalItem?.sourceId || ''}`}
+        size="md"
+      >
+        {reconModalItem && (
+          <form onSubmit={handleResolveReconItem} className="space-y-3 text-xs">
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+              <div className="flex justify-between font-bold text-slate-900">
+                <span>{reconModalItem.sourceModule} · {reconModalItem.paymentMethod || 'N/A'}</span>
+                {reconModalItem.amountPaise > 0 && (
+                  <span className="font-mono">{formatINRFromPair(reconModalItem.amountPaise)}</span>
+                )}
+              </div>
+              <p className="text-slate-600">{reconModalItem.summary}</p>
+            </div>
+            <div>
+              <label className="font-semibold text-slate-700">Resolution Action *</label>
+              <select
+                value={reconForm.action}
+                onChange={(e) => setReconForm((f) => ({ ...f, action: e.target.value as any }))}
+                className="erp-input mt-1"
+              >
+                {['MONEY_IN', 'MONEY_OUT'].includes(reconModalItem.direction) && (
+                  <option value="POST_TO_ACCOUNT">Map &amp; Post to Verified Cash / Bank Account</option>
+                )}
+                <option value="MARK_PRE_CUTOFF">Already Included in Verified Opening Balance (Pre-Cutoff)</option>
+                <option value="DISMISS_AUDITED">Dismiss / Confirmed Reviewed Non-Cash / Duplicate</option>
+              </select>
+            </div>
+            {reconForm.action === 'POST_TO_ACCOUNT' && (
+              <div>
+                <label className="font-semibold text-slate-700">Target Verified Account *</label>
+                <select
+                  required
+                  value={reconForm.financialAccountId}
+                  onChange={(e) => setReconForm((f) => ({ ...f, financialAccountId: e.target.value }))}
+                  className="erp-input mt-1"
+                >
+                  <option value="">-- Select Verified Account --</option>
+                  {activeAccounts.map((a) => (
+                    <option key={a._id} value={a._id}>
+                      {a.accountName} ({a.accountType}) — Book {formatINRFromPair(a.currentBalancePaise)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div>
+              <label className="font-semibold text-slate-700">Owner Verification / Audit Reason *</label>
+              <input
+                required
+                value={reconForm.reason}
+                onChange={(e) => setReconForm((f) => ({ ...f, reason: e.target.value }))}
+                placeholder="e.g. Verified against SBI bank passbook UTR / physical register"
+                className="erp-input mt-1"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setReconModalItem(null)} className="erp-btn-secondary">Cancel</button>
+              <button type="submit" disabled={saving} className="erp-btn-primary">Confirm Resolution</button>
+            </div>
+          </form>
         )}
       </ErpModal>
     </div>
