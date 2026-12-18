@@ -68,6 +68,7 @@ import { ErpBuyerPaymentsPage } from './erp/pages/ErpBuyerPaymentsPage';
 import { ErpHarvestSettlementPage } from './erp/pages/ErpHarvestSettlementPage';
 import { ErpReturnsConsignmentPage } from './erp/pages/ErpReturnsConsignmentPage';
 import { ErpDayClosePage } from './erp/pages/ErpDayClosePage';
+import { ErpCashBankPage } from './erp/pages/ErpCashBankPage';
 import { ErpStaffPage } from './erp/pages/ErpStaffPage';
 import { ErpReportsPage } from './erp/pages/ErpReportsPage';
 
@@ -182,6 +183,7 @@ const App = () => {
         <Route path="/erp/buyer-payments" element={<ErpRoute rule={{ requiredPermissions: ['buyer_payments:view', 'buyer_payments:verify', 'buyer_payments:create'], requireAny: true }}><ErpBuyerPaymentsPage /></ErpRoute>} />
         <Route path="/erp/returns-consignment" element={<ErpRoute rule={{ requiredPermissions: ['sales:view', 'purchases:view'], requireAny: true }}><ErpReturnsConsignmentPage /></ErpRoute>} />
         <Route path="/erp/dayclose" element={<ErpRoute rule={{ requiredPermissions: ['dayclose:approve', 'dayclose:submit'], requireAny: true }}><ErpDayClosePage /></ErpRoute>} />
+        <Route path="/erp/cash-bank" element={<ErpRoute rule={{ requiredPermissions: ['finance:accounts:view', 'finance:reports:view', 'finance:ledger:view'], requireAny: true, requireFinancial: true }}><ErpCashBankPage /></ErpRoute>} />
         <Route path="/erp/expenses" element={<ErpRoute rule={{ requiredPermissions: ['finance:expenses:manage', 'finance:reports:view'], requireAny: true, requireFinancial: true }}><ErpExpensesPage /></ErpRoute>} />
         <Route path="/erp/attendance" element={<ErpRoute rule={{ requiredPermissions: ['attendance:view'] }}><ErpAttendancePage /></ErpRoute>} />
         <Route path="/erp/payroll" element={<ErpRoute rule={{ requiredPermissions: ['payroll:view'], requireFinancial: true }}><ErpPayrollPage /></ErpRoute>} />

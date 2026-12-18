@@ -33,6 +33,8 @@ export const PoExpensePaymentModal: React.FC<PoExpensePaymentModalProps> = ({
   const [idemKey, setIdemKey] = useState('');
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState<'Cash' | 'UPI' | 'Bank' | 'Cheque'>('Cash');
+  const [financialAccountId, setFinancialAccountId] = useState('');
+  const [accounts, setAccounts] = useState<any[]>([]);
   const [referenceNumber, setReferenceNumber] = useState('');
   const [paidAt, setPaidAt] = useState(getIstDateKey());
   const [notes, setNotes] = useState('');
@@ -50,10 +52,12 @@ export const PoExpensePaymentModal: React.FC<PoExpensePaymentModalProps> = ({
     setIdemKey(generateIdempotencyKey('exppay'));
     setAmount(balancePaise > 0 ? String(paiseToRupees(balancePaise)) : '');
     setMethod('Cash');
+    setFinancialAccountId('');
     setReferenceNumber('');
     setPaidAt(getIstDateKey());
     setNotes('');
     setError(null);
+    shopErpApi.listFinanceAccounts().then((r) => setAccounts(r?.accounts || [])).catch(() => {});
   }, [open, expense, balancePaise]);
 
   if (!expense) return null;
@@ -74,6 +78,7 @@ export const PoExpensePaymentModal: React.FC<PoExpensePaymentModalProps> = ({
         {
           amount: enteredPaise / 100,
           method,
+          ...(financialAccountId ? { financialAccountId } : {}),
           referenceNumber: referenceNumber.trim() || undefined,
           paidAt,
           notes: notes.trim() || undefined,
@@ -171,6 +176,17 @@ export const PoExpensePaymentModal: React.FC<PoExpensePaymentModalProps> = ({
             <label className="font-bold text-slate-700">Reference / UTR</label>
             <input value={referenceNumber} onChange={(e) => setReferenceNumber(e.target.value)} className="erp-input mt-1 font-mono" />
           </div>
+          {accounts.length > 0 && (
+            <div className="col-span-2">
+              <label className="font-bold text-slate-700">Source Cash / Bank Account</label>
+              <select value={financialAccountId} onChange={(e) => setFinancialAccountId(e.target.value)} className="erp-input mt-1">
+                <option value="">Auto-select default account for {method}</option>
+                {accounts.filter((a) => a.isActive !== false).map((a) => (
+                  <option key={a._id} value={a._id}>{a.accountName} ({formatINRFromPair(a.currentBalancePaise)})</option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         <div>

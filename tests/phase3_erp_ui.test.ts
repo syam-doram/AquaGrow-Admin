@@ -80,8 +80,8 @@ test('HTTP 401, 403, 409, and 422 error mapping returns clear operational messag
 });
 
 test('Canonical RBAC permission matrix separates financial and non-financial roles', () => {
-  // Canonical permission count includes 4 Phase 1 Buyer Master + 6 Stage C/E Harvest + 6 Phase 4 Buyer Payment + 3 Phase 2 Supplier Payment permissions
-  assert.equal(ALL_ERP_PERMISSIONS.length, 59);
+  // Canonical permission count includes Buyer Master + Harvest + Buyer Payments + Supplier Payments + Phase 5 Cash/Bank & DayClose Reopen permissions
+  assert.equal(ALL_ERP_PERMISSIONS.length, 64);
   assert.equal(normalizeRoleKey('admin'), 'super_admin');
 
   // Financial roles

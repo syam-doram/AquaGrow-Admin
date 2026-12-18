@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { FolderPlus, Plus, Printer, Receipt, RefreshCw, RotateCcw } from 'lucide-react';
+import { Banknote, CheckCircle2, FolderPlus, Plus, Printer, Receipt, RefreshCw, RotateCcw } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import {
   ErpEmptyState,
@@ -33,6 +33,7 @@ export const ErpExpensesPage: React.FC = () => {
   const [page, setPage] = useState(1);
 
   const [categories, setCategories] = useState<any[]>([]);
+  const [financeAccounts, setFinanceAccounts] = useState<any[]>([]);
   const [expensesData, setExpensesData] = useState<any>(null);
   const [summaryData, setSummaryData] = useState<any>(null);
   const [statementData, setStatementData] = useState<any>(null);
@@ -50,12 +51,27 @@ export const ErpExpensesPage: React.FC = () => {
     description: '',
     amount: '',
     paymentMethod: 'Cash' as 'Cash' | 'UPI' | 'Bank' | 'Cheque',
+    financialAccountId: '',
+    chequeCleared: false,
     paymentStatus: 'paid' as 'paid' | 'partial' | 'unpaid',
     paidAmount: '',
     paidTo: '',
     receiptReference: '',
     notes: '',
     approveImmediately: true,
+  });
+
+  // Follow-up Partial/Full Expense Payment Modal
+  const [payTarget, setPayTarget] = useState<any>(null);
+  const [payForm, setPayForm] = useState({
+    amount: '',
+    paymentMethod: 'Cash' as 'Cash' | 'UPI' | 'Bank' | 'Cheque',
+    financialAccountId: '',
+    chequeCleared: false,
+    paymentDate: getIstDateKey(),
+    referenceNumber: '',
+    notes: '',
+    idempotencyKey: '',
   });
 
   // Category Modal
@@ -77,7 +93,7 @@ export const ErpExpensesPage: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const [catRes, listRes, sumRes] = await Promise.all([
+      const [catRes, listRes, sumRes, accRes] = await Promise.all([
         shopErpApi.listExpenseCategories(),
         shopErpApi.listGeneralExpenses({
           month,
@@ -88,9 +104,11 @@ export const ErpExpensesPage: React.FC = () => {
           limit: 30,
         }),
         shopErpApi.getGeneralExpenseSummary({ month, categoryKey: categoryFilter || undefined }),
+        shopErpApi.listFinanceAccounts().catch(() => ({ accounts: [] })),
       ]);
       const loadedCats = catRes?.categories || [];
       setCategories(loadedCats);
+      setFinanceAccounts(accRes?.accounts || []);
       if (loadedCats.length > 0) {
         setExpForm((prev) =>
           loadedCats.some((c: any) => c.key === prev.categoryKey) ? prev : { ...prev, categoryKey: loadedCats[0].key }
@@ -139,6 +157,8 @@ export const ErpExpensesPage: React.FC = () => {
           description: expForm.description.trim(),
           amount: Number(expForm.amount),
           paymentMethod: expForm.paymentMethod,
+          ...(expForm.financialAccountId ? { financialAccountId: expForm.financialAccountId } : {}),
+          ...(expForm.paymentMethod === 'Cheque' ? { chequeCleared: expForm.chequeCleared } : {}),
           paymentStatus: expForm.paymentStatus,
           ...(expForm.paymentStatus === 'partial' ? { paidAmount: Number(expForm.paidAmount || 0) } : {}),
           paidTo: expForm.paidTo.trim(),
@@ -150,7 +170,36 @@ export const ErpExpensesPage: React.FC = () => {
       );
       setCreateOpen(false);
       setSuccess('General shop expense recorded cleanly.');
-      setExpForm((p) => ({ ...p, description: '', amount: '', paidTo: '', receiptReference: '', notes: '' }));
+      setExpForm((p) => ({ ...p, description: '', amount: '', paidAmount: '', paidTo: '', receiptReference: '', notes: '' }));
+      await loadAll();
+    } catch (err) {
+      setError(formatErpError(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePayExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payTarget || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await shopErpApi.payGeneralExpense(
+        payTarget._id,
+        {
+          amount: Number(payForm.amount),
+          paymentMethod: payForm.paymentMethod,
+          ...(payForm.financialAccountId ? { financialAccountId: payForm.financialAccountId } : {}),
+          ...(payForm.paymentMethod === 'Cheque' ? { chequeCleared: payForm.chequeCleared } : {}),
+          paymentDate: payForm.paymentDate,
+          referenceNumber: payForm.referenceNumber.trim() || undefined,
+          notes: payForm.notes.trim() || undefined,
+        },
+        payForm.idempotencyKey
+      );
+      setPayTarget(null);
+      setSuccess('Operating expense payment recorded and posted to Cash/Bank register.');
       await loadAll();
     } catch (err) {
       setError(formatErpError(err));
@@ -270,27 +319,33 @@ export const ErpExpensesPage: React.FC = () => {
       {error && <ErpErrorBanner message={error} onRetry={() => void loadAll()} onDismiss={() => setError(null)} />}
       {success && <ErpSuccessBanner message={success} onDismiss={() => setSuccess(null)} />}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         <ErpKpiCard
-          label="Approved Shop Expenses"
+          label="Recognized Exp."
           value={formatINR(Number(summaryData?.totalApprovedPaise || 0) / 100)}
           sublabel={month}
           icon={<Receipt size={18} />}
           tone="royal"
         />
         <ErpKpiCard
-          label="Pending Approvals"
-          value={formatINR(Number(summaryData?.totalPendingPaise || 0) / 100)}
+          label="Paid Outflow"
+          value={formatINR(Number(summaryData?.totalPaidApprovedPaise ?? summaryData?.totalApprovedPaise ?? 0) / 100)}
+          sublabel="Actual disbursed"
+          tone="emerald"
+        />
+        <ErpKpiCard
+          label="Unpaid Balance"
+          value={formatINR(Number(summaryData?.totalUnpaidRecognizedPaise || 0) / 100)}
+          sublabel="Bills pending payment"
           tone="amber"
         />
         <ErpKpiCard
-          label="DayClose Petty Overhead"
-          value={formatINR(Number(summaryData?.dayClosePettyPaise || 0) / 100)}
-          sublabel="Tracked separately (no double count)"
+          label="Pending Approvals"
+          value={formatINR(Number(summaryData?.totalPendingPaise || 0) / 100)}
           tone="slate"
         />
         <ErpKpiCard
-          label="Reversed Entries Total"
+          label="Reversed Entries"
           value={formatINR(Number(summaryData?.totalReversedPaise || 0) / 100)}
           icon={<RotateCcw size={18} />}
           tone="rose"
@@ -372,11 +427,19 @@ export const ErpExpensesPage: React.FC = () => {
                         <p className="text-[11px] text-slate-500">To: {exp.paidTo} {exp.receiptReference ? `• Ref: ${exp.receiptReference}` : ''}</p>
                       </td>
                       <td className="text-xs">{exp.paymentMethod}</td>
-                      <td className="font-bold text-slate-900">{formatINR(Number(exp.amountPaise || 0) / 100)}</td>
-                      <td>
-                        <ErpStatusBadge status={exp.approvalStatus} label={t(`status.${exp.approvalStatus}`)} />
+                      <td className="text-xs">
+                        <div className="font-bold text-slate-900">{formatINR(Number(exp.amountPaise || 0) / 100)}</div>
+                        <div className="text-[10px] text-slate-500">
+                          Paid {formatINR(Number(exp.paidAmountPaise ?? (exp.paymentStatus === 'paid' ? exp.amountPaise : 0)) / 100)} · Bal {formatINR(Number(exp.balancePaise ?? 0) / 100)}
+                        </div>
                       </td>
-                      <td className="space-x-1 whitespace-nowrap">
+                      <td>
+                        <div className="flex flex-col gap-1 items-start">
+                          <ErpStatusBadge status={exp.approvalStatus} label={t(`status.${exp.approvalStatus}`)} />
+                          <ErpStatusBadge status={exp.paymentStatus || 'paid'} />
+                        </div>
+                      </td>
+                      <td className="space-x-2 whitespace-nowrap">
                         {canManage && exp.approvalStatus === 'pending' && (
                           <>
                             <button type="button" onClick={() => void handleApprove(exp._id)} className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer">
@@ -386,6 +449,27 @@ export const ErpExpensesPage: React.FC = () => {
                               {t('common.reject')}
                             </button>
                           </>
+                        )}
+                        {canManage && exp.approvalStatus === 'approved' && Number(exp.balancePaise ?? 0) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPayTarget(exp);
+                              setPayForm({
+                                amount: String(Number(exp.balancePaise || 0) / 100),
+                                paymentMethod: exp.paymentMethod || 'Cash',
+                                financialAccountId: exp.financialAccountId || '',
+                                chequeCleared: false,
+                                paymentDate: getIstDateKey(),
+                                referenceNumber: '',
+                                notes: '',
+                                idempotencyKey: generateIdempotencyKey('gexpay'),
+                              });
+                            }}
+                            className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+                          >
+                            <Banknote size={12} className="inline mr-0.5" /> Settle / Pay
+                          </button>
                         )}
                         {canManage && exp.approvalStatus !== 'reversed' && (
                           <button
@@ -488,6 +572,20 @@ export const ErpExpensesPage: React.FC = () => {
               <input required type="number" min="1" step="0.01" value={expForm.amount} onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })} className="erp-input" />
             </div>
             <div>
+              <label className="block font-semibold mb-1">Payment Status *</label>
+              <select value={expForm.paymentStatus} onChange={(e) => setExpForm({ ...expForm, paymentStatus: e.target.value as any })} className="erp-input">
+                <option value="paid">Paid Immediately</option>
+                <option value="partial">Partially Paid</option>
+                <option value="unpaid">Unpaid / Recognized Liability</option>
+              </select>
+            </div>
+            {expForm.paymentStatus === 'partial' && (
+              <div>
+                <label className="block font-semibold mb-1">Paid Now (₹) *</label>
+                <input required type="number" min="0.01" step="0.01" value={expForm.paidAmount} onChange={(e) => setExpForm({ ...expForm, paidAmount: e.target.value })} className="erp-input" />
+              </div>
+            )}
+            <div>
               <label className="block font-semibold mb-1">Payment Method *</label>
               <select value={expForm.paymentMethod} onChange={(e) => setExpForm({ ...expForm, paymentMethod: e.target.value as any })} className="erp-input">
                 <option value="Cash">Cash</option>
@@ -496,10 +594,27 @@ export const ErpExpensesPage: React.FC = () => {
                 <option value="Cheque">Cheque</option>
               </select>
             </div>
+            {expForm.paymentStatus !== 'unpaid' && financeAccounts.length > 0 && (
+              <div>
+                <label className="block font-semibold mb-1">Source Cash / Bank Account</label>
+                <select value={expForm.financialAccountId} onChange={(e) => setExpForm({ ...expForm, financialAccountId: e.target.value })} className="erp-input">
+                  <option value="">Auto-select default ({expForm.paymentMethod})</option>
+                  {financeAccounts.filter((a) => a.isActive !== false).map((a) => (
+                    <option key={a._id} value={a._id}>{a.accountName}</option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
+          {expForm.paymentMethod === 'Cheque' && expForm.paymentStatus !== 'unpaid' && (
+            <label className="flex items-center gap-2 cursor-pointer text-amber-900 bg-amber-50 p-2 rounded border border-amber-200">
+              <input type="checkbox" checked={expForm.chequeCleared} onChange={(e) => setExpForm({ ...expForm, chequeCleared: e.target.checked })} />
+              <span>Cheque already cleared (uncleared cheques will not reduce Bank book balance)</span>
+            </label>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block font-semibold mb-1">Paid To *</label>
+              <label className="block font-semibold mb-1">Paid To / Vendor *</label>
               <input required value={expForm.paidTo} onChange={(e) => setExpForm({ ...expForm, paidTo: e.target.value })} placeholder="Landlord / Vendor name" className="erp-input" />
             </div>
             <div>
@@ -509,11 +624,62 @@ export const ErpExpensesPage: React.FC = () => {
           </div>
           <label className="flex items-center gap-2 cursor-pointer">
             <input type="checkbox" checked={expForm.approveImmediately} onChange={(e) => setExpForm({ ...expForm, approveImmediately: e.target.checked })} />
-            <span>Approve immediately (updates Daily Shop Closing cash if Cash payment)</span>
+            <span>Approve immediately (recognized in P&amp;L; posts Cash/Bank outflow only for paid amounts)</span>
           </label>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setCreateOpen(false)} className="erp-btn-secondary">{t('common.cancel')}</button>
             <button type="submit" disabled={saving} className="erp-btn-primary">{saving ? 'Saving...' : t('common.save')}</button>
+          </div>
+        </form>
+      </ErpModal>
+
+      {/* Follow-Up Settle / Pay Unpaid or Partial Expense Modal */}
+      <ErpModal open={Boolean(payTarget)} onClose={() => !saving && setPayTarget(null)} title={`Settle Expense Balance — ${payTarget?.expenseNumber || ''}`} size="md">
+        <form onSubmit={handlePayExpense} className="space-y-3 text-xs">
+          <div className="p-2.5 rounded bg-slate-50 border flex justify-between">
+            <span>Remaining Payable ({payTarget?.paidTo}):</span>
+            <strong className="font-mono">{formatINR(Number(payTarget?.balancePaise || 0) / 100)}</strong>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">Pay Amount (₹) *</label>
+              <input required type="number" step="0.01" min="0.01" value={payForm.amount} onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} className="erp-input font-mono font-bold" />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Payment Date (IST) *</label>
+              <input required type="date" value={payForm.paymentDate} onChange={(e) => setPayForm({ ...payForm, paymentDate: e.target.value })} className="erp-input" />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Method *</label>
+              <select value={payForm.paymentMethod} onChange={(e) => setPayForm({ ...payForm, paymentMethod: e.target.value as any })} className="erp-input">
+                <option value="Cash">Cash</option>
+                <option value="UPI">UPI</option>
+                <option value="Bank">Bank</option>
+                <option value="Cheque">Cheque</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">UTR / Reference #</label>
+              <input value={payForm.referenceNumber} onChange={(e) => setPayForm({ ...payForm, referenceNumber: e.target.value })} className="erp-input font-mono" />
+            </div>
+            {financeAccounts.length > 0 && (
+              <div className="col-span-2">
+                <label className="block font-semibold mb-1">Source Account</label>
+                <select value={payForm.financialAccountId} onChange={(e) => setPayForm({ ...payForm, financialAccountId: e.target.value })} className="erp-input">
+                  <option value="">Auto-select default ({payForm.paymentMethod})</option>
+                  {financeAccounts.filter((a) => a.isActive !== false).map((a) => (
+                    <option key={a._id} value={a._id}>{a.accountName}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+          <input value={payForm.notes} onChange={(e) => setPayForm({ ...payForm, notes: e.target.value })} placeholder="Settlement remarks" className="erp-input" />
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setPayTarget(null)} className="erp-btn-secondary">Cancel</button>
+            <button type="submit" disabled={saving} className="erp-btn-primary">
+              <CheckCircle2 size={14} /> {saving ? 'Posting...' : 'Record Expense Payment'}
+            </button>
           </div>
         </form>
       </ErpModal>

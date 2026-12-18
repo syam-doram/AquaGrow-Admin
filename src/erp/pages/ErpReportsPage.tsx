@@ -37,6 +37,14 @@ type ReportTab =
   | 'staff'
   | 'gst-summary'
   | 'discount-history'
+  | 'cash-book'
+  | 'bank-book'
+  | 'account-statement'
+  | 'receipts-payments'
+  | 'supplier-outstanding'
+  | 'farmer-outstanding'
+  | 'operating-expenses'
+  | 'day-closings'
   | 'financial'
   | 'operating-profit';
 
@@ -64,8 +72,20 @@ export const ErpReportsPage: React.FC = () => {
   const [profitProducts, setProfitProducts] = useState<any>(null);
   const [purchasesData, setPurchasesData] = useState<any>(null);
   const [opProfitData, setOpProfitData] = useState<any>(null);
+  const [accountsList, setAccountsList] = useState<any[]>([]);
+  const [selectedAccountId, setSelectedAccountId] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isFinancial) {
+      shopErpApi.listFinanceAccounts().then((r) => {
+        const accs = r?.accounts || [];
+        setAccountsList(accs);
+        if (accs.length > 0 && !selectedAccountId) setSelectedAccountId(accs[0]._id);
+      }).catch(() => {});
+    }
+  }, [isFinancial]);
 
   const loadReport = useCallback(async () => {
     setLoading(true);
@@ -95,6 +115,22 @@ export const ErpReportsPage: React.FC = () => {
         setData(await shopErpApi.getReportGstSummary({ from, to }));
       } else if (tab === 'discount-history') {
         setData(await shopErpApi.getReportDiscountHistory({ from, to, page, limit, paginate: true }));
+      } else if (tab === 'cash-book') {
+        setData(isFinancial ? await shopErpApi.getReportCashBook({ from, to }) : null);
+      } else if (tab === 'bank-book') {
+        setData(isFinancial ? await shopErpApi.getReportBankBook({ from, to, accountId: selectedAccountId || undefined }) : null);
+      } else if (tab === 'account-statement') {
+        setData(isFinancial ? await shopErpApi.getReportAccountStatement({ from, to, accountId: selectedAccountId || undefined }) : null);
+      } else if (tab === 'receipts-payments') {
+        setData(isFinancial ? await shopErpApi.getReportReceiptsAndPayments({ from, to }) : null);
+      } else if (tab === 'supplier-outstanding') {
+        setData(isFinancial ? await shopErpApi.getReportSupplierOutstanding() : null);
+      } else if (tab === 'farmer-outstanding') {
+        setData(await shopErpApi.getReportFarmerOutstanding());
+      } else if (tab === 'operating-expenses') {
+        setData(isFinancial ? await shopErpApi.getReportOperatingExpenses({ from, to }) : null);
+      } else if (tab === 'day-closings') {
+        setData(await shopErpApi.getReportDayClosings({ from, to }));
       } else if (tab === 'financial') {
         const [pSummary, pByProd, pPurch] = await Promise.all([
           canProfit ? shopErpApi.getReportProfit({ from, to }) : Promise.resolve(null),
@@ -112,7 +148,7 @@ export const ErpReportsPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [tab, period, groupBy, from, to, page, canProfit, canPurchasesReport]);
+  }, [tab, period, groupBy, from, to, page, canProfit, canPurchasesReport, isFinancial, selectedAccountId]);
 
   useEffect(() => {
     void loadReport();
@@ -238,10 +274,80 @@ export const ErpReportsPage: React.FC = () => {
           r.markupPercent ?? 0,
         ])
       );
+    } else if ((tab === 'cash-book' || tab === 'bank-book' || tab === 'account-statement') && data?.entries) {
+      downloadCsvFromRows(
+        `${tab}-${from}-to-${to}.csv`,
+        ['Tx Ref', 'Date', 'Account', 'Module', 'Counterparty', 'Method', 'Inflow (INR)', 'Outflow (INR)', 'Running Bal (INR)'],
+        data.entries.map((r: any) => [
+          r.transactionRef,
+          r.transactionDateKey,
+          r.accountName,
+          r.sourceModule,
+          r.counterpartyName || '',
+          r.paymentMethod,
+          resolveAmountRupees(r.inflowPaise).toFixed(2),
+          resolveAmountRupees(r.outflowPaise).toFixed(2),
+          resolveAmountRupees(r.runningBalancePaise).toFixed(2),
+        ])
+      );
+    } else if (tab === 'supplier-outstanding' && data?.items) {
+      downloadCsvFromRows(
+        `supplier-outstanding-${to}.csv`,
+        ['Code', 'Supplier', 'Booked Purchases (INR)', 'Verified Paid (INR)', 'Outstanding (INR)', 'Overdue (INR)', 'Unalloc Advance (INR)', 'Open PO Commitment (INR)', 'Status'],
+        data.items.map((r: any) => [
+          r.code || '',
+          r.name,
+          resolveAmountRupees(r.totalBookedPurchasesPaise).toFixed(2),
+          resolveAmountRupees(r.totalVerifiedPaidPaise).toFixed(2),
+          resolveAmountRupees(r.outstandingPayablePaise).toFixed(2),
+          resolveAmountRupees(r.overduePayablePaise).toFixed(2),
+          resolveAmountRupees(r.unallocatedAdvancePaise).toFixed(2),
+          resolveAmountRupees(r.openPoCommitmentPaise).toFixed(2),
+          r.paymentStatus,
+        ])
+      );
+    } else if (tab === 'farmer-outstanding' && data?.items) {
+      downloadCsvFromRows(
+        `farmer-outstanding-${to}.csv`,
+        ['Code', 'Farmer', 'Phone', 'Village', 'Status', 'Approved Limit (INR)', 'Outstanding (INR)', 'Utilization %'],
+        data.items.map((r: any) => [
+          r.farmerCode || '',
+          r.name,
+          r.phoneNumber,
+          r.village || '',
+          r.creditStatus,
+          resolveAmountRupees(r.approvedLimitPaise).toFixed(2),
+          resolveAmountRupees(r.outstandingPaise).toFixed(2),
+          r.limitUtilizationPercent,
+        ])
+      );
+    } else if (tab === 'day-closings' && data?.items) {
+      downloadCsvFromRows(
+        `day-closings-${from}-to-${to}.csv`,
+        ['Date', 'Status', 'Opening (INR)', 'Cash Sales (INR)', 'Expected Cash (INR)', 'Actual Cash (INR)', 'Variance (INR)', 'Reason'],
+        data.items.map((r: any) => [
+          r.dateKey,
+          r.status,
+          resolveAmountRupees(r.openingCashPaise).toFixed(2),
+          resolveAmountRupees(r.cashTotalPaise).toFixed(2),
+          resolveAmountRupees(r.expectedCashBalancePaise).toFixed(2),
+          resolveAmountRupees(r.actualCashBalancePaise).toFixed(2),
+          resolveAmountRupees(r.cashVariancePaise).toFixed(2),
+          r.cashVarianceReason || '',
+        ])
+      );
     }
   };
 
   const tabs: Array<{ id: ReportTab; label: string; restricted?: boolean }> = [
+    { id: 'cash-book', label: 'Daily Cash Book', restricted: true },
+    { id: 'bank-book', label: 'Bank Book', restricted: true },
+    { id: 'account-statement', label: 'Account Statement', restricted: true },
+    { id: 'receipts-payments', label: 'Receipts & Payments', restricted: true },
+    { id: 'supplier-outstanding', label: 'Supplier Outstanding', restricted: true },
+    { id: 'farmer-outstanding', label: 'Farmer Outstanding' },
+    { id: 'operating-expenses', label: 'Operating Expenses', restricted: true },
+    { id: 'day-closings', label: 'Daily Closings' },
     { id: 'sales-periods', label: 'Sales Periods' },
     { id: 'product-sales', label: 'Product / Brand Sales' },
     { id: 'payment-mix', label: 'Payment Mix' },
@@ -254,7 +360,7 @@ export const ErpReportsPage: React.FC = () => {
     { id: 'staff', label: 'Staff Performance' },
     { id: 'gst-summary', label: 'GST Tax Summary' },
     { id: 'discount-history', label: 'Discount History' },
-    { id: 'financial', label: 'Profit & Purchases (Confidential)', restricted: true },
+    { id: 'financial', label: 'Gross Profit & Purchases (Confidential)', restricted: true },
     { id: 'operating-profit', label: 'Operating Profit & Overhead (Confidential)', restricted: true },
   ];
 
@@ -263,7 +369,7 @@ export const ErpReportsPage: React.FC = () => {
       <ErpPageHeader
         title="Shop ERP Analytics & Statutory Reports"
         subtitle="Real-time IST aggregation across billing, GST, collections, inventory pools, credit exposure, harvests, and role-gated profit analytics"
-        badge="11 Reports"
+        badge="22 Reports"
         breadcrumbs={[{ label: 'KAKATIYA AQUA NEEDS' }, { label: 'Reports' }]}
         actions={
           <div className="flex items-center gap-2 flex-wrap">
@@ -332,6 +438,14 @@ export const ErpReportsPage: React.FC = () => {
               <option value="company">Group by Company</option>
             </select>
           )}
+          {(tab === 'account-statement' || tab === 'bank-book') && accountsList.length > 0 && (
+            <select value={selectedAccountId} onChange={(e) => setSelectedAccountId(e.target.value)} className="erp-input w-auto text-xs">
+              {tab === 'bank-book' && <option value="">All Bank &amp; Clearing Accounts</option>}
+              {accountsList.map((a) => (
+                <option key={a._id} value={a._id}>{a.accountName} ({a.accountType})</option>
+              ))}
+            </select>
+          )}
         </div>
       </div>
 
@@ -343,25 +457,37 @@ export const ErpReportsPage: React.FC = () => {
         ) : (
           <ErpPrintLetterhead documentTitle="CONFIDENTIAL FINANCIAL PROFIT & PROCUREMENT REPORT" generatedAt={new Date().toISOString()}>
             {profitData && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                <div className="p-3 rounded-lg bg-blue-50 border border-blue-200">
-                  <p className="text-slate-600">Net Revenue (Excl. GST)</p>
-                  <p className="text-base font-bold text-blue-950">{formatINRFromPair(profitData.totalRevenuePaise, profitData.totalRevenue)}</p>
-                  {profitData.billedTotalPaise != null && (
-                    <p className="text-[10px] text-slate-500">Billed: {formatINRFromPair(profitData.billedTotalPaise)} (GST {formatINRFromPair(profitData.totalOutputGstPaise)})</p>
-                  )}
-                </div>
-                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                  <p className="text-slate-600">COGS</p>
-                  <p className="text-base font-bold text-slate-900">{formatINRFromPair(profitData.totalCostOfGoodsPaise, profitData.totalCostOfGoods)}</p>
-                </div>
-                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200">
-                  <p className="text-slate-600">Gross Profit</p>
-                  <p className="text-base font-bold text-emerald-800">{formatINRFromPair(profitData.grossProfitPaise, profitData.grossProfit)}</p>
-                </div>
-                <div className="p-3 rounded-lg bg-blue-950 text-white">
-                  <p className="text-blue-200">Gross Margin %</p>
-                  <p className="text-base font-bold">{profitData.grossMarginPercent}%</p>
+              <div className="space-y-3">
+                {profitData.completenessWarning && (
+                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 text-xs">
+                    <strong>Completeness Warning:</strong> {profitData.completenessWarning}
+                  </div>
+                )}
+                {profitData.accountingBasisNote && (
+                  <div className="p-2.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-950 text-xs">
+                    {profitData.accountingBasisNote}
+                  </div>
+                )}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3 rounded-lg bg-blue-50 border border-blue-200">
+                    <p className="text-slate-600">Net Revenue (Excl. GST)</p>
+                    <p className="text-base font-bold text-blue-950">{formatINRFromPair(profitData.totalRevenuePaise, profitData.totalRevenue)}</p>
+                    {profitData.billedTotalPaise != null && (
+                      <p className="text-[10px] text-slate-500">Billed: {formatINRFromPair(profitData.billedTotalPaise)} (GST {formatINRFromPair(profitData.totalOutputGstPaise)})</p>
+                    )}
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <p className="text-slate-600">COGS</p>
+                    <p className="text-base font-bold text-slate-900">{formatINRFromPair(profitData.totalCostOfGoodsPaise, profitData.totalCostOfGoods)}</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200">
+                    <p className="text-slate-600">Gross Profit</p>
+                    <p className="text-base font-bold text-emerald-800">{formatINRFromPair(profitData.grossProfitPaise, profitData.grossProfit)}</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-blue-950 text-white">
+                    <p className="text-blue-200">Gross Margin %</p>
+                    <p className="text-base font-bold">{profitData.grossMarginPercent}%</p>
+                  </div>
                 </div>
               </div>
             )}
@@ -424,6 +550,11 @@ export const ErpReportsPage: React.FC = () => {
               <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-blue-950">
                 {opProfitData.accountingBasisNote}
               </div>
+              {opProfitData.completeness?.warning && (
+                <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-950">
+                  <strong>COGS Completeness Warning:</strong> {opProfitData.completeness.warning}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <div className="erp-card p-4 space-y-2">
@@ -464,11 +595,232 @@ export const ErpReportsPage: React.FC = () => {
                       <div className="p-2 bg-blue-50 rounded"><p className="text-[10px] text-slate-500">Leaves</p><strong>{opProfitData.attendanceSnapshot?.leaveDays ?? 0}</strong></div>
                     </div>
                   </div>
+
+                  {opProfitData.excludedNonPnlMovements && (
+                    <div className="erp-card p-4 space-y-1.5 bg-slate-50">
+                      <h3 className="text-sm font-bold text-slate-900 border-b pb-1.5">4. Excluded Non-P&amp;L Balance Sheet Cash Movements</h3>
+                      <div className="flex justify-between"><span>Farmer Credit Recoveries:</span><strong>{formatINRFromPair(opProfitData.excludedNonPnlMovements.creditRecoveriesPaise)}</strong></div>
+                      <div className="flex justify-between"><span>Supplier Payments &amp; Advances:</span><strong>{formatINRFromPair(opProfitData.excludedNonPnlMovements.supplierPaymentsAndAdvancesPaise)}</strong></div>
+                      <div className="flex justify-between"><span>Capitalized PO Freight/Unloading:</span><strong>{formatINRFromPair(opProfitData.excludedNonPnlMovements.capitalizedProcurementExpensesPaise)}</strong></div>
+                      <div className="flex justify-between"><span>Capital Contributions / Drawings:</span><strong>{formatINRFromPair(opProfitData.excludedNonPnlMovements.capitalContributionsPaise)} / {formatINRFromPair(opProfitData.excludedNonPnlMovements.capitalDrawingsPaise)}</strong></div>
+                      <div className="flex justify-between"><span>Loan Receipts / Principal Repayments:</span><strong>{formatINRFromPair(opProfitData.excludedNonPnlMovements.loanReceiptsPaise)} / {formatINRFromPair(opProfitData.excludedNonPnlMovements.loanPrincipalRepaymentsPaise)}</strong></div>
+                      <div className="flex justify-between"><span>Internal Transfers (Cash/Bank/UPI):</span><strong>{formatINRFromPair(opProfitData.excludedNonPnlMovements.internalTransfersPaise)}</strong></div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
           </ErpPrintLetterhead>
         )
+      ) : (tab === 'cash-book' || tab === 'bank-book' || tab === 'account-statement') ? (
+        !isFinancial ? (
+          <ErpRestrictedPanel />
+        ) : !data ? (
+          <ErpEmptyState title="No Book Entries Found" />
+        ) : (
+          <ErpPrintLetterhead documentTitle={data.bookTitle || 'FINANCIAL BOOK'} generatedAt={new Date().toISOString()}>
+            <div className="space-y-4 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="erp-card p-3"><p className="text-slate-500">Opening Balance ({data.from})</p><strong className="text-base font-mono">{formatINRFromPair(data.openingBalancePaise)}</strong></div>
+                <div className="erp-card p-3 bg-emerald-50"><p className="text-emerald-800">Total Receipts (+)</p><strong className="text-base font-mono text-emerald-800">+{formatINRFromPair(data.totalInPaise)}</strong></div>
+                <div className="erp-card p-3 bg-rose-50"><p className="text-rose-800">Total Payments (-)</p><strong className="text-base font-mono text-rose-800">-{formatINRFromPair(data.totalOutPaise)}</strong></div>
+                <div className="rounded-xl border border-blue-900 shadow-sm p-3 bg-blue-950 text-white"><p className="text-blue-200">Book Closing ({data.to})</p><strong className="text-base font-mono">{formatINRFromPair(data.closingBalancePaise)}</strong></div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="erp-table text-xs">
+                  <thead>
+                    <tr>
+                      <th>Tx Ref</th>
+                      <th>Date</th>
+                      <th>Account</th>
+                      <th>Module &amp; Source</th>
+                      <th>Counterparty / Notes</th>
+                      <th className="text-right">Inflow</th>
+                      <th className="text-right">Outflow</th>
+                      <th className="text-right">Balance</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(data.entries || []).map((r: any) => (
+                      <tr key={r._id}>
+                        <td className="font-mono font-semibold">{r.transactionRef}</td>
+                        <td>{r.transactionDateKey}</td>
+                        <td>{r.accountName}</td>
+                        <td>{r.sourceModule} {r.sourceNumber ? `(${r.sourceNumber})` : ''}</td>
+                        <td>{r.counterpartyName ? `${r.counterpartyName} · ` : ''}{r.notes || ''}</td>
+                        <td className="text-right font-mono text-emerald-700">{r.inflowPaise ? `+${formatINRFromPair(r.inflowPaise)}` : '—'}</td>
+                        <td className="text-right font-mono text-rose-700">{r.outflowPaise ? `-${formatINRFromPair(r.outflowPaise)}` : '—'}</td>
+                        <td className="text-right font-mono font-bold">{formatINRFromPair(r.runningBalancePaise)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </ErpPrintLetterhead>
+        )
+      ) : tab === 'receipts-payments' ? (
+        !isFinancial ? (
+          <ErpRestrictedPanel />
+        ) : !data ? (
+          <ErpEmptyState title="No Receipts & Payments Data" />
+        ) : (
+          <ErpPrintLetterhead documentTitle="RECEIPTS & PAYMENTS SUMMARY REPORT" generatedAt={new Date().toISOString()}>
+            <div className="space-y-4 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="erp-card p-3 bg-emerald-50"><p className="text-emerald-800">Total Money Receipts</p><strong className="text-base font-mono text-emerald-900">{formatINRFromPair(data.totalReceiptsPaise)}</strong></div>
+                <div className="erp-card p-3 bg-rose-50"><p className="text-rose-800">Total Money Payments</p><strong className="text-base font-mono text-rose-900">{formatINRFromPair(data.totalPaymentsPaise)}</strong></div>
+                <div className="erp-card p-3 bg-blue-50"><p className="text-blue-800">Net Cash &amp; Bank Change</p><strong className="text-base font-mono text-blue-950">{formatINRFromPair(data.netOperatingCashFlowPaise)}</strong></div>
+                <div className="erp-card p-3 bg-slate-50"><p className="text-slate-600">Internal Transfers (Excluded)</p><strong className="text-base font-mono">{formatINRFromPair(data.internalTransfersVolumePaise)}</strong></div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="erp-card p-4">
+                  <h3 className="font-bold text-slate-900 mb-2">Receipts By Source</h3>
+                  {(data.receiptsBySource || []).map((g: any) => (
+                    <div key={g.sourceModule} className="flex justify-between py-1 border-b border-slate-100">
+                      <span>{g.sourceModule} ({g.count})</span>
+                      <strong className="font-mono text-emerald-700">{formatINRFromPair(g.totalPaise)}</strong>
+                    </div>
+                  ))}
+                </div>
+                <div className="erp-card p-4">
+                  <h3 className="font-bold text-slate-900 mb-2">Payments By Source</h3>
+                  {(data.paymentsBySource || []).map((g: any) => (
+                    <div key={g.sourceModule} className="flex justify-between py-1 border-b border-slate-100">
+                      <span>{g.sourceModule} ({g.count})</span>
+                      <strong className="font-mono text-rose-700">{formatINRFromPair(g.totalPaise)}</strong>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </ErpPrintLetterhead>
+        )
+      ) : tab === 'supplier-outstanding' ? (
+        !isFinancial ? (
+          <ErpRestrictedPanel />
+        ) : (
+          <ErpPrintLetterhead documentTitle="CANONICAL SUPPLIER OUTSTANDING REPORT" generatedAt={new Date().toISOString()}>
+            <div className="space-y-4 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="erp-card p-3"><p className="text-slate-500">Booked Purchases (GRN)</p><strong className="text-base font-mono">{formatINRFromPair(data?.summary?.totalBookedPurchasesPaise)}</strong></div>
+                <div className="erp-card p-3"><p className="text-slate-500">Verified Payments</p><strong className="text-base font-mono text-emerald-700">{formatINRFromPair(data?.summary?.totalVerifiedPaymentsPaise)}</strong></div>
+                <div className="erp-card p-3 bg-rose-50"><p className="text-rose-800">Outstanding Payable</p><strong className="text-base font-mono text-rose-900">{formatINRFromPair(data?.summary?.outstandingSupplierPayablePaise)}</strong></div>
+                <div className="erp-card p-3 bg-amber-50"><p className="text-amber-800">Unallocated Advances</p><strong className="text-base font-mono text-amber-900">{formatINRFromPair(data?.summary?.unallocatedSupplierAdvancesPaise)}</strong></div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="erp-table text-xs">
+                  <thead>
+                    <tr><th>Supplier</th><th className="text-right">Booked Purchases</th><th className="text-right">Verified Paid</th><th className="text-right">Outstanding</th><th className="text-right">Overdue</th><th className="text-right">Advances</th><th>Status</th></tr>
+                  </thead>
+                  <tbody>
+                    {(data?.items || []).map((s: any) => (
+                      <tr key={s.supplierId}>
+                        <td><strong>{s.name}</strong> <span className="font-mono text-slate-500">{s.code}</span></td>
+                        <td className="text-right font-mono">{formatINRFromPair(s.totalBookedPurchasesPaise)}</td>
+                        <td className="text-right font-mono text-emerald-700">{formatINRFromPair(s.totalVerifiedPaidPaise)}</td>
+                        <td className="text-right font-mono font-bold text-rose-700">{formatINRFromPair(s.outstandingPayablePaise)}</td>
+                        <td className="text-right font-mono text-amber-700">{formatINRFromPair(s.overduePayablePaise)}</td>
+                        <td className="text-right font-mono">{formatINRFromPair(s.unallocatedAdvancePaise)}</td>
+                        <td><ErpStatusBadge status={s.paymentStatus} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </ErpPrintLetterhead>
+        )
+      ) : tab === 'farmer-outstanding' ? (
+        <ErpPrintLetterhead documentTitle="CANONICAL FARMER CREDIT OUTSTANDING REPORT" generatedAt={new Date().toISOString()}>
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="erp-card p-3"><p className="text-slate-500">Total Farmers Listed</p><strong className="text-base">{data?.totalFarmers ?? 0}</strong></div>
+              <div className="erp-card p-3 bg-amber-50"><p className="text-amber-800">Total Farmer Outstanding</p><strong className="text-base font-mono text-amber-900">{formatINRFromPair(data?.totalOutstandingPaise)}</strong></div>
+              <div className="erp-card p-3 bg-rose-50"><p className="text-rose-800">Over Approved Limit</p><strong className="text-base font-mono text-rose-900">{data?.totalOverLimitCount ?? 0}</strong></div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="erp-table text-xs">
+                <thead><tr><th>Farmer</th><th>Phone / Village</th><th>Status</th><th className="text-right">Approved Limit</th><th className="text-right">Outstanding</th><th className="text-right">Utilization %</th></tr></thead>
+                <tbody>
+                  {(data?.items || []).map((f: any) => (
+                    <tr key={f.farmerId}>
+                      <td><strong>{f.name}</strong> <span className="font-mono text-slate-500">{f.farmerCode}</span></td>
+                      <td>{f.phoneNumber} {f.village ? `· ${f.village}` : ''}</td>
+                      <td><ErpStatusBadge status={f.creditStatus} /></td>
+                      <td className="text-right font-mono">{formatINRFromPair(f.approvedLimitPaise)}</td>
+                      <td className="text-right font-mono font-bold text-rose-700">{formatINRFromPair(f.outstandingPaise)}</td>
+                      <td className="text-right">{f.limitUtilizationPercent}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </ErpPrintLetterhead>
+      ) : tab === 'operating-expenses' ? (
+        !isFinancial ? (
+          <ErpRestrictedPanel />
+        ) : (
+          <ErpPrintLetterhead documentTitle="OPERATING EXPENSES REPORT" generatedAt={new Date().toISOString()}>
+            <div className="space-y-4 text-xs">
+              <div className="p-2.5 rounded bg-blue-50 border border-blue-200 text-blue-950">{data?.exclusionsNote}</div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="erp-card p-3"><p className="text-slate-500">Recognized Overhead</p><strong className="text-base font-mono">{formatINRFromPair(data?.totalRecognizedOperatingExpensesPaise)}</strong></div>
+                <div className="erp-card p-3 bg-emerald-50"><p className="text-emerald-800">Cash/Bank Paid</p><strong className="text-base font-mono text-emerald-900">{formatINRFromPair(data?.totalCashBankPaidOperatingExpensesPaise)}</strong></div>
+                <div className="erp-card p-3 bg-amber-50"><p className="text-amber-800">Unpaid General Exp.</p><strong className="text-base font-mono text-amber-900">{formatINRFromPair(data?.totalUnpaidRecognizedPaise)}</strong></div>
+                <div className="erp-card p-3"><p className="text-slate-500">Accrued Payroll (Included)</p><strong className="text-base font-mono">{formatINRFromPair(data?.payrollSummary?.accruedPayrollPaise)}</strong></div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="erp-table text-xs">
+                  <thead><tr><th>Category</th><th>Entries</th><th className="text-right">Cash Paid</th><th className="text-right">UPI / Bank Paid</th><th className="text-right">Unpaid Recognized</th><th className="text-right">Total Approved</th></tr></thead>
+                  <tbody>
+                    {(data?.byCategory || []).map((c: any) => (
+                      <tr key={c.categoryKey}>
+                        <td className="font-semibold">{c.categoryLabel}</td>
+                        <td>{c.count}</td>
+                        <td className="text-right font-mono">{formatINRFromPair(c.cashPaise)}</td>
+                        <td className="text-right font-mono">{formatINRFromPair(c.nonCashPaise)}</td>
+                        <td className="text-right font-mono text-amber-700">{formatINRFromPair(c.unpaidPaise)}</td>
+                        <td className="text-right font-mono font-bold">{formatINRFromPair(c.totalPaise)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </ErpPrintLetterhead>
+        )
+      ) : tab === 'day-closings' ? (
+        <ErpPrintLetterhead documentTitle="DAILY CLOSING SUMMARY REPORT" generatedAt={new Date().toISOString()}>
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="erp-card p-3"><p className="text-slate-500">Total Closings</p><strong className="text-base">{data?.summary?.totalClosings ?? 0}</strong></div>
+              <div className="erp-card p-3 bg-emerald-50"><p className="text-emerald-800">Approved</p><strong className="text-base">{data?.summary?.approvedCount ?? 0}</strong></div>
+              <div className="erp-card p-3"><p className="text-slate-500">Total Cash Sales</p><strong className="text-base font-mono">{formatINRFromPair(data?.summary?.totalCashSalesPaise)}</strong></div>
+              <div className="erp-card p-3 bg-amber-50"><p className="text-amber-800">Net Cash Variance</p><strong className="text-base font-mono">{formatINRFromPair(data?.summary?.netVariancePaise)}</strong></div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="erp-table text-xs">
+                <thead><tr><th>IST Date</th><th>Status</th><th className="text-right">Opening</th><th className="text-right">Cash Sales</th><th className="text-right">Expected Cash</th><th className="text-right">Actual Cash</th><th className="text-right">Variance</th><th>Variance Reason</th></tr></thead>
+                <tbody>
+                  {(data?.items || []).map((dc: any) => (
+                    <tr key={dc._id}>
+                      <td className="font-mono font-semibold">{dc.dateKey}</td>
+                      <td><ErpStatusBadge status={dc.status} /></td>
+                      <td className="text-right font-mono">{formatINRFromPair(dc.openingCashPaise)}</td>
+                      <td className="text-right font-mono">{formatINRFromPair(dc.cashTotalPaise)}</td>
+                      <td className="text-right font-mono">{formatINRFromPair(dc.expectedCashBalancePaise)}</td>
+                      <td className="text-right font-mono font-bold">{formatINRFromPair(dc.actualCashBalancePaise)}</td>
+                      <td className="text-right font-mono">{formatINRFromPair(dc.cashVariancePaise)}</td>
+                      <td>{dc.cashVarianceReason || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </ErpPrintLetterhead>
       ) : tab === 'payment-mix' && data ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="erp-card p-5 space-y-2 text-xs">

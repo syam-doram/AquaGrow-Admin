@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Calculator, CheckCircle2, LockOpen, Plus, RefreshCw, RotateCcw, XCircle } from 'lucide-react';
+import { Calculator, CheckCircle2, LockOpen, Plus, Printer, RefreshCw, RotateCcw, SlidersHorizontal, XCircle } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import {
   ErpConfirmDialog,
@@ -29,6 +29,7 @@ export const ErpDayClosePage: React.FC = () => {
   const { user } = useAuth();
   const canSubmit = hasErpPermission(user?.role, 'dayclose:submit', user?.backendRole);
   const canApprove = hasErpPermission(user?.role, 'dayclose:approve', user?.backendRole);
+  const canReopen = hasErpPermission(user?.role, 'dayclose:reopen', user?.backendRole) || canApprove;
 
   const [dateKey, setDateKey] = useState(getIstDateKey());
   const [preview, setPreview] = useState<any>(null);
@@ -43,16 +44,31 @@ export const ErpDayClosePage: React.FC = () => {
   const [submitKey, setSubmitKey] = useState(() => generateIdempotencyKey('dc'));
   const [openingCash, setOpeningCash] = useState('0');
   const [actualCashBalance, setActualCashBalance] = useState('');
+  const [cashVarianceReason, setCashVarianceReason] = useState('');
+  const [denomCounts, setDenomCounts] = useState<Record<number, string>>({
+    50000: '',
+    20000: '',
+    10000: '',
+    5000: '',
+    2000: '',
+    1000: '',
+    500: '',
+    100: '',
+  });
   const [dailyExpenses, setDailyExpenses] = useState<Array<{ category: string; description: string; amount: string; paidFromCash: boolean }>>([]);
   const [staffNotes, setStaffNotes] = useState('');
 
-  // Approve / Reject / Reopen dialogs
+  // Approve / Reject / Reopen / Adjustment dialogs
   const [approveDoc, setApproveDoc] = useState<any>(null);
   const [applyStockAdj, setApplyStockAdj] = useState(false);
   const [ownerNotes, setOwnerNotes] = useState('');
   const [rejectDoc, setRejectDoc] = useState<any>(null);
   const [reopenDoc, setReopenDoc] = useState<any>(null);
   const [reopenReason, setReopenReason] = useState('');
+  const [adjustDoc, setAdjustDoc] = useState<any>(null);
+  const [adjustAmount, setAdjustAmount] = useState('');
+  const [adjustReason, setAdjustReason] = useState('');
+  const [adjustPostAccount, setAdjustPostAccount] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -64,6 +80,9 @@ export const ErpDayClosePage: React.FC = () => {
       ];
       const [prevRes, listRes] = await Promise.all(tasks);
       setPreview(prevRes);
+      if (prevRes?.suggestedOpeningCashPaise != null) {
+        setOpeningCash(String(Number(prevRes.suggestedOpeningCashPaise || 0) / 100));
+      }
       setDayCloses(Array.isArray(listRes) ? listRes : []);
     } catch (e) {
       setError(formatErpError(e));
@@ -76,30 +95,71 @@ export const ErpDayClosePage: React.FC = () => {
     void loadData();
   }, [loadData]);
 
-  const cashCalc = useMemo(
-    () =>
-      computeDayCloseCashPreview({
-        openingCash,
-        cashSalesRupees: resolveAmountRupees(preview?.cashSalesPaise, preview?.cashSales),
-        cashRecoveriesRupees: resolveAmountRupees(preview?.cashCreditRecoveriesPaise, preview?.cashCreditRecoveries),
-        cashRefundsRupees: resolveAmountRupees(preview?.cashRefundsPaise, preview?.cashRefunds),
-        dailyExpenses,
-        actualCashBalance,
-      }),
-    [openingCash, preview, dailyExpenses, actualCashBalance]
-  );
+  const DENOMS = [
+    { paise: 50000, label: '₹500' },
+    { paise: 20000, label: '₹200' },
+    { paise: 10000, label: '₹100' },
+    { paise: 5000, label: '₹50' },
+    { paise: 2000, label: '₹20' },
+    { paise: 1000, label: '₹10' },
+    { paise: 500, label: '₹5' },
+    { paise: 100, label: '₹1 Coins' },
+  ];
+
+  const denomTotalRupees = useMemo(() => {
+    let paise = 0;
+    for (const d of DENOMS) {
+      const cnt = Math.max(0, Math.round(Number(denomCounts[d.paise] || 0)));
+      paise += d.paise * cnt;
+    }
+    return paise / 100;
+  }, [denomCounts]);
+
+  const cashCalc = useMemo(() => {
+    if (preview?.netExpectedCashDeltaPaise != null) {
+      const openR = Number(openingCash) || 0;
+      const pettyCashOut = dailyExpenses
+        .filter((e) => e.paidFromCash)
+        .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      const expected = Math.round((openR + Number(preview.netExpectedCashDeltaPaise || 0) / 100 - pettyCashOut) * 100) / 100;
+      const effectiveActual = actualCashBalance === '' ? (denomTotalRupees > 0 ? denomTotalRupees : expected) : Number(actualCashBalance) || 0;
+      const variance = Math.round((effectiveActual - expected) * 100) / 100;
+      return { expected, actual: effectiveActual, variance };
+    }
+    return computeDayCloseCashPreview({
+      openingCash,
+      cashSalesRupees: resolveAmountRupees(preview?.cashSalesPaise, preview?.cashSales),
+      cashRecoveriesRupees: resolveAmountRupees(preview?.cashCreditRecoveriesPaise, preview?.cashCreditRecoveries),
+      cashRefundsRupees: resolveAmountRupees(preview?.cashRefundsPaise, preview?.cashRefunds),
+      dailyExpenses,
+      actualCashBalance: actualCashBalance === '' && denomTotalRupees > 0 ? String(denomTotalRupees) : actualCashBalance,
+    });
+  }, [openingCash, preview, dailyExpenses, actualCashBalance, denomTotalRupees]);
 
   const handleSubmitDayClose = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (Math.abs(cashCalc.variance) >= 0.01 && !cashVarianceReason.trim()) {
+      setError('Mandatory cash variance reason is required when actual counted cash differs from expected cash.');
+      return;
+    }
     setSaving(true);
     setError(null);
     setSuccess(null);
     try {
+      const denominations = DENOMS.map((d) => ({
+        denominationPaise: d.paise,
+        denominationLabel: d.label,
+        count: Math.max(0, Math.round(Number(denomCounts[d.paise] || 0))),
+      })).filter((d) => d.count > 0);
+
       const created = await shopErpApi.submitDayClose(
         {
           date: dateKey,
           openingCash: Number(openingCash) || 0,
-          actualCashBalance: actualCashBalance === '' ? cashCalc.expected : Number(actualCashBalance) || 0,
+          actualCashBalance: cashCalc.actual,
+          ...(denominations.length > 0 ? { denominations } : {}),
+          cashVarianceReason: cashVarianceReason.trim() || undefined,
+          enforceVarianceReason: true,
           dailyExpenses: dailyExpenses
             .filter((x) => x.description.trim() && Number(x.amount) > 0)
             .map((x) => ({
@@ -115,6 +175,7 @@ export const ErpDayClosePage: React.FC = () => {
       );
       setSuccess(`Day Close submitted for ${formatDateDMY(created.date || dateKey)} (Status: ${created.status}).`);
       setSubmitOpen(false);
+      setCashVarianceReason('');
       await loadData();
     } catch (err) {
       setError(formatErpError(err));
@@ -171,6 +232,28 @@ export const ErpDayClosePage: React.FC = () => {
       setSuccess(`Day Close reopened with audit log entry.`);
       setReopenDoc(null);
       setReopenReason('');
+      await loadData();
+    } catch (err) {
+      setError(formatErpError(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAdjustment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adjustDoc || !adjustReason.trim() || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await shopErpApi.adjustDayClose(adjustDoc._id, {
+        newActualCashBalance: Number(adjustAmount),
+        reason: adjustReason.trim(),
+        postCashAccountAdjustment: adjustPostAccount,
+      });
+      setSuccess('Audited Day Close adjustment recorded while preserving historical locked snapshot.');
+      setAdjustDoc(null);
+      setAdjustReason('');
       await loadData();
     } catch (err) {
       setError(formatErpError(err));
@@ -250,6 +333,38 @@ export const ErpDayClosePage: React.FC = () => {
               <p className="font-bold text-rose-700">{formatINRFromPair(preview.cashRefundsPaise, preview.cashRefunds)}</p>
             </div>
           </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 text-xs pt-1">
+            <div className="bg-white rounded-lg p-2.5 border border-slate-200">
+              <p className="text-slate-500">Suggested Opening Cash</p>
+              <p className="font-bold text-slate-900">{formatINRFromPair(preview.suggestedOpeningCashPaise)}</p>
+              <p className="text-[10px] text-slate-400">{preview.priorClosingDateKey ? `Prior: ${preview.priorClosingDateKey}` : 'Verified Opening'}</p>
+            </div>
+            <div className="bg-white rounded-lg p-2.5 border border-slate-200">
+              <p className="text-slate-500">Approved Cash Expenses</p>
+              <p className="font-bold text-rose-700">-{formatINRFromPair(preview.generalCashExpensesPaise)}</p>
+            </div>
+            <div className="bg-white rounded-lg p-2.5 border border-slate-200">
+              <p className="text-slate-500">Cash Salary / Advances</p>
+              <p className="font-bold text-rose-700">-{formatINRFromPair(preview.salaryCashPayoutsPaise)}</p>
+            </div>
+            <div className="bg-white rounded-lg p-2.5 border border-slate-200">
+              <p className="text-slate-500">Supplier &amp; PO Cash</p>
+              <p className="font-bold text-rose-700">
+                -{formatINR((Number(preview.supplierCashPaymentsPaise || 0) + Number(preview.procurementCashExpensesPaise || 0)) / 100)}
+              </p>
+            </div>
+            <div className="bg-white rounded-lg p-2.5 border border-slate-200">
+              <p className="text-slate-500">Cash Transfers (Net)</p>
+              <p className="font-bold text-blue-900">
+                {formatINR((Number(preview.cashTransfersReceivedPaise || 0) - Number(preview.cashTransfersSentPaise || 0)) / 100)}
+              </p>
+            </div>
+            <div className="bg-blue-950 text-white rounded-lg p-2.5">
+              <p className="text-blue-200">Expected Cash Drawer</p>
+              <p className="font-extrabold">{formatINRFromPair(preview.expectedClosingWithSuggestedOpeningPaise)}</p>
+            </div>
+          </div>
         </div>
       )}
 
@@ -309,9 +424,23 @@ export const ErpDayClosePage: React.FC = () => {
                             </button>
                           </>
                         )}
-                        {canApprove && (d.isApproved || d.isRejected) && (
+                        {canReopen && (d.isApproved || d.isRejected) && (
                           <button type="button" onClick={() => setReopenDoc(d)} className="erp-btn-secondary py-1 px-2 text-xs">
                             <LockOpen size={13} /> Reopen
+                          </button>
+                        )}
+                        {canApprove && d.isApproved && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAdjustDoc(d);
+                              setAdjustAmount(String(resolveAmountRupees(d.actualCashBalancePaise, d.actualCashBalance)));
+                              setAdjustReason('');
+                              setAdjustPostAccount(false);
+                            }}
+                            className="erp-btn-secondary py-1 px-2 text-xs text-blue-800"
+                          >
+                            <SlidersHorizontal size={13} /> Adjust
                           </button>
                         )}
                       </div>
@@ -342,9 +471,39 @@ export const ErpDayClosePage: React.FC = () => {
                 min="0"
                 value={actualCashBalance}
                 onChange={(e) => setActualCashBalance(e.target.value)}
-                placeholder={String(cashCalc.expected)}
+                placeholder={denomTotalRupees > 0 ? String(denomTotalRupees) : String(cashCalc.expected)}
                 className="erp-input"
               />
+            </div>
+          </div>
+
+          {/* Note & Coin Denominations Counter */}
+          <div className="border border-slate-200 rounded-lg p-3 space-y-2 bg-slate-50/70">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold uppercase text-slate-700">Cash Counter Denominations Breakdown</span>
+              <strong className="font-mono text-blue-900">Counted Total: {formatINR(denomTotalRupees)}</strong>
+            </div>
+            <div className="grid grid-cols-4 sm:grid-cols-8 gap-2 text-xs">
+              {DENOMS.map((d) => (
+                <div key={d.paise} className="bg-white border rounded p-1.5 text-center">
+                  <div className="font-bold text-slate-700">{d.label}</div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    placeholder="0"
+                    value={denomCounts[d.paise] || ''}
+                    onChange={(e) => {
+                      const next = { ...denomCounts, [d.paise]: e.target.value };
+                      setDenomCounts(next);
+                      let sumP = 0;
+                      for (const dm of DENOMS) sumP += dm.paise * Math.max(0, Math.round(Number(next[dm.paise] || 0)));
+                      setActualCashBalance(sumP > 0 ? String(sumP / 100) : '');
+                    }}
+                    className="erp-input mt-1 text-center font-mono text-xs py-0.5"
+                  />
+                </div>
+              ))}
             </div>
           </div>
 
@@ -407,6 +566,19 @@ export const ErpDayClosePage: React.FC = () => {
             <div><p className="text-slate-300">Cash Variance</p><p className={`font-bold text-sm ${cashCalc.variance === 0 ? 'text-emerald-300' : 'text-amber-300'}`}>{formatINR(cashCalc.variance)}</p></div>
           </div>
 
+          {Math.abs(cashCalc.variance) >= 0.01 && (
+            <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 space-y-1.5">
+              <label className="block text-xs font-bold text-amber-950">Mandatory Discrepancy / Variance Reason *</label>
+              <input
+                required
+                value={cashVarianceReason}
+                onChange={(e) => setCashVarianceReason(e.target.value)}
+                placeholder="Explain cash shortage or excess before submitting"
+                className="erp-input border-amber-300"
+              />
+            </div>
+          )}
+
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Closing Notes</label>
             <input value={staffNotes} onChange={(e) => setStaffNotes(e.target.value)} className="erp-input" />
@@ -414,7 +586,7 @@ export const ErpDayClosePage: React.FC = () => {
 
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setSubmitOpen(false)} className="erp-btn-secondary">Cancel</button>
-            <button type="submit" disabled={saving} className="erp-btn-primary">{saving ? 'Submitting...' : 'Submit Day Close'}</button>
+            <button type="submit" disabled={saving || (Math.abs(cashCalc.variance) >= 0.01 && !cashVarianceReason.trim())} className="erp-btn-primary disabled:opacity-50">{saving ? 'Submitting...' : 'Submit Day Close'}</button>
           </div>
         </form>
       </ErpModal>
@@ -470,6 +642,32 @@ export const ErpDayClosePage: React.FC = () => {
             <button type="button" onClick={() => setReopenDoc(null)} className="erp-btn-secondary">Cancel</button>
             <button type="submit" disabled={saving || !reopenReason.trim()} className="erp-btn-primary">
               <RotateCcw size={14} /> {saving ? 'Reopening...' : 'Reopen with Audit Log'}
+            </button>
+          </div>
+        </form>
+      </ErpModal>
+      {/* Audited Adjustment Modal */}
+      <ErpModal open={Boolean(adjustDoc)} onClose={() => setAdjustDoc(null)} title={`Audited Day Close Adjustment — ${formatDateDMY(adjustDoc?.date || adjustDoc?.dateKey)}`} size="md">
+        <form onSubmit={handleAdjustment} className="space-y-3 text-xs">
+          <div className="p-2.5 rounded bg-blue-50 border border-blue-200 text-blue-950">
+            Preserves the original locked approval snapshot while recording an audited cash count adjustment in history.
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Adjusted Actual Cash Balance (₹) *</label>
+            <input required type="number" step="0.01" min="0" value={adjustAmount} onChange={(e) => setAdjustAmount(e.target.value)} className="erp-input font-mono font-bold" />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Mandatory Audit Reason *</label>
+            <input required value={adjustReason} onChange={(e) => setAdjustReason(e.target.value)} placeholder="e.g. Found missing currency bundle / cash count recount" className="erp-input" />
+          </div>
+          <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+            <input type="checkbox" checked={adjustPostAccount} onChange={(e) => setAdjustPostAccount(e.target.checked)} />
+            Post balancing Cash Counter adjustment in Money Register as well
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setAdjustDoc(null)} className="erp-btn-secondary">Cancel</button>
+            <button type="submit" disabled={saving || !adjustReason.trim()} className="erp-btn-primary">
+              <Printer size={13} className="hidden" /> Save Audited Adjustment
             </button>
           </div>
         </form>

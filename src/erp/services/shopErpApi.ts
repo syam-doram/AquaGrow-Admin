@@ -755,4 +755,60 @@ export const shopErpApi = {
     email?: string;
     address?: any;
   }) => erpMutate<any>('/shop/company/shop-profile', 'PUT', body),
+
+  // ── Phase 5: Cash & Bank Accounts, Money Register, DayClose & Reports ────
+  listFinanceAccounts: (params?: { includeInactive?: boolean }) =>
+    erpGet<any>(`/shop/finance/accounts${buildQs(params)}`),
+  getFinanceAccount: (id: string, params?: { from?: string; to?: string; page?: number; limit?: number }) =>
+    erpGet<any>(`/shop/finance/accounts/${id}${buildQs(params)}`),
+  createFinanceAccount: (body: Record<string, any>) =>
+    erpMutate<any>('/shop/finance/accounts', 'POST', body),
+  updateFinanceAccount: (id: string, body: Record<string, any>) =>
+    erpMutate<any>(`/shop/finance/accounts/${id}`, 'PUT', body),
+  approveAccountOpeningBalance: (
+    id: string,
+    body: { openingBalance?: number; openingBalancePaise?: number; openingBalanceDate?: string; reason: string }
+  ) => erpMutate<any>(`/shop/finance/accounts/${id}/approve-opening`, 'POST', body),
+  adjustFinanceAccountBalance: (id: string, body: Record<string, any>, idempotencyKey?: string) =>
+    erpMutate<any>(`/shop/finance/accounts/${id}/adjust`, 'POST', body, idempotencyKey),
+  reconcileFinanceAccountStatement: (id: string, body: Record<string, any>) =>
+    erpMutate<any>(`/shop/finance/accounts/${id}/reconcile-statement`, 'POST', body),
+  listFinanceTransactions: (params?: {
+    accountId?: string;
+    accountType?: string;
+    sourceModule?: string;
+    direction?: string;
+    paymentMethod?: string;
+    verificationStatus?: string;
+    from?: string;
+    to?: string;
+    search?: string;
+    page?: number;
+    limit?: number;
+  }) => erpGet<any>(`/shop/finance/transactions${buildQs(params)}`),
+  getFinanceTransaction: (id: string) => erpGet<any>(`/shop/finance/transactions/${id}`),
+  createFinanceTransfer: (body: Record<string, any>, idempotencyKey?: string) =>
+    erpMutate<any>('/shop/finance/transfers', 'POST', body, idempotencyKey),
+  createFinanceEntry: (body: Record<string, any>, idempotencyKey?: string) =>
+    erpMutate<any>('/shop/finance/entries', 'POST', body, idempotencyKey),
+  payGeneralExpense: (id: string, body: Record<string, any>, idempotencyKey?: string) =>
+    erpMutate<any>(`/shop/expenses/${id}/pay`, 'POST', body, idempotencyKey),
+  adjustDayClose: (
+    id: string,
+    body: { newActualCashBalance?: number; newActualCashBalancePaise?: number; reason: string; postCashAccountAdjustment?: boolean }
+  ) => erpMutate<any>(`/shop/dayclose/${id}/adjustment`, 'POST', body),
+  getReportCashBook: (params?: { from?: string; to?: string }) =>
+    erpGet<any>(`/shop/reports/cash-book${buildQs(params)}`),
+  getReportBankBook: (params?: { from?: string; to?: string; accountId?: string }) =>
+    erpGet<any>(`/shop/reports/bank-book${buildQs(params)}`),
+  getReportAccountStatement: (params?: { accountId?: string; from?: string; to?: string }) =>
+    erpGet<any>(`/shop/reports/account-statement${buildQs(params)}`),
+  getReportReceiptsAndPayments: (params?: { from?: string; to?: string }) =>
+    erpGet<any>(`/shop/reports/receipts-payments${buildQs(params)}`),
+  getReportSupplierOutstanding: () => erpGet<any>('/shop/reports/supplier-outstanding'),
+  getReportFarmerOutstanding: () => erpGet<any>('/shop/reports/farmer-outstanding'),
+  getReportOperatingExpenses: (params?: { from?: string; to?: string; month?: string; categoryKey?: string }) =>
+    erpGet<any>(`/shop/reports/operating-expenses${buildQs(params)}`),
+  getReportDayClosings: (params?: { from?: string; to?: string }) =>
+    erpGet<any>(`/shop/reports/day-closings${buildQs(params)}`),
 };
