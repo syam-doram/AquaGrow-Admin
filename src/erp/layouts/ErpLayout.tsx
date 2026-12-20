@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Waves,
   Banknote,
   BarChart3,
   Boxes,
@@ -120,19 +121,24 @@ export const ErpLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const financialAuthorized = isFinancialRole(user?.role, user?.backendRole);
   const envHost = BASE_URL.replace(/^https?:\/\//i, '').replace(/\/api$/, '');
   const isLocalHost = envHost.includes('localhost') || envHost.includes('127.0.0.1');
+  const apiLabel = isLocalHost ? 'Local API' : envHost.includes('staging') ? 'Staging API' : 'API';
+  const matchesRoute = (path: string) => location.pathname === path ||
+    (location.pathname.startsWith(`${path}/`) && !(path === '/erp/products' && location.pathname === '/erp/products/review'));
+  const currentRule = ERP_ROUTE_RULES.filter(rule => canAccessErpRule(user?.role, rule, user?.backendRole, user?.permissions) && matchesRoute(rule.path))
+    .sort((a, b) => b.path.length - a.path.length)[0];
 
   const renderSidebarBody = (isCollapsed: boolean) => (
-    <div className="flex flex-col h-full bg-[#132968] text-white select-none">
+    <div className="erp-sidebar flex flex-col h-full text-white select-none">
       {/* Brand Header */}
-      <div className={`px-4 py-4 border-b border-white/10 flex items-center ${isCollapsed ? 'justify-center' : 'justify-between gap-2'}`}>
+      <div className={`erp-brand px-4 py-5 border-b border-white/10 flex items-center ${isCollapsed ? 'justify-center' : 'justify-between gap-2'}`}>
         <Link to="/erp/dashboard" className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-lg bg-white text-blue-900 font-black flex items-center justify-center shadow shrink-0 text-sm">
-            KA
+          <div className="erp-brand-mark shrink-0">
+            <Waves size={23} strokeWidth={2.4} />
           </div>
           {!isCollapsed && (
             <div className="min-w-0">
-              <p className="text-sm font-extrabold tracking-tight text-white truncate">{t('brand.name')}</p>
-              <p className="text-[10px] text-blue-200 truncate">{t('brand.subtitle')}</p>
+              <p className="erp-brand-name text-white">{t('brand.name')}</p>
+              <p className="text-[11px] text-slate-400">{t('brand.subtitle')}</p>
             </div>
           )}
         </Link>
@@ -141,17 +147,19 @@ export const ErpLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             type="button"
             onClick={() => setCollapsed(true)}
             title="Collapse sidebar"
+            aria-label="Collapse sidebar"
             className="hidden lg:inline-flex p-1.5 rounded-md text-blue-200 hover:text-white hover:bg-white/10 cursor-pointer"
           >
             <ChevronLeft size={16} />
           </button>
         )}
+        {mobileOpen && !isCollapsed && <button type="button" onClick={() => setMobileOpen(false)} aria-label="Close ERP navigation" className="lg:hidden p-2 rounded-md text-slate-300 hover:bg-white/10"><X size={18} /></button>}
       </div>
 
       {/* Quick Filter */}
       {!isCollapsed && (
         <div className="px-3 pt-3 pb-1">
-          <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-white/10 border border-white/10 text-xs">
+          <div className="erp-menu-search flex items-center gap-2 px-3 py-2.5 rounded-lg text-sm">
             <Search size={13} className="text-blue-200 shrink-0" />
             <input
               type="text"
@@ -159,10 +167,10 @@ export const ErpLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               onChange={(e) => setQuickQuery(e.target.value)}
               placeholder={t('common.search')}
               aria-label="Filter ERP menu"
-              className="bg-transparent text-white placeholder-blue-200/70 outline-none w-full text-xs"
+              className="bg-transparent text-white placeholder-slate-400 outline-none w-full text-xs"
             />
             {quickQuery && (
-              <button type="button" onClick={() => setQuickQuery('')} className="text-blue-200 hover:text-white cursor-pointer">
+              <button type="button" onClick={() => setQuickQuery('')} aria-label="Clear menu search" className="text-blue-200 hover:text-white cursor-pointer">
                 <X size={12} />
               </button>
             )}
@@ -171,11 +179,11 @@ export const ErpLayout: React.FC<{ children: React.ReactNode }> = ({ children })
       )}
 
       {/* Navigation Sections */}
-      <nav className="flex-1 overflow-y-auto px-2.5 py-2 space-y-3" aria-label="Shop ERP Navigation">
+      <nav className="erp-nav flex-1 overflow-y-auto px-3 py-3 space-y-4" aria-label="Shop ERP Navigation">
         {sections.map((group) => (
           <div key={group.section}>
             {!isCollapsed ? (
-              <p className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-blue-300/80">
+              <p className="erp-nav-group">
                 {group.label}
               </p>
             ) : (
@@ -184,26 +192,18 @@ export const ErpLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             <div className="space-y-0.5">
               {group.items.map((item) => {
                 const Icon = ICON_BY_PATH[item.path] || LayoutDashboard;
-                const active =
-                  location.pathname === item.path ||
-                  (item.path !== '/erp/products' && location.pathname.startsWith(`${item.path}/`)) ||
-                  (item.path === '/erp/products' &&
-                    location.pathname.startsWith('/erp/products/') &&
-                    location.pathname !== '/erp/products/review');
+                const active = matchesRoute(item.path);
                 return (
                   <Link
                     key={item.path}
                     to={item.path}
-                    onClick={() => setMobileOpen(false)}
+                    onClick={() => { setMobileOpen(false); setQuickQuery(''); }}
                     title={isCollapsed ? t(item.labelKey) : undefined}
-                    className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] transition ${
-                      active
-                        ? 'bg-white text-blue-950 font-bold shadow-sm'
-                        : 'text-blue-100 hover:bg-white/10 hover:text-white font-medium'
-                    } ${isCollapsed ? 'justify-center' : ''}`}
+                    aria-current={active ? 'page' : undefined}
+                    className={`erp-nav-link ${active ? 'is-active' : ''} ${isCollapsed ? 'justify-center' : ''}`}
                   >
-                    <Icon size={16} className={`shrink-0 ${active ? 'text-blue-700' : 'text-blue-200'}`} />
-                    {!isCollapsed && <span className="truncate">{t(item.labelKey)}</span>}
+                    <Icon size={17} className="shrink-0" />
+                    {!isCollapsed && <span>{t(item.labelKey)}</span>}
                   </Link>
                 );
               })}
@@ -213,11 +213,11 @@ export const ErpLayout: React.FC<{ children: React.ReactNode }> = ({ children })
       </nav>
 
       {/* Footer Switcher & Logout */}
-      <div className="p-3 border-t border-white/10 space-y-2 bg-[#0f2156]">
+      <div className="erp-sidebar-footer p-3 border-t border-white/10 space-y-3">
         <Link
           to="/"
           title={t('brand.backToPlatform')}
-          className={`flex items-center gap-2 px-2.5 py-2 rounded-lg bg-blue-800/60 hover:bg-blue-700/80 text-xs font-semibold text-blue-100 transition ${isCollapsed ? 'justify-center' : ''}`}
+          className={`erp-platform-link flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold text-slate-300 transition ${isCollapsed ? 'justify-center' : ''}`}
         >
           <ArrowLeft size={14} className="shrink-0" />
           {!isCollapsed && <span className="truncate">{t('brand.backToPlatform')}</span>}
@@ -225,11 +225,14 @@ export const ErpLayout: React.FC<{ children: React.ReactNode }> = ({ children })
 
         <div className={`flex items-center ${isCollapsed ? 'justify-center' : 'justify-between gap-2'}`}>
           {!isCollapsed && (
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-white truncate">{user?.name || 'Admin'}</p>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="erp-avatar" aria-hidden="true">{(user?.name || 'Admin').slice(0, 1).toUpperCase()}</span>
+              <div className="min-w-0">
+              <p className="text-sm font-semibold text-white truncate">{user?.name || 'Admin'}</p>
               <p className="text-[10px] text-blue-200 truncate">
                 {user?.role ? ROLE_LABELS[user.role] || user.role : 'Admin'}
               </p>
+              </div>
             </div>
           )}
           <button
@@ -254,7 +257,7 @@ export const ErpLayout: React.FC<{ children: React.ReactNode }> = ({ children })
       {/* Desktop Collapsible Sidebar */}
       <aside
         className={`hidden lg:flex flex-col shrink-0 transition-all duration-200 relative no-print ${
-          collapsed ? 'w-16' : 'w-64'
+          collapsed ? 'w-[72px]' : 'w-[268px]'
         }`}
       >
         {renderSidebarBody(collapsed)}
@@ -273,15 +276,15 @@ export const ErpLayout: React.FC<{ children: React.ReactNode }> = ({ children })
       {/* Mobile Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex no-print">
-          <div className="w-72 h-full shadow-2xl">{renderSidebarBody(false)}</div>
-          <div className="flex-1 bg-slate-900/50" onClick={() => setMobileOpen(false)} />
+          <div className="w-[min(86vw,290px)] h-full shadow-2xl">{renderSidebarBody(false)}</div>
+          <button type="button" aria-label="Close navigation drawer" className="flex-1 bg-slate-950/60" onClick={() => setMobileOpen(false)} />
         </div>
       )}
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         {/* Top Utility Header */}
-        <header className="h-14 bg-white border-b border-slate-200 px-4 lg:px-6 flex items-center justify-between gap-3 shrink-0 no-print">
+        <header className="erp-topbar flex items-center justify-between gap-3 shrink-0 no-print">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -291,21 +294,16 @@ export const ErpLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             >
               <Menu size={18} />
             </button>
-            <div className="hidden sm:flex items-center gap-2 text-xs text-slate-600">
-              <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-bold">
-                {t('common.istDate')}: {formatDateDMY(new Date())}
-              </span>
-              <span className={`px-2 py-0.5 rounded border font-semibold ${
-                isLocalHost
-                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                  : 'bg-amber-50 text-amber-800 border-amber-200'
-              }`}>
-                {isLocalHost ? 'LOCAL STAGING API' : 'RENDER STAGING API'} · {envHost}
-              </span>
+            <div className="erp-location min-w-0">
+              <span className="hidden sm:inline text-slate-500">Shop ERP</span>
+              <ChevronRight size={14} className="hidden sm:block text-slate-400 shrink-0" />
+              <span className="font-semibold truncate">{currentRule ? t(currentRule.labelKey) : 'Workspace'}</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <span className="erp-api-pill hidden xl:inline-flex" title={envHost}><span className="erp-api-dot" />{apiLabel}</span>
+            <span className="hidden lg:inline-flex items-center text-xs text-slate-500 gap-1.5"><CalendarDays size={14} />{formatDateDMY(new Date())} IST</span>
             <span
               className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
                 financialAuthorized
@@ -319,13 +317,14 @@ export const ErpLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             </span>
 
             {/* English / Telugu Toggle */}
-            <div className="flex items-center border border-slate-300 rounded-md overflow-hidden text-xs font-semibold">
+            <div className="erp-language flex items-center border border-slate-200 rounded-lg overflow-hidden text-xs font-semibold">
               <span className="px-2 py-1 bg-slate-100 text-slate-600 border-r border-slate-300 flex items-center gap-1">
                 <Globe size={12} />
               </span>
               <button
                 type="button"
                 onClick={() => setLocale('en')}
+                aria-pressed={locale === 'en'}
                 className={`px-2 py-1 cursor-pointer ${locale === 'en' ? 'bg-blue-700 text-white' : 'bg-white text-slate-700 hover:bg-slate-50'}`}
               >
                 EN
@@ -333,6 +332,7 @@ export const ErpLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               <button
                 type="button"
                 onClick={() => setLocale('te')}
+                aria-pressed={locale === 'te'}
                 className={`px-2 py-1 cursor-pointer ${locale === 'te' ? 'bg-blue-700 text-white' : 'bg-white text-slate-700 hover:bg-slate-50'}`}
               >
                 తెలుగు
@@ -342,8 +342,8 @@ export const ErpLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         </header>
 
         {/* Scrollable Content */}
-        <main className="flex-1 overflow-y-auto p-4 lg:p-6">
-          <div className="max-w-[1440px] mx-auto">{children}</div>
+        <main className="erp-main flex-1 min-w-0 overflow-y-auto">
+          <div className="erp-content min-w-0">{children}</div>
         </main>
       </div>
     </div>

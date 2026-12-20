@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ChevronRight,
   Banknote,
   Boxes,
   Building2,
@@ -163,14 +164,12 @@ export const ErpDashboardPage: React.FC = () => {
   }));
 
   return (
-    <div className="space-y-6">
+    <div className="erp-dashboard">
       <ErpPageHeader
         title="Shop ERP Operations Dashboard"
-        subtitle="Live operational metrics for Kakatiya Aqua Needs • AquaGrow Staging"
-        badge="LIVE API"
-        breadcrumbs={[{ label: 'Shop ERP' }, { label: 'Dashboard' }]}
+        subtitle="Kakatiya Aqua Needs · Sales, inventory and daily business operations"
         actions={
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="erp-dashboard-date">
             <input
               type="date"
               aria-label="From date"
@@ -294,7 +293,97 @@ export const ErpDashboardPage: React.FC = () => {
             )}
           </div>
 
-          {/* Credit, Inventory Valuation, Profit & Operational Alerts */}
+          <div className="erp-dashboard-split">
+            <div className="erp-card erp-dashboard-panel">
+              <div className="flex items-start justify-between gap-3 flex-wrap mb-5">
+                <div>
+                  <h2>Daily sales trend</h2>
+                  <p className="text-xs text-slate-500">{formatDateDMY(fromDate)} – {formatDateDMY(toDate)} · INR</p>
+                </div>
+                {canViewReports && <div className="erp-chart-legend"><span><i style={{background:'#315bd5'}} />Gross sales</span><span><i style={{background:'#12a28c'}} />Net sales</span></div>}
+              </div>
+              {!canViewReports ? (
+                <ErpRestrictedPanel
+                  title="Sales Analytics Restricted"
+                  description="Period sales trend and breakdowns require finance:reports:view permission."
+                />
+              ) : trendData.length === 0 ? (
+                <ErpEmptyState title="No sales activity in selected date range" description="Invoices posted through billing will appear here in real time." />
+              ) : (
+                <div className="h-[280px] w-full min-w-0">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={trendData} margin={{top: 12, right: 8, left: 0, bottom: 8}} barGap={3}>
+                      <CartesianGrid vertical={false} strokeDasharray="4 4" stroke="#e5ebf3" />
+                      <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#64748b' }} />
+                      <YAxis axisLine={false} tickLine={false} width={62} tick={{ fontSize: 11, fill: '#64748b' }} />
+                      <Tooltip formatter={(val: any) => formatINR(Number(val))} contentStyle={{borderRadius: 10, borderColor: '#dce4ee', fontSize: 12}} />
+                      <Bar dataKey="grossSales" name="Gross Sales" fill="#315bd5" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="netSales" name="Net Sales" fill="#12a28c" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+
+            <section className="erp-card erp-dashboard-panel">
+              <h2>Action queue</h2>
+              <p className="text-xs text-slate-500 mt-1 mb-3">Items requiring attention</p>
+              <div>
+            {[
+              {
+                label: 'Low Stock Products',
+                count: alerts?.lowStockCount ?? summary?.lowStock?.length ?? 0,
+                icon: <PackageX size={16} />,
+                tone: 'border-amber-200 bg-amber-50/70 text-amber-900',
+                to: '/erp/inventory',
+              },
+              {
+                label: 'Near-Expiry / Expired',
+                count: (alerts?.nearExpiryCount ?? 0) + (alerts?.expiredWithStockCount ?? 0),
+                icon: <AlertTriangle size={16} />,
+                tone: 'border-rose-200 bg-rose-50/70 text-rose-900',
+                to: '/erp/inventory',
+              },
+              {
+                label: 'Pending Purchase Orders',
+                count: pendingPOsCount,
+                icon: <ShoppingBag size={16} />,
+                tone: 'border-blue-200 bg-blue-50/70 text-blue-900',
+                to: '/erp/purchases',
+              },
+              {
+                label: 'Pricing / Tax Review Queue',
+                count: reviewSummary?.reviewRequiredCount ?? 0,
+                icon: <FileWarning size={16} />,
+                tone: 'border-amber-200 bg-amber-50/70 text-amber-900',
+                to: '/erp/products/review',
+              },
+              {
+                label: 'Pending DayClose Approvals',
+                count: pendingDayCloseCount,
+                icon: <CalendarClock size={16} />,
+                tone: 'border-slate-200 bg-slate-100/80 text-slate-900',
+                to: '/erp/dayclose',
+              },
+            ].map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => navigate(item.to)}
+                className="erp-queue-row"
+              >
+                <span className={`erp-queue-icon ${item.tone}`}>{item.icon}</span>
+                <span className="erp-queue-label">{item.label}</span>
+                <span className="erp-queue-count">{formatIndianNumber(item.count, 0)}</span>
+                <ChevronRight size={14} className="shrink-0 text-slate-400" />
+              </button>
+            ))}
+          </div>
+            </section>
+          </div>
+
+          <section className="erp-dashboard-section">
+            <h2 className="erp-dashboard-heading">Financial & inventory overview</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {canViewLedger || isFinancial ? (
               <ErpKpiCard
@@ -381,65 +470,14 @@ export const ErpDashboardPage: React.FC = () => {
             )}
           </div>
 
-          {/* Action Queue Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            {[
-              {
-                label: 'Low Stock Products',
-                count: alerts?.lowStockCount ?? summary?.lowStock?.length ?? 0,
-                icon: <PackageX size={16} />,
-                tone: 'border-amber-200 bg-amber-50/70 text-amber-900',
-                to: '/erp/inventory',
-              },
-              {
-                label: 'Near-Expiry / Expired',
-                count: (alerts?.nearExpiryCount ?? 0) + (alerts?.expiredWithStockCount ?? 0),
-                icon: <AlertTriangle size={16} />,
-                tone: 'border-rose-200 bg-rose-50/70 text-rose-900',
-                to: '/erp/inventory',
-              },
-              {
-                label: 'Pending Purchase Orders',
-                count: pendingPOsCount,
-                icon: <ShoppingBag size={16} />,
-                tone: 'border-blue-200 bg-blue-50/70 text-blue-900',
-                to: '/erp/purchases',
-              },
-              {
-                label: 'Pricing / Tax Review Queue',
-                count: reviewSummary?.reviewRequiredCount ?? 0,
-                icon: <FileWarning size={16} />,
-                tone: 'border-amber-200 bg-amber-50/70 text-amber-900',
-                to: '/erp/products/review',
-              },
-              {
-                label: 'Pending DayClose Approvals',
-                count: pendingDayCloseCount,
-                icon: <CalendarClock size={16} />,
-                tone: 'border-slate-200 bg-slate-100/80 text-slate-900',
-                to: '/erp/dayclose',
-              },
-            ].map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                onClick={() => navigate(item.to)}
-                className={`p-3.5 rounded-lg border text-left transition hover:shadow-sm cursor-pointer flex items-center justify-between gap-2 ${item.tone}`}
-              >
-                <div className="min-w-0">
-                  <p className="text-[11px] font-bold uppercase tracking-wide truncate">{item.label}</p>
-                  <p className="text-lg font-extrabold mt-0.5">{formatIndianNumber(item.count, 0)}</p>
-                </div>
-                <span className="shrink-0 opacity-80">{item.icon}</span>
-              </button>
-            ))}
-          </div>
+          </section>
 
           {!isFinancial && (
             <ErpRestrictedPanel description="Gross profit margins, supplier payable totals, and inventory cost valuations are hidden for non-financial roles per backend RBAC policy." />
           )}
 
-          {/* Phase 3B Operational Calendars, General Overhead, Payroll & Attendance */}
+          <section className="erp-dashboard-section">
+            <h2 className="erp-dashboard-heading">Shop operations</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {(canViewSales || canViewReports || isFinancial) && (
               <ErpKpiCard
@@ -492,48 +530,19 @@ export const ErpDashboardPage: React.FC = () => {
             )}
           </div>
 
-          {/* Sales Trend Chart + Recent Activity */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-            <div className="erp-card p-5 lg:col-span-2">
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <h2 className="text-sm font-bold text-slate-900">Daily Sales Trend ({formatDateDMY(fromDate)} – {formatDateDMY(toDate)})</h2>
-                  <p className="text-xs text-slate-500">Gross sales vs net sales after approved returns (INR)</p>
-                </div>
-              </div>
-              {!canViewReports ? (
-                <ErpRestrictedPanel
-                  title="Sales Analytics Restricted"
-                  description="Period sales trend and breakdowns require finance:reports:view permission."
-                />
-              ) : trendData.length === 0 ? (
-                <ErpEmptyState title="No sales activity in selected date range" description="Invoices posted through billing will appear here in real time." />
-              ) : (
-                <div className="h-64 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={trendData}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                      <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#475569' }} />
-                      <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
-                      <Tooltip formatter={(val: any) => formatINR(Number(val))} />
-                      <Bar dataKey="grossSales" name="Gross Sales" fill="#1d4ed8" radius={[4, 4, 0, 0]} />
-                      <Bar dataKey="netSales" name="Net Sales" fill="#059669" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </div>
+          </section>
 
-            <div className="erp-card p-5 flex flex-col">
-              <h2 className="text-sm font-bold text-slate-900 mb-3">Recent Transactions</h2>
-              <div className="space-y-2.5 flex-1 overflow-y-auto max-h-72">
+            <div className="erp-card erp-dashboard-panel flex flex-col">
+              <h2 className="mb-3">Recent Transactions</h2>
+              <div className="flex-1 overflow-y-auto max-h-96">
                 {(summary?.recentBills || []).length === 0 && (summary?.recentPOs || []).length === 0 ? (
                   <p className="text-xs text-slate-500 py-8 text-center">No recent bills or purchase orders yet.</p>
                 ) : (
                   <>
                     {(summary?.recentBills || []).map((b: any) => (
-                      <div key={b._id} className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 text-xs">
-                        <div className="min-w-0">
+                      <div key={b._id} className="erp-activity-row text-xs">
+                        <span className="erp-activity-icon"><Receipt size={17} /></span>
+                        <div className="min-w-0 flex-1">
                           <p className="font-bold text-slate-900 truncate">{b.invoiceNumber || b._id}</p>
                           <p className="text-slate-500 truncate">
                             {b.customerType === 'walk_in' ? b.walkInCustomer?.name || 'Walk-in' : b.farmerId} · {formatDateDMY(b.createdAt)}
@@ -546,8 +555,9 @@ export const ErpDashboardPage: React.FC = () => {
                       </div>
                     ))}
                     {(summary?.recentPOs || []).map((po: any) => (
-                      <div key={po._id} className="p-2.5 rounded-lg border border-blue-100 bg-blue-50/40 flex items-center justify-between gap-2 text-xs">
-                        <div className="min-w-0">
+                      <div key={po._id} className="erp-activity-row text-xs">
+                        <span className="erp-activity-icon"><ShoppingBag size={17} /></span>
+                        <div className="min-w-0 flex-1">
                           <p className="font-bold text-blue-950 truncate">{po.poNumber}</p>
                           <p className="text-slate-500 truncate">{po.supplierId?.name || 'Supplier'} · {formatDateDMY(po.createdAt)}</p>
                         </div>
@@ -563,7 +573,6 @@ export const ErpDashboardPage: React.FC = () => {
                 )}
               </div>
             </div>
-          </div>
         </>
       )}
     </div>

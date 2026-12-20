@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import {
   AlertCircle,
+  ArrowUpRight,
   AlertTriangle,
   CheckCircle2,
   ChevronLeft,
@@ -21,7 +22,7 @@ export const ErpPageHeader: React.FC<{
   breadcrumbs?: { label: string; to?: string }[];
   actions?: React.ReactNode;
 }> = ({ title, subtitle, badge, breadcrumbs, actions }) => (
-  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-200 pb-4 mb-5">
+  <div className="erp-page-header flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
     <div className="min-w-0">
       {breadcrumbs && breadcrumbs.length > 0 && (
         <div className="flex items-center gap-1.5 text-xs text-slate-500 mb-1 flex-wrap">
@@ -36,16 +37,16 @@ export const ErpPageHeader: React.FC<{
         </div>
       )}
       <div className="flex items-center gap-2.5 flex-wrap">
-        <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">{title}</h1>
+        <h1 className="erp-page-title font-bold text-slate-900 tracking-tight">{title}</h1>
         {badge && (
           <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-blue-800 border border-blue-200">
             {badge}
           </span>
         )}
       </div>
-      {subtitle && <p className="text-xs sm:text-sm text-slate-600 mt-0.5">{subtitle}</p>}
+      {subtitle && <p className="text-sm text-slate-600 mt-1.5">{subtitle}</p>}
     </div>
-    {actions && <div className="flex items-center gap-2 flex-wrap no-print">{actions}</div>}
+    {actions && <div className="erp-page-actions flex items-center gap-2 flex-wrap no-print">{actions}</div>}
   </div>
 );
 
@@ -57,36 +58,22 @@ export const ErpKpiCard: React.FC<{
   tone?: 'royal' | 'emerald' | 'amber' | 'rose' | 'slate';
   onClick?: () => void;
 }> = ({ label, value, sublabel, icon, tone = 'royal', onClick }) => {
-  const toneClasses: Record<string, string> = {
-    royal: 'border-l-4 border-l-blue-700 bg-white',
-    emerald: 'border-l-4 border-l-emerald-600 bg-white',
-    amber: 'border-l-4 border-l-amber-500 bg-white',
-    rose: 'border-l-4 border-l-rose-600 bg-white',
-    slate: 'border-l-4 border-l-slate-500 bg-white',
-  };
-  const iconBg: Record<string, string> = {
-    royal: 'bg-blue-50 text-blue-700',
-    emerald: 'bg-emerald-50 text-emerald-700',
-    amber: 'bg-amber-50 text-amber-700',
-    rose: 'bg-rose-50 text-rose-700',
-    slate: 'bg-slate-100 text-slate-700',
-  };
-
   return (
     <div
       onClick={onClick}
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
-      onKeyDown={onClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') onClick(); } : undefined}
-      className={`erp-card p-4 transition ${toneClasses[tone]} ${onClick ? 'cursor-pointer hover:shadow-md hover:border-blue-300' : ''}`}
+      onKeyDown={onClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } } : undefined}
+      className={`erp-card erp-kpi-card erp-kpi-${tone} ${onClick ? 'erp-kpi-clickable' : ''}`}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 truncate">{label}</p>
-          <p className="text-xl font-bold text-slate-900 mt-1 truncate">{value}</p>
-          {sublabel && <p className="text-xs text-slate-500 mt-1 truncate">{sublabel}</p>}
-        </div>
-        {icon && <div className={`p-2 rounded-lg shrink-0 ${iconBg[tone]}`}>{icon}</div>}
+      <div className="erp-kpi-top">
+        <span className="erp-kpi-label">{label}</span>
+        {icon && <span className="erp-kpi-icon" aria-hidden="true">{icon}</span>}
+      </div>
+      <div className="erp-kpi-value">{value}</div>
+      <div className="erp-kpi-bottom">
+        {sublabel && <p>{sublabel}</p>}
+        {onClick && <ArrowUpRight size={16} className="erp-kpi-arrow" aria-hidden="true" />}
       </div>
     </div>
   );
@@ -124,14 +111,14 @@ export const ErpStatusBadge: React.FC<{
   };
 
   return (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${cls[computedTone]}`}>
+    <span className={`erp-status inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${cls[computedTone]}`}>
       {label || raw.replace(/_/g, ' ').toUpperCase()}
     </span>
   );
 };
 
-export const ErpLoadingState: React.FC<{ message?: string }> = ({ message = 'Loading live staging ERP data...' }) => (
-  <div className="erp-card p-10 flex flex-col items-center justify-center text-center gap-3">
+export const ErpLoadingState: React.FC<{ message?: string }> = ({ message = 'Loading ERP data...' }) => (
+  <div className="erp-card erp-state p-10 flex flex-col items-center justify-center text-center gap-3" role="status">
     <Loader2 className="w-7 h-7 animate-spin text-blue-700" />
     <p className="text-sm font-medium text-slate-600">{message}</p>
   </div>
@@ -142,10 +129,10 @@ export const ErpEmptyState: React.FC<{
   description?: string;
   action?: React.ReactNode;
 }> = ({ title = 'No records found', description = 'Adjust your filters or add a new entry.', action }) => (
-  <div className="erp-card p-10 flex flex-col items-center justify-center text-center gap-2">
-    <Info className="w-7 h-7 text-slate-400" />
-    <h3 className="text-sm font-bold text-slate-800">{title}</h3>
-    <p className="text-xs text-slate-500 max-w-md">{description}</p>
+  <div className="erp-card erp-state erp-empty-state p-10 flex flex-col items-center justify-center text-center gap-2">
+    <span className="erp-state-icon"><Info size={25} strokeWidth={1.7} /></span>
+    <h3 className="text-base font-semibold text-slate-800">{title}</h3>
+    <p className="text-sm text-slate-500 max-w-md">{description}</p>
     {action && <div className="mt-2">{action}</div>}
   </div>
 );
@@ -282,16 +269,16 @@ export const ErpModal: React.FC<{
       aria-label={title}
     >
       <div className={`bg-white border border-slate-200 rounded-xl shadow-2xl w-full ${widths[size]} max-h-[90vh] flex flex-col overflow-hidden`}>
-        <div className="px-5 py-3.5 border-b border-slate-200 bg-blue-950 text-white flex items-center justify-between gap-4 no-print">
+        <div className="erp-modal-heading px-5 py-4 border-b border-slate-200 bg-blue-950 text-white flex items-center justify-between gap-4 no-print">
           <div className="min-w-0">
-            <h2 className="text-base font-bold truncate">{title}</h2>
-            {subtitle && <p className="text-xs text-blue-200 truncate">{subtitle}</p>}
+            <h2 className="text-base font-bold">{title}</h2>
+            {subtitle && <p className="text-xs text-blue-200">{subtitle}</p>}
           </div>
           <button type="button" onClick={onClose} aria-label="Close modal" className="p-1 rounded-md text-blue-200 hover:text-white hover:bg-white/10 cursor-pointer">
             <X size={18} />
           </button>
         </div>
-        <div className="p-5 overflow-y-auto flex-1 text-slate-900">{children}</div>
+        <div className="erp-modal-body p-5 overflow-y-auto flex-1 text-slate-900">{children}</div>
       </div>
     </div>
   );
