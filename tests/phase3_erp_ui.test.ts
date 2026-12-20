@@ -80,9 +80,16 @@ test('HTTP 401, 403, 409, and 422 error mapping returns clear operational messag
 });
 
 test('Canonical RBAC permission matrix separates financial and non-financial roles', () => {
-  // Canonical permission count includes Buyer Master + Harvest + Buyer Payments + Supplier Payments + Phase 5 Cash/Bank & DayClose Reopen permissions
-  assert.equal(ALL_ERP_PERMISSIONS.length, 64);
+  // Canonical permission count includes Buyer Master + Harvest + Buyer Payments + Supplier Payments + Cash/Bank + Cash Advances + Returns
+  assert.equal(ALL_ERP_PERMISSIONS.length, 70);
   assert.equal(normalizeRoleKey('admin'), 'super_admin');
+  assert.equal(hasErpPermission('shop_manager', 'farmers:advances:request'), true);
+  assert.equal(hasErpPermission('shop_manager', 'farmers:advances:approve'), false);
+  assert.equal(hasErpPermission('finance_admin', 'farmers:advances:approve'), true);
+  assert.equal(hasErpPermission('shop_manager', 'sales:return:request'), true);
+  assert.equal(hasErpPermission('shop_manager', 'sales:return:approve'), false);
+  assert.equal(hasErpPermission('finance_admin', 'sales:return:approve'), true);
+  assert.equal(hasErpPermission('finance_admin', 'inventory:quarantine:writeoff'), true);
 
   // Financial roles
   for (const r of ['owner', 'super_admin', 'admin', 'finance_admin', 'accountant']) {

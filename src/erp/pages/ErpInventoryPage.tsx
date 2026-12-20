@@ -71,8 +71,10 @@ export const ErpInventoryPage: React.FC = () => {
   const canManagePricing =
     isFinancial && hasErpPermission(user?.role, 'products:pricing:manage', user?.backendRole);
   const canReconcile = hasErpPermission(user?.role, 'dayclose:approve', user?.backendRole);
+  const canQuarantineWriteOff =
+    isFinancial && hasErpPermission(user?.role, 'inventory:quarantine:writeoff', user?.backendRole);
 
-  const [tab, setTab] = useState<'batches' | 'alerts' | 'movements' | 'by-company' | 'daily-print'>('batches');
+  const [tab, setTab] = useState<'batches' | 'alerts' | 'movements' | 'by-company' | 'quarantine' | 'daily-print'>('batches');
   const [ownershipFilter, setOwnershipFilter] = useState('');
   const [productFilter, setProductFilter] = useState('');
   const [expDays, setExpDays] = useState('30');
@@ -114,6 +116,8 @@ export const ErpInventoryPage: React.FC = () => {
   const [physicalInputs, setPhysicalInputs] = useState<Record<string, { count: string; remarks: string }>>({});
   const [reviewNotesById, setReviewNotesById] = useState<Record<string, string>>({});
   const [reconciliation, setReconciliation] = useState<any>(null);
+  const [quarantineItems, setQuarantineItems] = useState<any[]>([]);
+  const [writeOffNotesById, setWriteOffNotesById] = useState<Record<string, string>>({});
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -249,6 +253,11 @@ export const ErpInventoryPage: React.FC = () => {
         const list = comp?.companies || [];
         setByCompany(list);
         setByCompanyCount(list.length);
+      } else if (tab === 'quarantine') {
+        const qList = await shopErpApi.listInventoryQuarantine({
+          productId: productFilter || undefined,
+        });
+        setQuarantineItems(Array.isArray(qList) ? qList : []);
       } else if (tab === 'daily-print') {
         setDailyLoading(true);
         const [dayRes, recRes, physRes] = await Promise.allSettled([
@@ -880,6 +889,7 @@ export const ErpInventoryPage: React.FC = () => {
             },
             { id: 'movements', label: movTotal === null ? 'Movements (…)' : `Movements (${movTotal})` },
             { id: 'by-company', label: byCompanyCount === null ? 'Company-Wise (…)' : `Company-Wise (${byCompanyCount})` },
+            { id: 'quarantine', label: `Return Quarantine (${quarantineItems.length})` },
             { id: 'daily-print', label: 'Daily Stock Print & Reconcile' },
           ].map((item) => (
             <button
@@ -1355,6 +1365,95 @@ export const ErpInventoryPage: React.FC = () => {
               </tbody>
             </table>
           </div>
+        </div>
+      ) : tab === 'quarantine' ? (
+        <div className="erp-card overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/70">
+            <h3 className="text-xs font-bold uppercase text-slate-700">
+              Non-Saleable Return Quarantine ({quarantineItems.length})
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Opened, Damaged, Expired &amp; Batch-Uncertain returns isolated from sellable FEFO inventory until Financial Admin disposal or supplier claim.
+            </p>
+          </div>
+          {quarantineItems.length === 0 ? (
+            <ErpEmptyState title="Quarantine is empty" description="Non-saleable approved customer returns appear here cleanly separated from sellable stock." />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left erp-table text-xs">
+                <thead>
+                  <tr>
+                    <th>Quarantine #</th>
+                    <th>Return / Invoice #</th>
+                    <th>Product &amp; Batch</th>
+                    <th>Grade</th>
+                    <th className="text-right">Qty</th>
+                    {isFinancial && <th className="text-right">Cost Loss</th>}
+                    <th>Status</th>
+                    {canQuarantineWriteOff && <th className="text-right">Disposition</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {quarantineItems.map((q) => (
+                    <tr key={q._id}>
+                      <td className="font-mono font-bold text-rose-900">{q.quarantineCode}</td>
+                      <td>
+                        <div className="font-mono">{q.returnNumber || '—'}</div>
+                        <div className="text-[10px] text-slate-500">{q.invoiceNumber || '—'}</div>
+                      </td>
+                      <td>
+                        <div className="font-semibold">{q.productName}</div>
+                        <div className="text-[10px] font-mono text-slate-500">
+                          Batch: {q.batchNumber || 'Unknown'} {q.expiryDateSnapshot ? `· Exp: ${formatDateDMY(q.expiryDateSnapshot)}` : ''}
+                        </div>
+                      </td>
+                      <td><ErpStatusBadge status={q.conditionGrade} tone="amber" /></td>
+                      <td className="text-right font-mono">{q.quantity} {q.unit}</td>
+                      {isFinancial && (
+                        <td className="text-right font-mono text-rose-700">{formatINRFromPair(q.totalCostLossPaise)}</td>
+                      )}
+                      <td><ErpStatusBadge status={q.status} tone={q.status === 'QUARANTINED' ? 'amber' : 'green'} /></td>
+                      {canQuarantineWriteOff && (
+                        <td className="text-right">
+                          {q.status === 'QUARANTINED' ? (
+                            <div className="flex items-center justify-end gap-1">
+                              <input
+                                value={writeOffNotesById[q._id] || ''}
+                                onChange={(e) => setWriteOffNotesById({ ...writeOffNotesById, [q._id]: e.target.value })}
+                                placeholder="Disposal notes..."
+                                className="erp-input text-[11px] py-1 w-36"
+                              />
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const note = (writeOffNotesById[q._id] || '').trim() || 'Authorized Admin quarantine write-off';
+                                  try {
+                                    await shopErpApi.writeOffQuarantinedItem(q._id, {
+                                      disposalMethod: q.conditionGrade === 'EXPIRED' ? 'EXPIRED_DISPOSAL' : 'SPOILAGE_WRITEOFF',
+                                      notes: note,
+                                    });
+                                    setSuccess(`Quarantine ${q.quarantineCode} disposed & audited.`);
+                                    await loadAll();
+                                  } catch (err) {
+                                    setError(formatErpError(err));
+                                  }
+                                }}
+                                className="px-2 py-1 rounded bg-rose-700 text-white text-[10px] font-bold hover:bg-rose-800"
+                              >
+                                Write-Off
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[10px] text-slate-500">{q.disposalMethod || q.status}</span>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-4">

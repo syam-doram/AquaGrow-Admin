@@ -342,6 +342,18 @@ export const shopErpApi = {
     erpGet<any>(`/shop/farmers/${id}/ledger${buildQs(params)}`),
   getFarmerStatement: (id: string, params?: { cultureId?: string; from?: string; to?: string }) =>
     erpGet<any>(`/shop/farmers/${id}/statement${buildQs(params)}`),
+  listFarmerAdvances: (farmerId: string, params?: { cultureId?: string; status?: string }) =>
+    erpGet<any[]>(`/shop/farmers/${farmerId}/advances${buildQs(params)}`),
+  listPendingFarmerAdvances: (params?: { status?: string; farmerId?: string; cultureId?: string }) =>
+    erpGet<any[]>(`/shop/farmers/advances${buildQs(params)}`),
+  createFarmerAdvance: (farmerId: string, body: any, idempotencyKey?: string) =>
+    erpMutate<any>(`/shop/farmers/${farmerId}/advances`, 'POST', body, idempotencyKey),
+  approveFarmerAdvance: (advanceId: string, body?: any) =>
+    erpMutate<any>(`/shop/farmers/advances/${advanceId}/approve`, 'POST', body || {}),
+  rejectFarmerAdvance: (advanceId: string, reason: string) =>
+    erpMutate<any>(`/shop/farmers/advances/${advanceId}/reject`, 'POST', { reason }),
+  reverseFarmerAdvance: (advanceId: string, reason: string) =>
+    erpMutate<any>(`/shop/farmers/advances/${advanceId}/reverse`, 'POST', { reason }),
   recordFarmerOpeningBalance: (id: string, body: any, idempotencyKey?: string) =>
     erpMutate<any>(`/shop/farmers/${id}/opening-balance`, 'POST', body, idempotencyKey),
   recordFarmerAdjustment: (id: string, body: any, idempotencyKey?: string) =>
@@ -381,10 +393,25 @@ export const shopErpApi = {
   recordInvoicePayment: (id: string, body: any, idempotencyKey?: string) =>
     erpMutate<any>(`/shop/sales/${id}/payments`, 'POST', body, idempotencyKey),
   cancelSale: (id: string, reason?: string) => erpMutate<any>(`/shop/sales/${id}/cancel`, 'POST', { reason }),
-  listSaleReturns: (params?: { invoiceId?: string; farmerId?: string }) => erpGet<any[]>(`/shop/sales/returns${buildQs(params)}`),
+  listSaleReturns: (params?: { invoiceId?: string; farmerId?: string; cultureId?: string; approvalStatus?: string }) =>
+    erpGet<any[]>(`/shop/sales/returns${buildQs(params)}`),
+  getReturnEligibleInvoices: (params?: { farmerId?: string; cultureId?: string; invoiceId?: string }) =>
+    erpGet<any[]>(`/shop/sales/return-eligible${buildQs(params)}`),
+  createSaleReturnRequest: (invoiceId: string, body: any, idempotencyKey?: string) =>
+    erpMutate<any>(`/shop/sales/${invoiceId}/return-requests`, 'POST', body, idempotencyKey),
+  approveSaleReturn: (returnId: string, body: any) =>
+    erpMutate<any>(`/shop/sales/returns/${returnId}/approve`, 'POST', body),
+  rejectSaleReturn: (returnId: string, reason: string) =>
+    erpMutate<any>(`/shop/sales/returns/${returnId}/reject`, 'POST', { reason }),
+  reverseSaleReturn: (returnId: string, reason: string) =>
+    erpMutate<any>(`/shop/sales/returns/${returnId}/reverse`, 'POST', { reason }),
   createSaleReturn: (invoiceId: string, body: any, idempotencyKey?: string) =>
     erpMutate<any>(`/shop/sales/${invoiceId}/returns`, 'POST', body, idempotencyKey),
   getSaleReturnCreditNote: (returnId: string) => erpGet<any>(`/shop/sales/returns/${returnId}/credit-note`),
+  listInventoryQuarantine: (params?: { status?: string; productId?: string }) =>
+    erpGet<any[]>(`/shop/inventory/quarantine${buildQs(params)}`),
+  writeOffQuarantinedItem: (id: string, body: { disposalMethod: string; notes: string }) =>
+    erpMutate<any>(`/shop/inventory/quarantine/${id}/write-off`, 'POST', body),
   getOverdueLedger: (asOfDays?: number) => erpGet<any>(`/shop/ledger/overdue${buildQs({ asOfDays })}`),
 
   // ── Harvest Drafts & Settlements ──────────────────────────────────────────
@@ -411,7 +438,9 @@ export const shopErpApi = {
   listOperationalHarvests: (params?: {
     statusGroup?: string;
     operationalStatus?: string;
+    farmerType?: string;
     farmerId?: string;
+    externalFarmerId?: string;
     cultureId?: string;
     settlementType?: string;
     assignedStaffId?: string;
@@ -420,6 +449,12 @@ export const shopErpApi = {
     to?: string;
     q?: string;
   }) => erpGet<any>(`/harvests/operations${buildQs(params)}`),
+  listOutsideHarvestCustomers: (params?: { q?: string; linked?: string; limit?: number }) =>
+    erpGet<{ items: any[]; total: number }>(`/harvests/outside-customers${buildQs(params)}`),
+  getOutsideHarvestCustomerHistory: (id: string) =>
+    erpGet<any>(`/harvests/outside-customers/${id}/history`),
+  linkOutsideCustomerToFarmer: (id: string, body: { shopFarmerId?: string; createShopFarmer?: any }) =>
+    erpMutate<any>(`/harvests/outside-customers/${id}/link-farmer`, 'POST', body),
   getOperationalHarvest: (id: string) => erpGet<any>(`/harvests/operations/${id}`),
   listHarvestAssignableStaff: () => erpGet<{ staff: any[] }>('/harvests/operations/assignable-staff'),
   createOperationalHarvest: (body: any, idempotencyKey?: string) =>
@@ -532,12 +567,80 @@ export const shopErpApi = {
 
   getFarmerPurchaseHistory: (
     farmerId: string,
-    params?: { from?: string; to?: string; cultureId?: string; category?: string; q?: string; limit?: number }
+    params?: { from?: string; to?: string; cultureId?: string; category?: string; paymentMode?: string; sortOrder?: 'asc' | 'desc'; q?: string; limit?: number }
   ) => erpGet<any>(`/shop/farmers/${farmerId}/purchases${buildQs(params)}`),
   getFarmerPurchaseStatement: (
     farmerId: string,
-    params?: { from?: string; to?: string; cultureId?: string; category?: string; q?: string }
+    params?: { from?: string; to?: string; cultureId?: string; category?: string; paymentMode?: string; sortOrder?: 'asc' | 'desc'; q?: string }
   ) => erpGet<any>(`/shop/farmers/${farmerId}/purchases/statement${buildQs(params)}`),
+  getFarmerPurchaseHistoryPdfBlob: async (
+    farmerId: string,
+    params?: { from?: string; to?: string; cultureId?: string; category?: string; paymentMode?: string; sortOrder?: 'asc' | 'desc'; q?: string }
+  ): Promise<Blob> => {
+    const token = getAdminToken();
+    const res = await fetch(buildApiUrl(`/shop/farmers/${farmerId}/purchases/pdf${buildQs(params)}`, BASE_URL), {
+      method: 'GET',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+      throw new ApiError(res.status, (err as any).error || (err as any).message || `Purchase History PDF failed: ${res.status}`);
+    }
+    return res.blob();
+  },
+  getCulturePurchases: (
+    cultureId: string,
+    params?: { from?: string; to?: string; category?: string; paymentMode?: string; sortOrder?: 'asc' | 'desc'; q?: string }
+  ) => erpGet<any>(`/shop/cultures/${cultureId}/purchases${buildQs(params)}`),
+  getCulturePurchasePdfBlob: async (
+    cultureId: string,
+    params?: { from?: string; to?: string; category?: string; paymentMode?: string; sortOrder?: 'asc' | 'desc'; q?: string }
+  ): Promise<Blob> => {
+    const token = getAdminToken();
+    const res = await fetch(buildApiUrl(`/shop/cultures/${cultureId}/purchases/pdf${buildQs(params)}`, BASE_URL), {
+      method: 'GET',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+      throw new ApiError(res.status, (err as any).error || (err as any).message || `Culture Purchase PDF failed: ${res.status}`);
+    }
+    return res.blob();
+  },
+
+  getCultureFinalStatement: (
+    cultureId: string,
+    params?: { variant?: 'farmer' | 'internal'; includeCash?: boolean; snapshotNumber?: string }
+  ) =>
+    erpGet<any>(
+      `/shop/cultures/${cultureId}/final-statement${buildQs({
+        ...(params?.variant ? { variant: params.variant } : {}),
+        ...(params?.includeCash !== undefined ? { includeCash: String(params.includeCash) } : {}),
+        ...(params?.snapshotNumber ? { snapshotNumber: params.snapshotNumber } : {}),
+      })}`
+    ),
+  getCultureFinalStatementPdfBlob: async (
+    cultureId: string,
+    params?: { variant?: 'farmer' | 'internal'; includeCash?: boolean; persist?: boolean; download?: boolean; snapshotNumber?: string }
+  ): Promise<Blob> => {
+    const token = getAdminToken();
+    const qs = buildQs({
+      ...(params?.variant ? { variant: params.variant } : {}),
+      ...(params?.includeCash !== undefined ? { includeCash: String(params.includeCash) } : {}),
+      ...(params?.persist ? { persist: 'true' } : {}),
+      ...(params?.download ? { download: 'true' } : {}),
+      ...(params?.snapshotNumber ? { snapshotNumber: params.snapshotNumber } : {}),
+    });
+    const res = await fetch(buildApiUrl(`/shop/cultures/${cultureId}/final-statement/pdf${qs}`, BASE_URL), {
+      method: 'GET',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+      throw new ApiError(res.status, (err as any).error || (err as any).message || `Final Statement PDF failed: ${res.status}`);
+    }
+    return res.blob();
+  },
 
   listExpenseCategories: () =>
     erpGet<{ categories: any[] }>('/shop/expenses/categories'),

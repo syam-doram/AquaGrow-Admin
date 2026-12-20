@@ -3,6 +3,7 @@ import { Banknote, CheckSquare, Download, MessageSquare, Plus, Printer, ReceiptT
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
+import { SaleReturnWorkflowSection } from '../components/SaleReturnWorkflowSection';
 import { computeReceiptDisplaySummary } from '../utils/billingPreview';
 import { formatDateDMY, formatDateTimeIST, formatErpError, formatINR, formatINRFromPair, generateIdempotencyKey } from '../utils/formatters';
 import {
@@ -30,6 +31,7 @@ export const ErpSalesBillingPage: React.FC = () => {
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [page, setPage] = useState(1);
+  const [salesViewTab, setSalesViewTab] = useState<'invoices' | 'returns'>('invoices');
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
 
@@ -338,7 +340,28 @@ export const ErpSalesBillingPage: React.FC = () => {
       {error && <ErpErrorBanner message={error} onRetry={loadAll} onDismiss={() => setError(null)} />}
       {success && <ErpSuccessBanner message={success} onDismiss={() => setSuccess(null)} />}
 
-      <div className="erp-card p-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
+        <button
+          type="button"
+          onClick={() => setSalesViewTab('invoices')}
+          className={salesViewTab === 'invoices' ? 'erp-btn-primary text-xs py-1.5 px-3' : 'erp-btn-secondary text-xs py-1.5 px-3'}
+        >
+          Posted Invoices
+        </button>
+        <button
+          type="button"
+          onClick={() => setSalesViewTab('returns')}
+          className={salesViewTab === 'returns' ? 'erp-btn-primary text-xs py-1.5 px-3' : 'erp-btn-secondary text-xs py-1.5 px-3'}
+        >
+          Product Returns &amp; Approvals
+        </button>
+      </div>
+
+      {salesViewTab === 'returns' ? (
+        <SaleReturnWorkflowSection onChanged={loadAll} />
+      ) : (
+        <>
+          <div className="erp-card p-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 flex-wrap">
           <select value={customerTypeFilter} onChange={(e) => { setPage(1); setCustomerTypeFilter(e.target.value); }} className="erp-input text-xs w-40">
             <option value="">All Customers</option>
@@ -459,6 +482,11 @@ export const ErpSalesBillingPage: React.FC = () => {
                         <XCircle size={13} /> Cancel Bill
                       </button>
                     )}
+                    {selectedSale.status !== 'cancelled' && (
+                      <button type="button" onClick={() => setSalesViewTab('returns')} className="erp-btn-secondary text-xs py-1 px-2">
+                        Return Products
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -526,6 +554,8 @@ export const ErpSalesBillingPage: React.FC = () => {
             )}
           </div>
         </div>
+      )}
+        </>
       )}
 
       {/* Create Sale Invoice Modal */}

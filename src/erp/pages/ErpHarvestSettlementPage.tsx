@@ -29,7 +29,9 @@ import {
 } from '../components/ErpUi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
 import { HarvestAllocationBreakdown } from '../components/HarvestAllocationBreakdown';
+import { SearchableBuyerSelect } from '../components/SearchableBuyerSelect';
 import { shopErpApi } from '../services/shopErpApi';
+import { normalizeBuyerOptionsResponse } from '../utils/buyerSelectionHelpers';
 import {
   computeHarvestSettlementPreview,
   formatDateDMY,
@@ -74,11 +76,15 @@ export const ErpHarvestSettlementPage: React.FC = () => {
   const isFinancial = isFinancialRole(user?.role, user?.backendRole);
 
   const initialTabParam = searchParams.get('tab');
-  const [tab, setTab] = useState<'settlements' | 'pending_review' | 'operations' | 'drafts'>(
-    initialTabParam === 'pending_review' || initialTabParam === 'operations' || initialTabParam === 'drafts'
+  const [tab, setTab] = useState<'settlements' | 'pending_review' | 'operations' | 'drafts' | 'outside_farmers'>(
+    initialTabParam === 'pending_review' || initialTabParam === 'operations' || initialTabParam === 'drafts' || initialTabParam === 'outside_farmers'
       ? initialTabParam
       : 'settlements'
   );
+  const [outsideCustomers, setOutsideCustomers] = useState<any[]>([]);
+  const [linkOutsideModal, setLinkOutsideModal] = useState<any>(null);
+  const [linkTargetFarmerId, setLinkTargetFarmerId] = useState('');
+  const canEditFarmers = hasErpPermission(user?.role, 'farmers:edit', user?.backendRole, user?.permissions);
   const [settlements, setSettlements] = useState<any[]>([]);
   const [drafts, setDrafts] = useState<any[]>([]);
   const [opsItems, setOpsItems] = useState<any[]>([]);
@@ -135,6 +141,9 @@ export const ErpHarvestSettlementPage: React.FC = () => {
   const [farmers, setFarmers] = useState<any[]>([]);
   const [cultures, setCultures] = useState<any[]>([]);
   const [buyers, setBuyers] = useState<any[]>([]);
+  const [buyersLoading, setBuyersLoading] = useState(false);
+  const [buyersError, setBuyersError] = useState<string | null>(null);
+  const [historicalBuyerSnapshot, setHistoricalBuyerSnapshot] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -151,6 +160,11 @@ export const ErpHarvestSettlementPage: React.FC = () => {
   const [editingSettlementNumber, setEditingSettlementNumber] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState(() => generateIdempotencyKey('harv'));
+  const [createFarmerType, setCreateFarmerType] = useState<'SHOP_FARMER' | 'OUTSIDE_FARMER'>('SHOP_FARMER');
+  const [externalFarmerId, setExternalFarmerId] = useState('');
+  const [externalFarmerName, setExternalFarmerName] = useState('');
+  const [externalFarmerMobile, setExternalFarmerMobile] = useState('');
+  const [externalFarmerVillage, setExternalFarmerVillage] = useState('');
   const [farmerId, setFarmerId] = useState('');
   const [cultureId, setCultureId] = useState('');
   const [harvestDraftId, setHarvestDraftId] = useState('');
@@ -169,7 +183,6 @@ export const ErpHarvestSettlementPage: React.FC = () => {
   const [weightKg, setWeightKg] = useState('');
   const [ratePerKg, setRatePerKg] = useState('');
   const [selectedBuyerId, setSelectedBuyerId] = useState('');
-  const [buyerSearchQuery, setBuyerSearchQuery] = useState('');
   const [commissionApplicable, setCommissionApplicable] = useState(false);
   const [commissionPercent, setCommissionPercent] = useState('0');
   const [commissionOverrideReason, setCommissionOverrideReason] = useState('');
@@ -193,11 +206,34 @@ export const ErpHarvestSettlementPage: React.FC = () => {
   const [approveCloseCulture, setApproveCloseCulture] = useState(false);
   const [statementDoc, setStatementDoc] = useState<any>(null);
 
+  const loadBuyers = useCallback(async () => {
+    if (!canViewBuyers) {
+      setBuyers([]);
+      setBuyersError(null);
+      return;
+    }
+    setBuyersLoading(true);
+    setBuyersError(null);
+    try {
+      const bRes = await shopErpApi.listBuyers({ limit: 500 });
+      setBuyers(normalizeBuyerOptionsResponse(bRes));
+    } catch (e) {
+      setBuyers([]);
+      setBuyersError(formatErpError(e));
+    } finally {
+      setBuyersLoading(false);
+    }
+  }, [canViewBuyers]);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
+    if (canViewBuyers) {
+      setBuyersLoading(true);
+      setBuyersError(null);
+    }
     try {
-      const [sRes, dRes, opsRes, staffRes, fRes, cRes, bRes] = await Promise.all([
+      const [sRes, dRes, opsRes, staffRes, fRes, cRes, bResult, outRes] = await Promise.all([
         canReview
           ? shopErpApi
               .listHarvestSettlements({
@@ -220,7 +256,15 @@ export const ErpHarvestSettlementPage: React.FC = () => {
           : Promise.resolve({ staff: [] }),
         shopErpApi.listShopFarmers({ limit: 200, paginate: true }),
         shopErpApi.listCultures({ limit: 200, paginate: true }),
-        canViewBuyers ? shopErpApi.listBuyers({ limit: 500 }) : Promise.resolve({ items: [] }),
+        canViewBuyers
+          ? shopErpApi
+              .listBuyers({ limit: 500 })
+              .then((res) => ({ ok: true as const, res }))
+              .catch((err) => ({ ok: false as const, err }))
+          : Promise.resolve({ ok: true as const, res: { items: [] } }),
+        canViewOps
+          ? shopErpApi.listOutsideHarvestCustomers({ limit: 200 }).catch(() => ({ items: [] }))
+          : Promise.resolve({ items: [] }),
       ]);
       setSettlements(Array.isArray(sRes) ? sRes : (sRes as any)?.items || []);
       setDrafts(Array.isArray(dRes) ? dRes : (dRes as any)?.items || []);
@@ -229,11 +273,19 @@ export const ErpHarvestSettlementPage: React.FC = () => {
       setAssignableStaff(Array.isArray((staffRes as any)?.staff) ? (staffRes as any).staff : []);
       setFarmers(Array.isArray(fRes) ? fRes : fRes?.items || []);
       setCultures(Array.isArray(cRes) ? cRes : cRes?.items || []);
-      setBuyers(Array.isArray(bRes) ? bRes : bRes?.items || []);
+      setOutsideCustomers(Array.isArray((outRes as any)?.items) ? (outRes as any).items : []);
+      if (bResult.ok) {
+        setBuyers(normalizeBuyerOptionsResponse(bResult.res));
+        setBuyersError(null);
+      } else {
+        setBuyers([]);
+        setBuyersError(formatErpError('err' in bResult ? bResult.err : new Error('Failed to load buyers')));
+      }
     } catch (e) {
       setError(formatErpError(e));
     } finally {
       setLoading(false);
+      setBuyersLoading(false);
     }
   }, [statusFilter, typeFilter, arrangementFilter, paymentFilter, buyerFilter, opsSearch, canReview, canViewOps, canAssignOps, canViewBuyers]);
 
@@ -280,19 +332,13 @@ export const ErpHarvestSettlementPage: React.FC = () => {
 
   const activeBuyers = useMemo(() => buyers.filter((b) => b.isActive !== false), [buyers]);
 
-  const filteredActiveBuyers = useMemo(() => {
-    const q = buyerSearchQuery.trim().toLowerCase();
-    if (!q) return activeBuyers;
-    return activeBuyers.filter((b) =>
-      [b.buyerCode, b.buyerName, b.companyName, b.mobileNumber, b.location]
-        .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(q))
-    );
-  }, [activeBuyers, buyerSearchQuery]);
-
   const selectedBuyer = useMemo(
-    () => activeBuyers.find((b) => b._id === selectedBuyerId) || null,
-    [activeBuyers, selectedBuyerId]
+    () =>
+      buyers.find((b) => b._id === selectedBuyerId) ||
+      (historicalBuyerSnapshot && String(historicalBuyerSnapshot._id) === selectedBuyerId
+        ? historicalBuyerSnapshot
+        : null),
+    [buyers, selectedBuyerId, historicalBuyerSnapshot]
   );
 
   const buyerDefaultCommissionPct = useMemo(() => {
@@ -379,6 +425,11 @@ export const ErpHarvestSettlementPage: React.FC = () => {
     setEditingSettlementId(null);
     setEditingSettlementNumber('');
     setIdempotencyKey(generateIdempotencyKey('harv'));
+    setCreateFarmerType('SHOP_FARMER');
+    setExternalFarmerId('');
+    setExternalFarmerName('');
+    setExternalFarmerMobile('');
+    setExternalFarmerVillage('');
     setFarmerId('');
     setCultureId('');
     setHarvestDraftId('');
@@ -397,7 +448,7 @@ export const ErpHarvestSettlementPage: React.FC = () => {
     setWeightKg('');
     setRatePerKg('');
     setSelectedBuyerId('');
-    setBuyerSearchQuery('');
+    setHistoricalBuyerSnapshot(null);
     setCommissionApplicable(false);
     setCommissionPercent('0');
     setCommissionOverrideReason('');
@@ -433,7 +484,9 @@ export const ErpHarvestSettlementPage: React.FC = () => {
 
   const handleSelectBuyer = (nextId: string) => {
     setSelectedBuyerId(nextId);
-    const match = activeBuyers.find((b) => b._id === nextId);
+    const match =
+      buyers.find((b) => b._id === nextId) ||
+      (historicalBuyerSnapshot && String(historicalBuyerSnapshot._id) === nextId ? historicalBuyerSnapshot : null);
     if (harvestArrangementType === 'KAKATIYA_ARRANGED' && match && isFinancial) {
       const defPct = match.defaultCommissionPercent != null ? Number(match.defaultCommissionPercent) : 0;
       setCommissionApplicable(defPct > 0);
@@ -460,12 +513,26 @@ export const ErpHarvestSettlementPage: React.FC = () => {
     setWeightKg(String(draft.weightKg || ''));
     setHarvestDate(draft.date ? getIstDateKey(new Date(draft.date)) : getIstDateKey());
     setNotes(draft.notes || '');
-    if (draft.buyerId && activeBuyers.some((b) => b._id === String(draft.buyerId))) {
-      const match = activeBuyers.find((b) => b._id === String(draft.buyerId));
+    if (draft.buyerId) {
+      const bId = String(draft.buyerId?._id || draft.buyerId);
+      const match = buyers.find((b) => b._id === bId);
+      const bObj = draft.buyerId && typeof draft.buyerId === 'object' ? draft.buyerId : null;
+      setHistoricalBuyerSnapshot(
+        match || {
+          _id: bId,
+          buyerCode: bObj?.buyerCode || draft.buyerCodeSnapshot,
+          buyerName: bObj?.buyerName || draft.buyerName || 'Saved Registered Buyer',
+          companyName: bObj?.companyName || draft.buyerCompanyNameSnapshot,
+          mobileNumber: bObj?.mobileNumber || draft.buyerPhone,
+          location: bObj?.location || draft.buyerLocationSnapshot,
+          isActive: bObj?.isActive ?? false,
+        }
+      );
       setFarmerBuyerMode('registered');
-      setSelectedBuyerId(String(draft.buyerId));
-      if (arr === 'KAKATIYA_ARRANGED' && match && isFinancial) {
-        const defPct = match.defaultCommissionPercent != null ? Number(match.defaultCommissionPercent) : 0;
+      setSelectedBuyerId(bId);
+      if (arr === 'KAKATIYA_ARRANGED' && (match || bObj) && isFinancial) {
+        const commSrc = match || bObj;
+        const defPct = commSrc?.defaultCommissionPercent != null ? Number(commSrc.defaultCommissionPercent) : 0;
         setCommissionApplicable(defPct > 0);
         setCommissionPercent(String(defPct));
       }
@@ -494,6 +561,12 @@ export const ErpHarvestSettlementPage: React.FC = () => {
     resetCreateForm();
     setEditingSettlementId(String(s._id));
     setEditingSettlementNumber(s.settlementNumber || '');
+    const isOut = s.farmerType === 'OUTSIDE_FARMER' && !s.farmerId;
+    setCreateFarmerType(isOut ? 'OUTSIDE_FARMER' : 'SHOP_FARMER');
+    setExternalFarmerId(s.externalFarmerId ? String(s.externalFarmerId?._id || s.externalFarmerId) : '');
+    setExternalFarmerName(s.externalFarmerName || '');
+    setExternalFarmerMobile(s.externalFarmerMobile || '');
+    setExternalFarmerVillage(s.externalFarmerVillage || '');
     setFarmerId(String(s.farmerId?._id || s.farmerId || ''));
     setCultureId(String(s.cultureId?._id || s.cultureId || ''));
     setSettlementType(s.settlementType === 'final' ? 'final' : 'partial');
@@ -504,6 +577,19 @@ export const ErpHarvestSettlementPage: React.FC = () => {
     setHarvestArrangementType(arr);
     const linkedBId = s.buyerId?._id ? String(s.buyerId._id) : s.buyerId ? String(s.buyerId) : '';
     if (linkedBId) {
+      const sBuyerObj = s.buyerId && typeof s.buyerId === 'object' ? s.buyerId : null;
+      const match = buyers.find((b) => b._id === linkedBId);
+      setHistoricalBuyerSnapshot(
+        match || {
+          _id: linkedBId,
+          buyerCode: sBuyerObj?.buyerCode || s.buyerCodeSnapshot,
+          buyerName: sBuyerObj?.buyerName || s.buyerName || 'Saved Registered Buyer',
+          companyName: sBuyerObj?.companyName || s.buyerCompanyNameSnapshot,
+          mobileNumber: sBuyerObj?.mobileNumber || s.buyerPhone,
+          location: sBuyerObj?.location || s.buyerLocationSnapshot,
+          isActive: sBuyerObj?.isActive ?? false,
+        }
+      );
       setFarmerBuyerMode('registered');
       setSelectedBuyerId(linkedBId);
     } else {
@@ -556,7 +642,19 @@ export const ErpHarvestSettlementPage: React.FC = () => {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!farmerId || !cultureId || !hasValidBuyerForSubmit || Number(weightKg) <= 0) return;
+    if (createFarmerType === 'SHOP_FARMER') {
+      if (!farmerId || (farmerCultures.length > 0 && !cultureId) || !hasValidBuyerForSubmit || Number(weightKg) <= 0) return;
+    } else {
+      if (!externalFarmerId && (!externalFarmerName.trim() || !externalFarmerMobile.trim() || !externalFarmerVillage.trim())) {
+        setError('Outside farmer requires name, valid 10-digit mobile number, and village/location.');
+        return;
+      }
+      if (!hasValidBuyerForSubmit || Number(weightKg) <= 0) return;
+      if (paymentArrangement === 'CREDIT_RECOVERY_ONLY') {
+        setError('Credit Recovery Only is not applicable to outside farmers without a Shop Farmer credit account.');
+        return;
+      }
+    }
     if (requiresCommissionReason && !commissionOverrideReason.trim()) {
       setError('Commission override or waiver reason is required when changing a registered buyer agreement %.');
       return;
@@ -566,10 +664,23 @@ export const ErpHarvestSettlementPage: React.FC = () => {
     setSuccess(null);
     try {
       const useRegisteredBuyer = harvestArrangementType === 'KAKATIYA_ARRANGED' || farmerBuyerMode === 'registered';
-      const recAmount = paymentArrangement === 'DIRECT_TO_FARMER' ? 0 : Math.max(0, Number(creditDeducted) || 0);
+      const recAmount =
+        createFarmerType === 'OUTSIDE_FARMER' || paymentArrangement === 'DIRECT_TO_FARMER'
+          ? 0
+          : Math.max(0, Number(creditDeducted) || 0);
       const payload: Record<string, any> = {
-        farmerId,
-        cultureId,
+        farmerType: createFarmerType,
+        ...(createFarmerType === 'SHOP_FARMER'
+          ? {
+              farmerId,
+              ...(cultureId ? { cultureId } : { allowWithoutCulture: true }),
+            }
+          : {
+              ...(externalFarmerId ? { externalFarmerId } : {}),
+              externalFarmerName: externalFarmerName.trim(),
+              externalFarmerMobile: externalFarmerMobile.trim(),
+              externalFarmerVillage: externalFarmerVillage.trim(),
+            }),
         harvestArrangementType,
         paymentArrangement,
         buyerId: useRegisteredBuyer ? selectedBuyerId : null,
@@ -1039,6 +1150,14 @@ export const ErpHarvestSettlementPage: React.FC = () => {
               >
                 Legacy Field Drafts ({drafts.length})
               </button>
+              <button
+                type="button"
+                data-testid="tab-outside-farmers"
+                onClick={() => setTab('outside_farmers')}
+                className={tab === 'outside_farmers' ? 'erp-btn-primary py-1.5 text-xs' : 'erp-btn-secondary py-1.5 text-xs'}
+              >
+                Outside Farmers ({outsideCustomers.length})
+              </button>
             </>
           )}
         </div>
@@ -1412,6 +1531,72 @@ export const ErpHarvestSettlementPage: React.FC = () => {
             </table>
           </div>
         )
+      ) : tab === 'outside_farmers' ? (
+        outsideCustomers.length === 0 ? (
+          <ErpEmptyState
+            title="No outside harvest farmers recorded yet"
+            description="Outside farmers needing harvest-only services without a shop credit account or culture cycle will appear here with their cumulative harvest history."
+          />
+        ) : (
+          <div className="erp-card overflow-x-auto" data-testid="outside-farmers-panel">
+            <table className="erp-table">
+              <thead>
+                <tr>
+                  <th>Outside Code</th>
+                  <th>Farmer Name</th>
+                  <th>Mobile Number</th>
+                  <th>Village / Location</th>
+                  <th className="text-right">Harvests</th>
+                  <th className="text-right">Total Weight (kg)</th>
+                  <th>Last Harvest</th>
+                  <th>Farmer Master Link</th>
+                  <th className="text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {outsideCustomers.map((oc) => (
+                  <tr key={oc._id}>
+                    <td className="font-mono font-bold text-xs text-blue-900">{oc.customerCode}</td>
+                    <td className="font-semibold text-xs">{oc.name}</td>
+                    <td className="font-mono text-xs">{oc.mobileNumber}</td>
+                    <td className="text-xs">{oc.village || '—'}</td>
+                    <td className="text-right text-xs font-semibold">{oc.harvestCount ?? 0}</td>
+                    <td className="text-right text-xs font-semibold">{formatIndianNumber(oc.totalWeightKg || 0)} kg</td>
+                    <td className="text-xs">{oc.latestHarvestDate ? formatDateDMY(oc.latestHarvestDate) : '—'}</td>
+                    <td className="text-xs">
+                      {oc.linkedFarmerId ? (
+                        <Link
+                          to={`/erp/farmers/${oc.linkedFarmerId?._id || oc.linkedFarmerId}`}
+                          className="text-emerald-700 font-semibold hover:underline"
+                        >
+                          Linked: {oc.linkedFarmerCode || oc.linkedFarmerId?.farmerCode || 'View Farmer'}
+                        </Link>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-semibold">
+                          Outside Only
+                        </span>
+                      )}
+                    </td>
+                    <td className="text-right">
+                      {!oc.linkedFarmerId && canEditFarmers && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLinkOutsideModal(oc);
+                            setLinkTargetFarmerId('');
+                          }}
+                          className="erp-btn-secondary py-1 px-2 text-[11px]"
+                        >
+                          Link to Farmer Master
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )
       ) : drafts.length === 0 ? (
         <ErpEmptyState title="No harvest drafts submitted" description="Staff harvest submissions appear here for admin review and settlement conversion." />
       ) : (
@@ -1471,59 +1656,179 @@ export const ErpHarvestSettlementPage: React.FC = () => {
         size="xl"
       >
         <form onSubmit={handleCreate} className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Shop Farmer *</label>
-              <select
-                required
-                disabled={Boolean(editingSettlementId)}
-                data-testid="harvest-farmer-select"
-                value={farmerId}
-                onChange={(e) => {
-                  setFarmerId(e.target.value);
-                  setCultureId('');
+          {!editingSettlementId && (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                data-testid="admin-farmer-type-shop"
+                onClick={() => setCreateFarmerType('SHOP_FARMER')}
+                className={`py-2 px-3 rounded-lg border text-xs font-semibold cursor-pointer ${
+                  createFarmerType === 'SHOP_FARMER'
+                    ? 'bg-blue-900 text-white border-blue-900'
+                    : 'bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+              >
+                Registered Shop Farmer (Culture / Cash)
+              </button>
+              <button
+                type="button"
+                data-testid="admin-farmer-type-outside"
+                onClick={() => {
+                  setCreateFarmerType('OUTSIDE_FARMER');
+                  if (paymentArrangement === 'CREDIT_RECOVERY_ONLY') setPaymentArrangement('FULL_VIA_KAKATIYA');
                 }}
-                className="erp-input"
+                className={`py-2 px-3 rounded-lg border text-xs font-semibold cursor-pointer ${
+                  createFarmerType === 'OUTSIDE_FARMER'
+                    ? 'bg-amber-600 text-white border-amber-600'
+                    : 'bg-slate-50 text-slate-700 border-slate-200'
+                }`}
               >
-                <option value="">Select farmer...</option>
-                {farmers.map((f) => (
-                  <option key={f._id} value={f._id}>
-                    {f.name} ({f.village || f.phoneNumber})
+                Outside Farmer (Harvest Only · No Credit/Culture)
+              </button>
+            </div>
+          )}
+
+          {createFarmerType === 'SHOP_FARMER' ? (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Shop Farmer *</label>
+                <select
+                  required
+                  disabled={Boolean(editingSettlementId)}
+                  data-testid="harvest-farmer-select"
+                  value={farmerId}
+                  onChange={(e) => {
+                    setFarmerId(e.target.value);
+                    setCultureId('');
+                  }}
+                  className="erp-input"
+                >
+                  <option value="">Select farmer...</option>
+                  {farmers.map((f) => (
+                    <option key={f._id} value={f._id}>
+                      {f.name} ({f.village || f.phoneNumber})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Culture Cycle {farmerCultures.length > 0 ? '*' : '(Optional — Cash / No-Credit)'}
+                </label>
+                <select
+                  required={farmerCultures.length > 0}
+                  data-testid="harvest-culture-select"
+                  value={cultureId}
+                  onChange={(e) => setCultureId(e.target.value)}
+                  disabled={!farmerId || farmerCultures.length === 0}
+                  className="erp-input"
+                >
+                  <option value="">
+                    {!farmerId
+                      ? 'Select farmer first'
+                      : farmerCultures.length === 0
+                        ? 'No active culture — Standalone Harvest'
+                        : 'Select eligible culture cycle...'}
                   </option>
-                ))}
-              </select>
+                  {farmerCultures.map((c) => (
+                    <option key={c._id} value={c._id}>
+                      {c.cultureId} — {c.cropType} ({c.status})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Harvest Type *</label>
+                <select
+                  data-testid="harvest-type-select"
+                  value={settlementType}
+                  onChange={(e) => setSettlementType(e.target.value as 'partial' | 'final')}
+                  className="erp-input"
+                >
+                  <option value="partial">Parcel Harvest</option>
+                  <option value="final">Final Harvest</option>
+                </select>
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Culture Cycle *</label>
-              <select
-                required
-                data-testid="harvest-culture-select"
-                value={cultureId}
-                onChange={(e) => setCultureId(e.target.value)}
-                disabled={!farmerId}
-                className="erp-input"
-              >
-                <option value="">{farmerId ? 'Select eligible culture cycle...' : 'Select farmer first'}</option>
-                {farmerCultures.map((c) => (
-                  <option key={c._id} value={c._id}>
-                    {c.cultureId} — {c.cropType} ({c.status})
-                  </option>
-                ))}
-              </select>
+          ) : (
+            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-amber-950 uppercase">
+                  Outside Farmer Harvest Service (No Credit Account / No Mandatory Culture)
+                </span>
+                {outsideCustomers.length > 0 && !editingSettlementId && (
+                  <select
+                    value={externalFarmerId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setExternalFarmerId(id);
+                      const hit = outsideCustomers.find((c) => String(c._id) === id);
+                      if (hit) {
+                        setExternalFarmerName(hit.name || '');
+                        setExternalFarmerMobile(hit.mobileNumber || '');
+                        setExternalFarmerVillage(hit.village || '');
+                      }
+                    }}
+                    className="erp-input w-auto text-xs"
+                  >
+                    <option value="">+ New Outside Farmer (or select existing)</option>
+                    {outsideCustomers.map((c) => (
+                      <option key={c._id} value={c._id}>
+                        {c.customerCode} — {c.name} ({c.mobileNumber} · {c.village})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Outside Farmer Name *</label>
+                  <input
+                    required
+                    data-testid="admin-outside-farmer-name"
+                    value={externalFarmerName}
+                    onChange={(e) => { setExternalFarmerName(e.target.value); if (externalFarmerId) setExternalFarmerId(''); }}
+                    placeholder="Farmer name"
+                    className="erp-input"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Mobile Number *</label>
+                  <input
+                    required
+                    data-testid="admin-outside-farmer-mobile"
+                    value={externalFarmerMobile}
+                    onChange={(e) => { setExternalFarmerMobile(e.target.value); if (externalFarmerId) setExternalFarmerId(''); }}
+                    placeholder="10-digit mobile"
+                    className="erp-input"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Village / Location *</label>
+                  <input
+                    required
+                    data-testid="admin-outside-farmer-village"
+                    value={externalFarmerVillage}
+                    onChange={(e) => setExternalFarmerVillage(e.target.value)}
+                    placeholder="Village / location"
+                    className="erp-input"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Harvest Type *</label>
+                  <select
+                    data-testid="harvest-type-select"
+                    value={settlementType}
+                    onChange={(e) => setSettlementType(e.target.value as 'partial' | 'final')}
+                    className="erp-input"
+                  >
+                    <option value="partial">Parcel Harvest</option>
+                    <option value="final">Final Harvest</option>
+                  </select>
+                </div>
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Harvest Type *</label>
-              <select
-                data-testid="harvest-type-select"
-                value={settlementType}
-                onChange={(e) => setSettlementType(e.target.value as 'partial' | 'final')}
-                className="erp-input"
-              >
-                <option value="partial">Parcel Harvest</option>
-                <option value="final">Final Harvest</option>
-              </select>
-            </div>
-          </div>
+          )}
 
           {selectedFarmerData && (
             <div className="p-3 rounded-lg bg-blue-50/80 border border-blue-200 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
@@ -1649,40 +1954,23 @@ export const ErpHarvestSettlementPage: React.FC = () => {
                     </Link>
                   )}
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Filter Active Buyers</label>
-                    <div className="relative">
-                      <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                      <input
-                        type="text"
-                        value={buyerSearchQuery}
-                        onChange={(e) => setBuyerSearchQuery(e.target.value)}
-                        placeholder="Code, name, company, mobile..."
-                        style={{ paddingLeft: '2.1rem' }}
-                        className="erp-input text-xs"
-                      />
-                    </div>
-                  </div>
-                  <div className="md:col-span-2">
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Select Registered Buyer *</label>
-                    <select
-                      required
-                      data-testid="harvest-buyer-select"
-                      value={selectedBuyerId}
-                      onChange={(e) => handleSelectBuyer(e.target.value)}
-                      className="erp-input text-xs"
-                    >
-                      <option value="">Select active registered buyer ({filteredActiveBuyers.length} available)...</option>
-                      {filteredActiveBuyers.map((b) => (
-                        <option key={b._id} value={b._id}>
-                          {b.buyerCode} — {b.buyerName}
-                          {b.companyName ? ` (${b.companyName})` : ''} · {b.mobileNumber}
-                          {b.location ? ` · ${b.location}` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Select Registered Buyer * ({activeBuyers.length} active)
+                  </label>
+                  <SearchableBuyerSelect
+                    buyers={activeBuyers}
+                    value={selectedBuyerId}
+                    onChange={(id) => handleSelectBuyer(id)}
+                    historicalBuyer={historicalBuyerSnapshot}
+                    loading={buyersLoading}
+                    error={buyersError}
+                    onRetry={loadBuyers}
+                    allowClear={harvestArrangementType === 'FARMER_ARRANGED'}
+                    required
+                    placeholder={`Search active registered buyer (${activeBuyers.length} available)...`}
+                    testId="harvest-buyer-select"
+                  />
                 </div>
                 {selectedBuyer && (
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 bg-white border border-blue-100 rounded p-2.5 text-xs">
@@ -2782,6 +3070,59 @@ export const ErpHarvestSettlementPage: React.FC = () => {
                 </div>
               </form>
             )}
+          </div>
+        )}
+      </ErpModal>
+      <ErpModal
+        open={Boolean(linkOutsideModal)}
+        onClose={() => setLinkOutsideModal(null)}
+        title={`Link Outside Farmer to Shop Farmer Master — ${linkOutsideModal?.customerCode || ''}`}
+        subtitle="Links historical harvests without duplicating records or forcing credit enrollment"
+      >
+        {linkOutsideModal && (
+          <div className="space-y-4 text-xs">
+            <div className="p-3 rounded bg-slate-50 border border-slate-200">
+              <p><strong>Outside Farmer:</strong> {linkOutsideModal.name} ({linkOutsideModal.customerCode})</p>
+              <p><strong>Mobile:</strong> {linkOutsideModal.mobileNumber} · <strong>Village:</strong> {linkOutsideModal.village}</p>
+              <p><strong>Historical Harvests:</strong> {linkOutsideModal.harvestCount ?? 0} ({formatIndianNumber(linkOutsideModal.totalWeightKg || 0)} kg)</p>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Select Existing Shop Farmer (Optional — leave empty to register fresh non-credit Shop Farmer)</label>
+              <select value={linkTargetFarmerId} onChange={(e) => setLinkTargetFarmerId(e.target.value)} className="erp-input">
+                <option value="">Create new non-credit Shop Farmer from {linkOutsideModal.name}</option>
+                {farmers.map((f) => (
+                  <option key={f._id} value={f._id}>
+                    {f.farmerCode || 'FRM'} — {f.name} ({f.phoneNumber})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setLinkOutsideModal(null)} className="erp-btn-secondary">Cancel</button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={async () => {
+                  setSaving(true);
+                  setError(null);
+                  try {
+                    const out = await shopErpApi.linkOutsideCustomerToFarmer(linkOutsideModal._id, {
+                      ...(linkTargetFarmerId ? { shopFarmerId: linkTargetFarmerId } : {}),
+                    });
+                    setLinkOutsideModal(null);
+                    setSuccess(`Linked ${linkOutsideModal.customerCode} to Shop Farmer ${out.shopFarmer?.farmerCode || ''} without duplicating historical harvests.`);
+                    await loadAll();
+                  } catch (err) {
+                    setError(formatErpError(err));
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+                className="erp-btn-primary"
+              >
+                Confirm Authorized Link
+              </button>
+            </div>
           </div>
         )}
       </ErpModal>

@@ -34,7 +34,13 @@ import {
   ErpSuccessBanner,
 } from '../components/ErpUi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
+import { SearchableBuyerSelect } from '../components/SearchableBuyerSelect';
 import { shopErpApi } from '../services/shopErpApi';
+import {
+  filterReceivablesForBuyer,
+  hasBuyerSelectionForTargets,
+  normalizeBuyerOptionsResponse,
+} from '../utils/buyerSelectionHelpers';
 import {
   formatDateDMY,
   formatDateTimeIST,
@@ -71,6 +77,8 @@ export const ErpBuyerPaymentsPage: React.FC = () => {
   const [totalPages, setTotalPages] = useState(1);
   const [receivables, setReceivables] = useState<any[]>([]);
   const [buyers, setBuyers] = useState<any[]>([]);
+  const [buyersLoading, setBuyersLoading] = useState(false);
+  const [buyersError, setBuyersError] = useState<string | null>(null);
   const [farmers, setFarmers] = useState<any[]>([]);
 
   // Filters
@@ -131,11 +139,29 @@ export const ErpBuyerPaymentsPage: React.FC = () => {
   const [vAllocs, setVAllocs] = useState<AllocDraftLine[]>([]);
   const [reasonText, setReasonText] = useState('');
 
+  const loadBuyers = useCallback(async () => {
+    setBuyersLoading(true);
+    setBuyersError(null);
+    try {
+      const buyersRes = await shopErpApi.listBuyers({ limit: 500 });
+      setBuyers(normalizeBuyerOptionsResponse(buyersRes));
+    } catch (err) {
+      setBuyers([]);
+      setBuyersError(formatErpError(err));
+    } finally {
+      setBuyersLoading(false);
+    }
+  }, []);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
+    if (buyers.length === 0) {
+      setBuyersLoading(true);
+      setBuyersError(null);
+    }
     try {
-      const [dashRes, listRes, recRes, buyersRes, farmersRes] = await Promise.all([
+      const [dashRes, listRes, recRes, buyersResult, farmersRes] = await Promise.all([
         shopErpApi.getBuyerPaymentsDashboard(),
         shopErpApi.listBuyerPayments({
           q: q.trim() || undefined,
@@ -158,7 +184,12 @@ export const ErpBuyerPaymentsPage: React.FC = () => {
           harvestReference: harvestRefFilter.trim() || undefined,
           overdueOnly: overdueOnly || undefined,
         }),
-        buyers.length === 0 ? shopErpApi.listBuyers({ limit: 200 }) : Promise.resolve({ items: buyers }),
+        buyers.length === 0
+          ? shopErpApi
+              .listBuyers({ limit: 500 })
+              .then((res) => ({ ok: true as const, res }))
+              .catch((err) => ({ ok: false as const, err }))
+          : Promise.resolve({ ok: true as const, res: { items: buyers } }),
         farmers.length === 0 ? shopErpApi.listShopFarmers({ limit: 200 }) : Promise.resolve({ farmers }),
       ]);
       setDashboard(dashRes);
@@ -166,7 +197,15 @@ export const ErpBuyerPaymentsPage: React.FC = () => {
       setTotalPayments(Number(listRes?.total || 0));
       setTotalPages(Number(listRes?.totalPages || 1));
       setReceivables(Array.isArray(recRes?.items) ? recRes.items : []);
-      if (buyers.length === 0) setBuyers(Array.isArray(buyersRes?.items) ? buyersRes.items : []);
+      if (buyers.length === 0) {
+        if (buyersResult.ok) {
+          setBuyers(normalizeBuyerOptionsResponse(buyersResult.res));
+          setBuyersError(null);
+        } else {
+          setBuyers([]);
+          setBuyersError(formatErpError('err' in buyersResult ? buyersResult.err : new Error('Failed to load buyers')));
+        }
+      }
       if (farmers.length === 0) {
         const fList = Array.isArray(farmersRes?.farmers) ? farmersRes.farmers : Array.isArray(farmersRes?.items) ? farmersRes.items : [];
         setFarmers(fList);
@@ -175,6 +214,7 @@ export const ErpBuyerPaymentsPage: React.FC = () => {
       setError(formatErpError(err));
     } finally {
       setLoading(false);
+      setBuyersLoading(false);
     }
   }, [q, buyerFilter, farmerFilter, harvestRefFilter, fromDate, toDate, methodFilter, partyFilter, verifFilter, tab, page, overdueOnly]);
 
@@ -183,16 +223,40 @@ export const ErpBuyerPaymentsPage: React.FC = () => {
   }, [loadData]);
 
   const receivablesForPayer = useCallback(
-    (bId?: string, extName?: string, extMobile?: string) => {
-      return receivables.filter((r) => {
-        if (bId) return String(r.buyerId || '') === String(bId);
-        if (extMobile) return !r.buyerId && (!r.buyerMobile || r.buyerMobile === extMobile);
-        if (extName) return !r.buyerId && r.buyerName?.trim().toLowerCase() === extName.trim().toLowerCase();
-        return true;
-      });
-    },
+    (bId?: string, extName?: string, extMobile?: string) =>
+      filterReceivablesForBuyer({
+        receivables,
+        buyerMode: bId ? 'registered' : 'external',
+        buyerId: bId,
+        externalBuyerName: extName,
+        externalBuyerMobile: extMobile,
+      }),
     [receivables]
   );
+
+  const canSelectRecTargets = hasBuyerSelectionForTargets({
+    buyerMode: recBuyerMode,
+    buyerId: recBuyerId,
+    externalBuyerName: recExtName,
+    externalBuyerMobile: recExtMobile,
+  });
+
+  const activeBuyersOnly = useMemo(() => buyers.filter((b) => b.isActive !== false), [buyers]);
+
+  const recHistoricalBuyer = useMemo(() => {
+    if (!recBuyerId || activeBuyersOnly.some((b) => b._id === recBuyerId)) return null;
+    const known = buyers.find((b) => b._id === recBuyerId);
+    if (known) return known;
+    const r = receivables.find((it) => String(it.buyerId || '') === recBuyerId);
+    if (!r) return null;
+    return {
+      _id: recBuyerId,
+      buyerCode: r.buyerCode,
+      buyerName: r.buyerName,
+      mobileNumber: r.buyerMobile,
+      isActive: false,
+    };
+  }, [recBuyerId, activeBuyersOnly, buyers, receivables]);
 
   const openRecordModal = (prefillRec?: any) => {
     setError(null);
@@ -256,7 +320,7 @@ export const ErpBuyerPaymentsPage: React.FC = () => {
       ]);
     } else {
       setRecBuyerMode('registered');
-      setRecBuyerId(buyers[0]?._id || '');
+      setRecBuyerId('');
       setRecExtName('');
       setRecExtMobile('');
       setRecExtCompany('');
@@ -275,6 +339,27 @@ export const ErpBuyerPaymentsPage: React.FC = () => {
     const numAmt = Number(recAmount);
     if (!Number.isFinite(numAmt) || numAmt <= 0) {
       setError('Amount must be greater than zero.');
+      return;
+    }
+    if (recBuyerMode === 'registered' && !recBuyerId) {
+      setError('Select a registered buyer.');
+      return;
+    }
+    if (recBuyerMode === 'external' && !recExtName.trim()) {
+      setError('Enter the external buyer name.');
+      return;
+    }
+    const cleanTargetsCheck = recAllocs.filter((a) => a.harvestSettlementId && Number(a.allocatedAmount) > 0);
+    const hasUnrelated = cleanTargetsCheck.some(
+      (t) =>
+        !recMatchingTargets.some(
+          (mr) =>
+            mr.harvestSettlementId === t.harvestSettlementId &&
+            (!t.buyerAllocationId || mr.buyerAllocationId === t.buyerAllocationId)
+        )
+    );
+    if (hasUnrelated) {
+      setError('Allocation targets must belong strictly to the selected buyer.');
       return;
     }
     setBusy(true);
@@ -1012,14 +1097,25 @@ export const ErpBuyerPaymentsPage: React.FC = () => {
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              onClick={() => setRecBuyerMode('registered')}
+              onClick={() => {
+                if (recBuyerMode !== 'registered') {
+                  setRecBuyerMode('registered');
+                  setRecAllocs([]);
+                }
+              }}
               className={`py-2 rounded-lg font-semibold border cursor-pointer ${recBuyerMode === 'registered' ? 'bg-blue-900 text-white border-blue-900' : 'bg-slate-50 text-slate-700 border-slate-200'}`}
             >
               Registered Buyer Master
             </button>
             <button
               type="button"
-              onClick={() => setRecBuyerMode('external')}
+              onClick={() => {
+                if (recBuyerMode !== 'external') {
+                  setRecBuyerMode('external');
+                  setRecBuyerId('');
+                  setRecAllocs([]);
+                }
+              }}
               className={`py-2 rounded-lg font-semibold border cursor-pointer ${recBuyerMode === 'external' ? 'bg-amber-600 text-white border-amber-600' : 'bg-slate-50 text-slate-700 border-slate-200'}`}
             >
               External Farmer-Arranged Buyer
@@ -1029,22 +1125,73 @@ export const ErpBuyerPaymentsPage: React.FC = () => {
           {recBuyerMode === 'registered' ? (
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Registered Buyer *</label>
-              <select value={recBuyerId} onChange={(e) => setRecBuyerId(e.target.value)} className="erp-input" required>
-                <option value="">-- Select Registered Buyer --</option>
-                {buyers.map((b) => (
-                  <option key={b._id} value={b._id}>{b.buyerCode} — {b.buyerName} {b.companyName ? `(${b.companyName})` : ''}</option>
-                ))}
-              </select>
+              <SearchableBuyerSelect
+                buyers={activeBuyersOnly}
+                value={recBuyerId}
+                onChange={(nextId) => {
+                  if (nextId !== recBuyerId) {
+                    setRecBuyerId(nextId);
+                    setRecAllocs([]);
+                  }
+                }}
+                historicalBuyer={recHistoricalBuyer}
+                loading={buyersLoading}
+                error={buyersError}
+                onRetry={loadBuyers}
+                allowClear
+                required
+                placeholder="-- Search & Select Registered Buyer --"
+                testId="admin-payment-buyer-select"
+              />
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">External Buyer Name *</label>
-                <input type="text" value={recExtName} onChange={(e) => setRecExtName(e.target.value)} className="erp-input" required />
+                <input
+                  type="text"
+                  value={recExtName}
+                  onChange={(e) => {
+                    const nextName = e.target.value;
+                    setRecExtName(nextName);
+                    const validKeys = new Set(
+                      filterReceivablesForBuyer({
+                        receivables,
+                        buyerMode: 'external',
+                        externalBuyerName: nextName,
+                        externalBuyerMobile: recExtMobile,
+                      }).map((mr) => `${mr.harvestSettlementId}::${mr.buyerAllocationId}`)
+                    );
+                    setRecAllocs((prev) =>
+                      prev.filter((it) => validKeys.has(`${it.harvestSettlementId}::${it.buyerAllocationId}`))
+                    );
+                  }}
+                  className="erp-input"
+                  required
+                />
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">External Mobile</label>
-                <input type="text" value={recExtMobile} onChange={(e) => setRecExtMobile(e.target.value)} className="erp-input" />
+                <input
+                  type="text"
+                  value={recExtMobile}
+                  onChange={(e) => {
+                    const nextMobile = e.target.value;
+                    setRecExtMobile(nextMobile);
+                    const validKeys = new Set(
+                      filterReceivablesForBuyer({
+                        receivables,
+                        buyerMode: 'external',
+                        externalBuyerName: recExtName,
+                        externalBuyerMobile: nextMobile,
+                      }).map((mr) => `${mr.harvestSettlementId}::${mr.buyerAllocationId}`)
+                    );
+                    setRecAllocs((prev) =>
+                      prev.filter((it) => validKeys.has(`${it.harvestSettlementId}::${it.buyerAllocationId}`))
+                    );
+                  }}
+                  className="erp-input"
+                />
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Company</label>
@@ -1150,6 +1297,7 @@ export const ErpBuyerPaymentsPage: React.FC = () => {
               </div>
               <button
                 type="button"
+                disabled={!canSelectRecTargets || recMatchingTargets.length === 0}
                 onClick={() =>
                   setRecAllocs((prev) => [
                     ...prev,
@@ -1161,11 +1309,22 @@ export const ErpBuyerPaymentsPage: React.FC = () => {
                     },
                   ])
                 }
-                className="erp-btn-secondary py-1 px-2 text-[11px]"
+                className="erp-btn-secondary py-1 px-2 text-[11px] disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Plus size={12} /> Add Target
               </button>
             </div>
+            {!canSelectRecTargets ? (
+              <p data-testid="admin-targets-select-buyer-hint" className="text-[11px] text-amber-700">
+                {recBuyerMode === 'registered'
+                  ? 'Select a registered buyer first to view their eligible harvest obligations.'
+                  : 'Enter external buyer name or mobile to match their eligible harvest obligations.'}
+              </p>
+            ) : recMatchingTargets.length === 0 ? (
+              <p data-testid="admin-targets-empty-hint" className="text-[11px] text-slate-500">
+                No pending harvest obligations for this buyer. Leave empty to record an Unallocated Advance.
+              </p>
+            ) : null}
             {recAllocs.map((row, idx) => (
               <div key={idx} className="grid grid-cols-12 gap-2 items-center">
                 <select

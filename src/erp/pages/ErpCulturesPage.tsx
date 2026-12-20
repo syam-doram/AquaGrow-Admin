@@ -14,6 +14,7 @@ import {
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
+import { EndCultureReviewSummary } from '../components/EndCultureReviewSummary';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
 import { formatDateDMY, formatErpError, formatINRFromPair, generateIdempotencyKey, getIstDateKey } from '../utils/formatters';
 import {
@@ -574,25 +575,18 @@ export const ErpCulturesPage: React.FC = () => {
           <ErpLoadingState />
         ) : endReadiness && (
           <form onSubmit={handleComplete} className="space-y-4 text-xs">
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 bg-slate-50 p-3.5 rounded-lg border border-slate-200">
-              <div><span className="text-slate-500 block">Total Purchases</span><strong>{formatINRFromPair(endSummary.totalPurchasesPaise)}</strong><span className="block text-[10px] text-slate-500">Credit {formatINRFromPair(endSummary.creditPurchasesPaise)} · Cash {formatINRFromPair(endSummary.cashPurchasesPaise)}</span></div>
-              <div><span className="text-slate-500 block">Confirmed Repayments</span><strong className="text-emerald-800">{formatINRFromPair(endSummary.confirmedRepaymentsPaise)}</strong></div>
-              <div><span className="text-slate-500 block">Total Returns</span><strong>{formatINRFromPair(endSummary.totalReturnsCreditPaise)}</strong></div>
-              <div><span className="text-slate-500 block">Parcel / Final Harvests</span><strong>{endSummary.parcelHarvestCount ?? 0} Parcel · {endSummary.finalHarvestCount ?? 0} Final</strong></div>
-              <div><span className="text-slate-500 block">Pending Reviews / Drafts</span><strong>{endSummary.pendingHarvestReviewsCount ?? 0} · ({endSummary.incompleteOperationalDraftsCount ?? 0} incomplete)</strong></div>
-              <div><span className="text-slate-500 block">Pending Buyer Payments</span><strong>{isFinancial && !endSummary.pendingBuyerPaymentsRestricted ? formatINRFromPair(endSummary.pendingBuyerPaymentsPaise) : `${endSummary.pendingBuyerPaymentsCount ?? 0} pending (restricted)`}</strong></div>
-              <div className="col-span-2 sm:col-span-3 pt-2 border-t border-slate-200 flex justify-between items-center text-rose-900 font-bold">
-                <span>Outstanding Farmer Credit (Retained After Closure):</span>
-                <span>{formatINRFromPair(endSummary.farmerOutstandingCreditPaise)}</span>
-              </div>
-            </div>
-
-            {!endSummary.closureReady && Array.isArray(endSummary.closureBlockers) && (
-              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 space-y-1">
-                <div className="font-bold flex items-center gap-1.5"><AlertTriangle size={15} /> Resolve Incomplete Operational Harvests First</div>
-                {endSummary.closureBlockers.map((msg: string, i: number) => <p key={i}>• {msg}</p>)}
-              </div>
-            )}
+            <EndCultureReviewSummary
+              cultureId={endTarget._id}
+              cultureCode={endTarget.cultureId}
+              farmerId={String(endTarget.farmerId?._id || endTarget.farmerId || '')}
+              summary={endSummary}
+              isFinancial={isFinancial}
+              onRefresh={async () => {
+                const det = await shopErpApi.getCultureDetails(endTarget._id);
+                setEndReadiness(det);
+                await loadAll();
+              }}
+            />
 
             <div className="p-2.5 rounded bg-blue-50 border border-blue-200 text-blue-900 flex items-start gap-2">
               <ShieldAlert size={15} className="shrink-0 mt-0.5 text-blue-700" />

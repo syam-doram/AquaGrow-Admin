@@ -22,6 +22,9 @@ import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
 import { HarvestAllocationBreakdown } from '../components/HarvestAllocationBreakdown';
+import { DateWisePurchaseHistoryView } from '../components/DateWisePurchaseHistoryView';
+import { FarmerCashAdvanceSection } from '../components/FarmerCashAdvanceSection';
+import { SaleReturnWorkflowSection } from '../components/SaleReturnWorkflowSection';
 import { useErpI18n } from '../i18n/erpLabels';
 import { formatDateDMY, formatDateTimeIST, formatErpError, formatIndianNumber, formatINR, formatINRFromPair, generateIdempotencyKey } from '../utils/formatters';
 import {
@@ -78,7 +81,11 @@ export const ErpFarmerDetailPage: React.FC = () => {
   const [pTo, setPTo] = useState('');
   const [pCultureId, setPCultureId] = useState('all');
   const [pCategory, setPCategory] = useState('all');
+  const [pPaymentMode, setPPaymentMode] = useState<'all' | 'cash' | 'credit'>('all');
+  const [pSortOrder, setPSortOrder] = useState<'asc' | 'desc'>('desc');
   const [pSearch, setPSearch] = useState('');
+  const [pLoading, setPLoading] = useState(false);
+  const [pPdfLoading, setPPdfLoading] = useState(false);
   const [statementOpen, setStatementOpen] = useState(false);
   const [statementData, setStatementData] = useState<any>(null);
   const [cultures, setCultures] = useState<any[]>([]);
@@ -135,6 +142,8 @@ export const ErpFarmerDetailPage: React.FC = () => {
           to: pTo || undefined,
           cultureId: pCultureId || 'all',
           category: pCategory || 'all',
+          paymentMode: pPaymentMode,
+          sortOrder: pSortOrder,
           q: pSearch.trim() || undefined,
         }),
         canManageCultures ? shopErpApi.listCultures({ farmerId: id, limit: 200 }) : Promise.resolve(null),
@@ -164,19 +173,24 @@ export const ErpFarmerDetailPage: React.FC = () => {
 
   const refreshPurchases = useCallback(async () => {
     if (!id) return;
+    setPLoading(true);
     try {
       const pRes = await shopErpApi.getFarmerPurchaseHistory(id, {
         from: pFrom || undefined,
         to: pTo || undefined,
         cultureId: pCultureId || 'all',
         category: pCategory || 'all',
+        paymentMode: pPaymentMode,
+        sortOrder: pSortOrder,
         q: pSearch.trim() || undefined,
       });
       setPurchases(pRes);
     } catch (err) {
       setError(formatErpError(err));
+    } finally {
+      setPLoading(false);
     }
-  }, [id, pFrom, pTo, pCultureId, pCategory, pSearch]);
+  }, [id, pFrom, pTo, pCultureId, pCategory, pPaymentMode, pSortOrder, pSearch]);
 
   useEffect(() => {
     loadProfile();
@@ -362,12 +376,42 @@ export const ErpFarmerDetailPage: React.FC = () => {
         to: pTo || undefined,
         cultureId: pCultureId || 'all',
         category: pCategory || 'all',
+        paymentMode: pPaymentMode,
+        sortOrder: pSortOrder,
         q: pSearch.trim() || undefined,
       });
       setStatementData(stmt);
       setStatementOpen(true);
     } catch (err) {
       setError(formatErpError(err));
+    }
+  };
+
+  const downloadPurchasesPdf = async () => {
+    if (!id || pPdfLoading) return;
+    setPPdfLoading(true);
+    try {
+      const blob = await shopErpApi.getFarmerPurchaseHistoryPdfBlob(id, {
+        from: pFrom || undefined,
+        to: pTo || undefined,
+        cultureId: pCultureId || 'all',
+        category: pCategory || 'all',
+        paymentMode: pPaymentMode,
+        sortOrder: pSortOrder,
+        q: pSearch.trim() || undefined,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `purchase-history-${farmer?.farmerCode || id}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (err) {
+      setError(formatErpError(err));
+    } finally {
+      setPPdfLoading(false);
     }
   };
 
@@ -738,124 +782,34 @@ export const ErpFarmerDetailPage: React.FC = () => {
 
       {/* 4. PURCHASE HISTORY TAB */}
       {activeTab === 'purchases' && (
-        <div className="erp-card p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-xs font-bold uppercase text-slate-700">Farmer Purchase History ({purchases?.invoices?.length || 0} invoices)</h3>
-              <p className="text-[11px] text-slate-500">Filter by culture cycle, category, date range, or invoice/product</p>
-            </div>
-            <button type="button" onClick={() => void openPrintStatement()} className="erp-btn-secondary text-xs py-1.5 px-2.5">
-              <Printer size={13} /> Print Statement
-            </button>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-            <input type="date" value={pFrom} onChange={(e) => setPFrom(e.target.value)} title={t('common.fromDate')} className="erp-input text-xs py-1.5" />
-            <input type="date" value={pTo} onChange={(e) => setPTo(e.target.value)} title={t('common.toDate')} className="erp-input text-xs py-1.5" />
-            <select value={pCultureId} onChange={(e) => setPCultureId(e.target.value)} className="erp-input text-xs py-1.5">
-              <option value="all">{t('common.allCultures')}</option>
-              {(purchases?.cultures || cultures).map((c: any) => (
-                <option key={c._id} value={c._id}>{c.cultureId} ({c.cropType || c.species || 'Cycle'})</option>
-              ))}
-            </select>
-            <select value={pCategory} onChange={(e) => setPCategory(e.target.value)} className="erp-input text-xs py-1.5">
-              <option value="all">All Categories</option>
-              <option value="Feed">Feed</option>
-              <option value="Medicine">Medicine</option>
-              <option value="Probiotic">Probiotic</option>
-              <option value="Minerals">Minerals</option>
-              <option value="Equipment">Equipment</option>
-            </select>
-            <div className="flex gap-1">
-              <input value={pSearch} onChange={(e) => setPSearch(e.target.value)} placeholder="Item / Inv..." className="erp-input text-xs py-1.5" />
-              <button type="button" onClick={() => void refreshPurchases()} className="erp-btn-primary text-xs py-1.5 px-2.5" aria-label="Apply purchase filters">
-                <Search size={13} />
-              </button>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto border border-slate-200 rounded-lg">
-            <table className="w-full text-left erp-table">
-              <thead>
-                <tr>
-                  <th>Date / Invoice #</th>
-                  <th>Type</th>
-                  <th>Culture</th>
-                  <th className="text-right">Total</th>
-                  <th className="text-right">Paid</th>
-                  <th className="text-right">Credit Due</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(purchases?.invoices || []).length === 0 ? (
-                  <tr><td colSpan={7} className="text-center text-slate-500 py-5">No invoices match current filters.</td></tr>
-                ) : (
-                  (purchases?.invoices || []).map((inv: any) => {
-                    const isCred = inv.billingMode === 'credit' || Number(inv.creditAmountPaise || 0) > 0;
-                    return (
-                      <tr key={inv._id}>
-                        <td>
-                          <p className="font-mono font-bold text-xs">{inv.invoiceNumber}</p>
-                          <p className="text-[11px] text-slate-500">{formatDateDMY(inv.dateKey || inv.createdAt)}</p>
-                        </td>
-                        <td>
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${isCred ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800'}`}>
-                            {isCred ? 'Credit' : 'Cash'}
-                          </span>
-                        </td>
-                        <td className="text-xs font-mono">
-                          {inv.cultureId ? (
-                            <Link to={`/erp/cultures/${inv.cultureId}`} className="text-blue-700 hover:underline">
-                              {inv.cultureCode || 'View Culture'}
-                            </Link>
-                          ) : (
-                            <span className="text-slate-500">General</span>
-                          )}
-                        </td>
-                        <td className="text-right font-bold">{formatINRFromPair(inv.totalAmountPaise, inv.totalAmount)}</td>
-                        <td className="text-right text-emerald-700">{formatINRFromPair(inv.paidAmountPaise, inv.paidAmount)}</td>
-                        <td className="text-right text-rose-700">{formatINRFromPair(inv.creditAmountPaise, inv.creditAmount)}</td>
-                        <td><ErpStatusBadge status={inv.paymentStatus || inv.status} /></td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {(purchases?.productRows || []).length > 0 && (
-            <div className="space-y-1.5 pt-2">
-              <p className="text-[11px] font-bold uppercase text-slate-500">Date-wise Product Breakdown ({purchases.productRows.length} items)</p>
-              <div className="overflow-x-auto max-h-64 border border-slate-200 rounded-lg">
-                <table className="w-full text-left erp-table">
-                  <thead>
-                    <tr>
-                      <th>Date</th>
-                      <th>Invoice</th>
-                      <th>Product (Cat)</th>
-                      <th>Cycle</th>
-                      <th className="text-right">Qty</th>
-                      <th className="text-right">Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {purchases.productRows.map((row: any, rIdx: number) => (
-                      <tr key={`${row.invoiceId}-${rIdx}`}>
-                        <td className="text-[11px]">{formatDateDMY(row.dateKey)}</td>
-                        <td className="text-[11px] font-mono">{row.invoiceNumber}</td>
-                        <td className="text-xs font-medium">{row.productName} <span className="text-[10px] text-slate-500">({row.category})</span></td>
-                        <td className="text-[11px] font-mono">{row.cultureCode || '—'}</td>
-                        <td className="text-right text-xs">{row.quantity} {row.unit}</td>
-                        <td className="text-right text-xs font-bold">{formatINR(Number(row.lineTotalPaise || 0) / 100)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
+        <div className="erp-card p-5">
+          <DateWisePurchaseHistoryView
+            data={purchases}
+            loading={pLoading}
+            cultures={cultures}
+            filters={{
+              from: pFrom,
+              to: pTo,
+              cultureId: pCultureId,
+              category: pCategory,
+              paymentMode: pPaymentMode,
+              q: pSearch,
+              sortOrder: pSortOrder,
+            }}
+            onFiltersChange={(next) => {
+              setPFrom(next.from);
+              setPTo(next.to);
+              setPCultureId(next.cultureId);
+              setPCategory(next.category);
+              setPPaymentMode(next.paymentMode);
+              setPSearch(next.q);
+              setPSortOrder(next.sortOrder);
+            }}
+            onApply={() => void refreshPurchases()}
+            onPrint={() => void openPrintStatement()}
+            onDownloadPdf={() => void downloadPurchasesPdf()}
+            downloadingPdf={pPdfLoading}
+          />
         </div>
       )}
 
@@ -1141,6 +1095,23 @@ export const ErpFarmerDetailPage: React.FC = () => {
                   )}
                 </div>
               </div>
+
+              {id && (
+                <FarmerCashAdvanceSection
+                  farmerId={id}
+                  farmerName={farmer?.name}
+                  cultures={cultures}
+                  onChanged={loadProfile}
+                />
+              )}
+
+              {id && (
+                <SaleReturnWorkflowSection
+                  farmerId={id}
+                  compactTitle="Farmer Product Returns & Pending Approvals"
+                  onChanged={loadProfile}
+                />
+              )}
 
               <div className="erp-card overflow-hidden">
                 <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
