@@ -109,7 +109,10 @@ export const ErpFarmerDetailPage: React.FC = () => {
   const [cheqForm, setCheqForm] = useState({ chequeNumber: '', bankName: '', accountLast4: '', amount: '', notes: '' });
 
   const [agrOpen, setAgrOpen] = useState(false);
-  const [agrForm, setAgrForm] = useState({ documentType: 'credit_agreement', documentNumber: '', title: '', validUntil: '', notes: '', verifyImmediately: true });
+  const emptyAgreement = { documentType: 'credit_agreement', documentNumber: '', title: '', signedAt: '', validUntil: '', cultureId: '', notes: '', verifyImmediately: false };
+  const [agrForm, setAgrForm] = useState(emptyAgreement);
+  const [agrPdf, setAgrPdf] = useState<File | null>(null);
+  const [agrError, setAgrError] = useState<string | null>(null);
 
   const [startCultureOpen, setStartCultureOpen] = useState(false);
   const [cultureKey, setCultureKey] = useState('');
@@ -123,6 +126,7 @@ export const ErpFarmerDetailPage: React.FC = () => {
     alternatePhone: '',
     whatsappNumber: '',
     whatsappOptIn: false,
+    whatsappLifecycleOptIn: false,
     village: '',
     district: '',
     address: '',
@@ -273,20 +277,55 @@ export const ErpFarmerDetailPage: React.FC = () => {
     }
   };
 
+  const openAgreement = () => {
+    setAgrForm({ ...emptyAgreement, cultureId: cultures.filter(c => c.status === 'active').length === 1 ? String(cultures.find(c => c.status === 'active')._id) : '' });
+    setAgrPdf(null);
+    setAgrError(null);
+    setAgrOpen(true);
+  };
+  const handleDownloadAgreement = async (agreementId: string) => {
+    if (!id) return;
+    try {
+      const blob = await shopErpApi.getFarmerAgreementPdf(id, agreementId);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'signed-agreement.pdf';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) { setError(formatErpError(err)); }
+  };
   const handleAddAgreement = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!id || saving) return;
+    setAgrError(null);
     setSaving(true);
     try {
+      let signedPdf: string | undefined;
+      if (agrPdf) {
+        if (agrPdf.type !== 'application/pdf' || agrPdf.size > 2 * 1024 * 1024) throw new Error('Choose a PDF file up to 2 MB.');
+        if (agrForm.documentType !== 'credit_agreement' || !agrForm.documentNumber.trim() || !agrForm.signedAt || !agrForm.verifyImmediately) throw new Error('Enter the signed agreement reference and date, and verify the signed original.');
+        if (cultures.filter(c => c.status === 'active').length > 1 && !agrForm.cultureId) throw new Error('Select the active culture for this agreement.');
+        signedPdf = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(new Error('Could not read the signed PDF.'));
+          reader.readAsDataURL(agrPdf);
+        });
+      }
       await shopErpApi.addFarmerAgreement(id, {
         ...agrForm,
+        signedAt: agrForm.signedAt || undefined,
         validUntil: agrForm.validUntil || undefined,
+        cultureId: agrForm.cultureId || undefined,
+        signedPdf,
       });
       setAgrOpen(false);
-      setSuccess('Agreement reference added.');
+      setAgrPdf(null);
+      setSuccess(signedPdf ? 'Verified signed agreement saved. Check WhatsApp Management for notification status.' : 'Agreement reference added.');
       await loadProfile();
     } catch (err) {
-      setError(formatErpError(err));
+      setAgrError(formatErpError(err));
     } finally {
       setSaving(false);
     }
@@ -330,6 +369,7 @@ export const ErpFarmerDetailPage: React.FC = () => {
       alternatePhone: farmer.alternatePhone || '',
       whatsappNumber: farmer.whatsappNumber || farmer.phoneNumber || '',
       whatsappOptIn: Boolean(farmer.whatsappOptIn),
+      whatsappLifecycleOptIn: farmer.whatsappLifecycleOptIn === true,
       village: farmer.village || '',
       district: farmer.district || '',
       address: farmer.address || '',
@@ -352,6 +392,7 @@ export const ErpFarmerDetailPage: React.FC = () => {
         alternatePhone: editProfileForm.alternatePhone.trim(),
         whatsappNumber: editProfileForm.whatsappNumber.trim(),
         whatsappOptIn: Boolean(editProfileForm.whatsappOptIn),
+        whatsappLifecycleOptIn: editProfileForm.whatsappLifecycleOptIn,
         village: editProfileForm.village.trim(),
         district: editProfileForm.district.trim(),
         address: editProfileForm.address.trim(),
@@ -1198,8 +1239,8 @@ export const ErpFarmerDetailPage: React.FC = () => {
                   <FileCheck2 size={14} className="text-blue-700" /> Agreement &amp; KYC References ({agreements.length})
                 </h3>
                 {canEditFarmer && (
-                  <button type="button" onClick={() => setAgrOpen(true)} className="erp-btn-secondary text-xs py-1 px-2">
-                    <Plus size={12} /> Add Agreement Ref
+                  <button type="button" onClick={openAgreement} className="erp-btn-secondary text-xs py-1 px-2">
+                    <Plus size={12} /> Add Agreement
                   </button>
                 )}
               </div>
@@ -1211,7 +1252,9 @@ export const ErpFarmerDetailPage: React.FC = () => {
                     <div key={a._id || idx} className="p-2.5 rounded border border-slate-200 text-xs flex justify-between items-center">
                       <div>
                         <p className="font-bold">{a.title || a.documentType} ({a.documentNumber || '—'})</p>
-                        <p className="text-slate-500">Valid until: {formatDateDMY(a.validUntil)}</p>
+                        <p className="text-slate-500">Signed: {formatDateDMY(a.signedAt)} · Valid until: {formatDateDMY(a.validUntil)}</p>
+                        {a.cultureId && <p className="text-slate-500">Culture: {cultures.find(c => String(c._id) === String(a.cultureId))?.cultureId || 'Linked culture'}</p>}
+                        {a.hasSignedPdf && (canEditFarmer || canCreditManage) && <button type="button" className="erp-btn-secondary text-xs mt-2" onClick={() => void handleDownloadAgreement(String(a._id))}>Download signed PDF</button>}
                       </div>
                       <ErpStatusBadge status={a.status} />
                     </div>
@@ -1416,12 +1459,12 @@ export const ErpFarmerDetailPage: React.FC = () => {
       </ErpModal>
 
       {/* Agreement Modal */}
-      <ErpModal open={agrOpen} onClose={() => setAgrOpen(false)} title="Attach Agreement Reference" size="md">
+      <ErpModal open={agrOpen} onClose={() => setAgrOpen(false)} title="Attach Agreement" size="md">
         <form onSubmit={handleAddAgreement} className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="text-xs font-bold text-slate-700">Document Type</label>
-              <select value={agrForm.documentType} onChange={(e) => setAgrForm({ ...agrForm, documentType: e.target.value })} className="erp-input mt-1">
+              <select value={agrForm.documentType} onChange={(e) => { setAgrPdf(null); setAgrForm({ ...agrForm, documentType: e.target.value }); }} className="erp-input mt-1">
                 <option value="credit_agreement">Credit Agreement</option>
                 <option value="kyc_aadhaar">KYC Document</option>
                 <option value="promissory_note">Promissory Note</option>
@@ -1441,13 +1484,31 @@ export const ErpFarmerDetailPage: React.FC = () => {
               <input type="date" value={agrForm.validUntil} onChange={(e) => setAgrForm({ ...agrForm, validUntil: e.target.value })} className="erp-input mt-1" />
             </div>
           </div>
+          {agrForm.documentType === 'credit_agreement' && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div><label className="text-xs font-bold text-slate-700">Signed date</label>
+                  <input type="date" value={agrForm.signedAt} onChange={e => setAgrForm({ ...agrForm, signedAt: e.target.value })} className="erp-input mt-1" /></div>
+                <div><label className="text-xs font-bold text-slate-700">Culture</label>
+                  <select value={agrForm.cultureId} onChange={e => setAgrForm({ ...agrForm, cultureId: e.target.value })} className="erp-input mt-1">
+                    <option value="">{activeCultures.length ? 'Select culture' : 'Next culture'}</option>
+                    {activeCultures.map(c => <option key={c._id} value={c._id}>{c.cultureId}</option>)}
+                  </select></div>
+              </div>
+              <label className="block text-xs font-bold text-slate-700">Signed agreement PDF (up to 2 MB)
+                <input type="file" accept="application/pdf,.pdf" className="erp-input mt-1" onChange={e => setAgrPdf(e.target.files?.[0] || null)} />
+              </label>
+              <p className="text-xs text-slate-500">Upload the actual signed document. With WhatsApp automation enabled, a verified document linked to an active culture is sent to the opted-in farmer and configured shop number. A reference alone does not send a document.</p>
+            </div>
+          )}
+          {agrError && <ErpErrorBanner message={agrError} />}
           <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
             <input type="checkbox" checked={agrForm.verifyImmediately} onChange={(e) => setAgrForm({ ...agrForm, verifyImmediately: e.target.checked })} />
-            Mark Verified Immediately
+            I have checked the original document — mark verified
           </label>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setAgrOpen(false)} className="erp-btn-secondary">Cancel</button>
-            <button type="submit" disabled={saving} className="erp-btn-primary">Attach Reference</button>
+            <button type="submit" disabled={saving} className="erp-btn-primary">Save Agreement</button>
           </div>
         </form>
       </ErpModal>
@@ -1468,7 +1529,7 @@ export const ErpFarmerDetailPage: React.FC = () => {
             </div>
             <div>
               <label className="font-bold text-slate-700">Primary Mobile Number *</label>
-              <input required value={editProfileForm.phoneNumber} onChange={(e) => setEditProfileForm({ ...editProfileForm, phoneNumber: e.target.value })} className="erp-input mt-1 font-mono" />
+              <input required value={editProfileForm.phoneNumber} onChange={(e) => setEditProfileForm({ ...editProfileForm, phoneNumber: e.target.value, whatsappLifecycleOptIn: false })} className="erp-input mt-1 font-mono" />
             </div>
             <div>
               <label className="font-bold text-slate-700">Alternate Mobile Number</label>
@@ -1476,7 +1537,7 @@ export const ErpFarmerDetailPage: React.FC = () => {
             </div>
             <div>
               <label className="font-bold text-slate-700">WhatsApp Mobile Number</label>
-              <input value={editProfileForm.whatsappNumber} onChange={(e) => setEditProfileForm({ ...editProfileForm, whatsappNumber: e.target.value })} className="erp-input mt-1 font-mono" />
+              <input value={editProfileForm.whatsappNumber} onChange={(e) => setEditProfileForm({ ...editProfileForm, whatsappNumber: e.target.value, whatsappLifecycleOptIn: false })} className="erp-input mt-1 font-mono" />
             </div>
             <div>
               <label className="font-bold text-slate-700">Village</label>
@@ -1493,7 +1554,11 @@ export const ErpFarmerDetailPage: React.FC = () => {
             <div className="sm:col-span-2">
               <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
                 <input type="checkbox" checked={editProfileForm.whatsappOptIn} onChange={(e) => setEditProfileForm({ ...editProfileForm, whatsappOptIn: e.target.checked })} />
-                WhatsApp Consent Opt-In (Future invoices &amp; reminders)
+                WhatsApp invoices &amp; reminders consent
+              </label>
+              <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer mt-2">
+                <input type="checkbox" checked={editProfileForm.whatsappLifecycleOptIn} onChange={e => setEditProfileForm({ ...editProfileForm, whatsappLifecycleOptIn: e.target.checked })} />
+                Customer agrees to WhatsApp account and signed culture agreement updates
               </label>
             </div>
             <div className="sm:col-span-2">

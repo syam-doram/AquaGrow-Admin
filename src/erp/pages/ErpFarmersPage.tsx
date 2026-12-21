@@ -48,7 +48,7 @@ export const ErpFarmersPage: React.FC = () => {
     phoneNumber: '',
     alternatePhone: '',
     whatsappNumber: '',
-    whatsappOptIn: true,
+    whatsappOptIn: false,
     village: '',
     district: '',
     address: '',
@@ -65,6 +65,7 @@ export const ErpFarmersPage: React.FC = () => {
     alternatePhone: '',
     whatsappNumber: '',
     whatsappOptIn: false,
+    whatsappLifecycleOptIn: false,
     village: '',
     district: '',
     address: '',
@@ -110,6 +111,7 @@ export const ErpFarmersPage: React.FC = () => {
       const created = await shopErpApi.createShopFarmer(
         {
           ...form,
+          whatsappLifecycleOptIn: form.whatsappOptIn,
           whatsappNumber: form.whatsappNumber.trim() || undefined,
           alternatePhone: form.alternatePhone.trim() || undefined,
           creditDueDays: Number(form.creditDueDays || 30),
@@ -123,7 +125,7 @@ export const ErpFarmersPage: React.FC = () => {
         phoneNumber: '',
         alternatePhone: '',
         whatsappNumber: '',
-        whatsappOptIn: true,
+        whatsappOptIn: false,
         village: '',
         district: '',
         address: '',
@@ -147,6 +149,7 @@ export const ErpFarmersPage: React.FC = () => {
       alternatePhone: f.alternatePhone || '',
       whatsappNumber: f.whatsappNumber || f.phoneNumber || '',
       whatsappOptIn: Boolean(f.whatsappOptIn),
+      whatsappLifecycleOptIn: f.whatsappLifecycleOptIn === true,
       village: f.village || '',
       district: f.district || '',
       address: f.address || '',
@@ -169,6 +172,7 @@ export const ErpFarmersPage: React.FC = () => {
         alternatePhone: editForm.alternatePhone.trim(),
         whatsappNumber: editForm.whatsappNumber.trim(),
         whatsappOptIn: Boolean(editForm.whatsappOptIn),
+        whatsappLifecycleOptIn: editForm.whatsappLifecycleOptIn,
         village: editForm.village.trim(),
         district: editForm.district.trim(),
         address: editForm.address.trim(),
@@ -405,7 +409,7 @@ export const ErpFarmersPage: React.FC = () => {
             </div>
             <div>
               <label className="text-xs font-bold text-slate-700">Primary Mobile Number *</label>
-              <input required value={form.phoneNumber} onChange={(e) => setForm({ ...form, phoneNumber: e.target.value })} className="erp-input mt-1" />
+              <input required value={form.phoneNumber} onChange={(e) => setForm({ ...form, phoneNumber: e.target.value, whatsappOptIn: false })} className="erp-input mt-1" />
             </div>
             <div>
               <label className="text-xs font-bold text-slate-700">Alternate Mobile Number</label>
@@ -413,7 +417,7 @@ export const ErpFarmersPage: React.FC = () => {
             </div>
             <div>
               <label className="text-xs font-bold text-slate-700">WhatsApp Mobile Number</label>
-              <input value={form.whatsappNumber} onChange={(e) => setForm({ ...form, whatsappNumber: e.target.value })} placeholder="Defaults to Primary Mobile" className="erp-input mt-1" />
+              <input value={form.whatsappNumber} onChange={(e) => setForm({ ...form, whatsappNumber: e.target.value, whatsappOptIn: false })} placeholder="Defaults to Primary Mobile" className="erp-input mt-1" />
             </div>
             <div>
               <label className="text-xs font-bold text-slate-700">Credit Due Days</label>
@@ -430,7 +434,7 @@ export const ErpFarmersPage: React.FC = () => {
             <div className="flex items-end pb-2">
               <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
                 <input type="checkbox" checked={form.whatsappOptIn} onChange={(e) => setForm({ ...form, whatsappOptIn: e.target.checked })} />
-                WhatsApp Consent Opt-In
+                Customer agrees to WhatsApp account, culture agreement, invoice &amp; service updates
               </label>
             </div>
           </div>
@@ -460,7 +464,7 @@ export const ErpFarmersPage: React.FC = () => {
             </div>
             <div>
               <label className="font-bold text-slate-700">Primary Mobile Number *</label>
-              <input required value={editForm.phoneNumber} onChange={(e) => setEditForm({ ...editForm, phoneNumber: e.target.value })} className="erp-input mt-1 font-mono" />
+              <input required value={editForm.phoneNumber} onChange={(e) => setEditForm({ ...editForm, phoneNumber: e.target.value, whatsappLifecycleOptIn: false })} className="erp-input mt-1 font-mono" />
             </div>
             <div>
               <label className="font-bold text-slate-700">Alternate Mobile Number</label>
@@ -468,7 +472,7 @@ export const ErpFarmersPage: React.FC = () => {
             </div>
             <div>
               <label className="font-bold text-slate-700">WhatsApp Mobile Number</label>
-              <input value={editForm.whatsappNumber} onChange={(e) => setEditForm({ ...editForm, whatsappNumber: e.target.value })} className="erp-input mt-1 font-mono" />
+              <input value={editForm.whatsappNumber} onChange={(e) => setEditForm({ ...editForm, whatsappNumber: e.target.value, whatsappLifecycleOptIn: false })} className="erp-input mt-1 font-mono" />
             </div>
             <div>
               <label className="font-bold text-slate-700">Village</label>
@@ -486,6 +490,10 @@ export const ErpFarmersPage: React.FC = () => {
               <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
                 <input type="checkbox" checked={editForm.whatsappOptIn} onChange={(e) => setEditForm({ ...editForm, whatsappOptIn: e.target.checked })} />
                 WhatsApp Invoices &amp; Reminders Consent Enabled
+              </label>
+              <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer mt-2">
+                <input type="checkbox" checked={editForm.whatsappLifecycleOptIn} onChange={e => setEditForm({ ...editForm, whatsappLifecycleOptIn: e.target.checked })} />
+                Customer agrees to WhatsApp account and signed culture agreement updates
               </label>
             </div>
             <div className="sm:col-span-2">

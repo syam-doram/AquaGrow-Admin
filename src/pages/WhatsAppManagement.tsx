@@ -672,6 +672,10 @@ const MessagesTab = () => {
     e.stopPropagation();
     setActionError('');
     const isAmbiguous = Boolean(msg.ambiguousFailure || msg.status === 'ambiguous_review_required' || msg.canRetrySafely === false);
+    if (isAmbiguous && (msg.messageType === 'account_welcome' || msg.messageType === 'culture_agreement')) {
+      setActionError('Delivery is uncertain. Check Meta before any action; automatic resend is locked.');
+      return;
+    }
     if (isAmbiguous) {
       const confirmed = window.confirm(
         `Warning: The previous Meta API attempt for ${msg.invoiceNumber || msg.farmerName} had an ambiguous timeout or 5xx error.\n\nConfirm you have already verified delivery status in Meta / WhatsApp Business App before overriding and resending.`
@@ -793,7 +797,8 @@ const MessagesTab = () => {
           <div className="divide-y divide-white/5">
             {messages.map((msg, i) => {
               const isAmbiguous = Boolean(msg.ambiguousFailure || msg.status === 'ambiguous_review_required');
-              const canShowNormalRetry = msg.status === 'failed' && !isAmbiguous && msg.canRetrySafely !== false;
+              const isLifecycle = msg.messageType === 'account_welcome' || msg.messageType === 'culture_agreement';
+              const canShowNormalRetry = (msg.status === 'failed' || (isLifecycle && msg.status === 'queued')) && !isAmbiguous && msg.canRetrySafely !== false;
               const eventTime = msg.readAt || msg.deliveredAt || msg.sentAt || msg.failedAt || msg.createdAt;
               return (
                 <motion.div
@@ -804,6 +809,7 @@ const MessagesTab = () => {
                 >
                   <div>
                     <p className="text-sm font-semibold text-zinc-200">{msg.farmerName}</p>
+                    {isLifecycle && <p className="text-[10px] text-zinc-400">{msg.messageType === 'account_welcome' ? 'Account welcome' : `Culture agreement · ${msg.payload?.recipient === 'office' ? 'Shop copy' : 'Farmer copy'}${msg.payload?.cultureCode ? ' · ' + String(msg.payload.cultureCode) : ''}`}</p>}
                     {msg.invoiceNumber && (
                       <p className="text-[10px] text-zinc-500 font-mono flex items-center gap-1">
                         {msg.invoiceNumber}
@@ -826,7 +832,8 @@ const MessagesTab = () => {
                         {retryingId === msg._id ? <Spinner /> : <RotateCcw size={10} />} Retry
                       </button>
                     )}
-                    {isAmbiguous && (
+                    {isAmbiguous && isLifecycle && <span className="text-[10px] text-amber-400">Verify delivery; resend locked</span>}
+                    {isAmbiguous && !isLifecycle && (
                       <button
                         onClick={e => handleRetry(msg, e)}
                         disabled={retryingId === msg._id}

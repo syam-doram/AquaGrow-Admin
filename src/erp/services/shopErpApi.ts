@@ -335,6 +335,14 @@ export const shopErpApi = {
   getFarmerCheques: (id: string) => erpGet<any>(`/shop/farmers/${id}/cheques`),
   addFarmerCheque: (id: string, body: any) => erpMutate<any>(`/shop/farmers/${id}/cheques`, 'POST', body),
   getFarmerAgreements: (id: string) => erpGet<any>(`/shop/farmers/${id}/agreements`),
+  getFarmerAgreementPdf: async (farmerId: string, agreementId: string): Promise<Blob> => {
+    const token = getAdminToken();
+    const res = await fetch(buildApiUrl(`/shop/farmers/${farmerId}/agreements/${agreementId}/pdf`, BASE_URL), {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new ApiError(res.status, 'Unable to download signed agreement.');
+    return res.blob();
+  },
   addFarmerAgreement: (id: string, body: any) => erpMutate<any>(`/shop/farmers/${id}/agreements`, 'POST', body),
   getFarmerPurchases: (id: string, cultureId?: string) => erpGet<any>(`/shop/farmers/${id}/purchases${buildQs({ cultureId })}`),
   getFarmerHarvests: (id: string) => erpGet<any>(`/shop/farmers/${id}/harvests`),
