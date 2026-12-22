@@ -233,6 +233,7 @@ export const shopErpApi = {
     erpGet<any>(`/products${buildQs(params)}`, REFERENCE_GET_CACHE_TTL_MS),
   getProductAdminReview: () => erpGet<any>('/products/admin-review'),
   getProduct: (id: string) => erpGet<any>(`/products/${id}`),
+  updateBatchSellingPrice: (id: string, body: any) => erpMutate<any>(`/shop/inventory/batches/${id}/selling-price`, "PUT", body),
   getProductBatches: (id: string) => erpGet<any[]>(`/products/${id}/batches`),
   getProductMovements: (id: string) => erpGet<any[]>(`/products/${id}/movements`),
   getProductDosageSheet: (id: string) => erpGet<any>(`/products/${id}/dosage-sheet`, REFERENCE_GET_CACHE_TTL_MS),

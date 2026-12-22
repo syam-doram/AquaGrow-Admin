@@ -48,7 +48,7 @@ export const ErpReturnsConsignmentPage: React.FC = () => {
   const [saleRetKey, setSaleRetKey] = useState(() => generateIdempotencyKey('sret'));
   const [selectedInvoiceId, setSelectedInvoiceId] = useState('');
   const [selectedInvoiceDoc, setSelectedInvoiceDoc] = useState<any>(null);
-  const [returnItemLines, setReturnItemLines] = useState<Array<{ productId: string; productName: string; maxQty: number; qty: string; condition: 'resalable' | 'damaged' | 'expired' }>>([]);
+  const [returnItemLines, setReturnItemLines] = useState<Array<{ productId: string; saleLineId?: string; productName: string; maxQty: number; qty: string; condition: 'resalable' | 'damaged' | 'expired' }>>([]);
   const [refundMethod, setRefundMethod] = useState<'Credit Adjustment' | 'Cash' | 'UPI' | 'Bank'>('Credit Adjustment');
   const [saleRetReason, setSaleRetReason] = useState('');
 
@@ -125,8 +125,8 @@ export const ErpReturnsConsignmentPage: React.FC = () => {
       if (full.customerType === 'walk_in') setRefundMethod('Cash');
       setReturnItemLines(
         (full.items || []).map((it: any) => ({
-          productId: String(it.productId?._id || it.productId),
-          productName: it.productName || it.productId?.name || 'Product',
+          productId: String(it.productId?._id || it.productId), saleLineId: it.saleLineId,
+          productName: (it.productName || it.productId?.name || "Product") + (it.batchNumber ? " — Batch " + it.batchNumber : ""),
           maxQty: Number(it.quantity || 0),
           qty: '0',
           condition: 'resalable',
@@ -148,7 +148,7 @@ export const ErpReturnsConsignmentPage: React.FC = () => {
       const res = await shopErpApi.createSaleReturn(
         selectedInvoiceId,
         {
-          items: lines.map((l) => ({ productId: l.productId, quantity: Number(l.qty), condition: l.condition })),
+          items: lines.map((l) => ({ productId: l.productId, saleLineId: l.saleLineId, quantity: Number(l.qty), condition: l.condition })),
           refundMethod,
           reason: saleRetReason.trim() || 'Customer return',
         },
@@ -531,7 +531,7 @@ export const ErpReturnsConsignmentPage: React.FC = () => {
                 </thead>
                 <tbody>
                   {returnItemLines.map((line, idx) => (
-                    <tr key={line.productId}>
+                    <tr key={line.saleLineId || line.productId + "-" + idx}>
                       <td className="font-semibold">{line.productName}</td>
                       <td>{line.maxQty}</td>
                       <td>

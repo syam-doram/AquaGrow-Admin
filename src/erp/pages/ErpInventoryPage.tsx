@@ -138,6 +138,7 @@ export const ErpInventoryPage: React.FC = () => {
     expiryDate: '',
     mrp: '',
     purchaseRate: '',
+    gstPercent: '', purchaseDiscountPercent: '', taxBasis: 'inclusive',
     notes: '',
   });
 
@@ -531,6 +532,9 @@ export const ErpInventoryPage: React.FC = () => {
           expiryDate: osForm.expiryDate || undefined,
           mrp: osForm.mrp ? Number(osForm.mrp) : undefined,
           purchaseRate: isFinancial && osForm.purchaseRate ? Number(osForm.purchaseRate) : undefined,
+          gstPercent: isFinancial && osForm.gstPercent !== "" ? Number(osForm.gstPercent) : undefined,
+          purchaseDiscountPercent: isFinancial && osForm.purchaseDiscountPercent !== "" ? Number(osForm.purchaseDiscountPercent) : undefined,
+          taxBasis: osForm.taxBasis,
           notes: osForm.notes || undefined,
         },
         openKey
@@ -538,7 +542,7 @@ export const ErpInventoryPage: React.FC = () => {
       setOpenConfirm(false);
       setOpenModal(false);
       setSuccess(`Opening stock batch ${osForm.batchNumber} recorded.`);
-      setOsForm({ productId: '', batchNumber: '', quantity: '', unit: '', ownershipType: 'owned', manufactureDate: '', expiryDate: '', mrp: '', purchaseRate: '', notes: '' });
+      setOsForm({ productId: '', batchNumber: '', quantity: '', unit: '', ownershipType: 'owned', manufactureDate: '', expiryDate: '', mrp: '', purchaseRate: '', gstPercent: '', purchaseDiscountPercent: '', taxBasis: 'inclusive', notes: '' });
       await loadAll();
     } catch (err) {
       setError(formatErpError(err));
@@ -1982,13 +1986,23 @@ export const ErpInventoryPage: React.FC = () => {
               </select>
             </div>
             <div>
+              <label className="text-xs font-bold text-slate-700">Manufacture Date</label>
+              <input type="date" value={osForm.manufactureDate} onChange={e=>setOsForm({...osForm,manufactureDate:e.target.value})} className="erp-input mt-1"/>
+            </div>
+            <div>
+              <label className="text-xs font-bold text-slate-700">Printed Batch MRP / Package (₹) *</label>
+              <input type="number" min="0.01" step="0.01" value={osForm.mrp} onChange={e=>setOsForm({...osForm,mrp:e.target.value})} className="erp-input mt-1"/>
+            </div>
+            <div>
               <label className="text-xs font-bold text-slate-700">Expiry Date</label>
               <input type="date" value={osForm.expiryDate} onChange={(e) => setOsForm({ ...osForm, expiryDate: e.target.value })} className="erp-input mt-1" />
             </div>
             {isFinancial && (
               <div>
-                <label className="text-xs font-bold text-blue-900">Purchase Rate per Package / Selected Unit (₹)</label>
-                <input type="number" min="0" step="0.01" value={osForm.purchaseRate} onChange={(e) => setOsForm({ ...osForm, purchaseRate: e.target.value })} className="erp-input mt-1" />
+                <label className="text-xs font-bold text-blue-900">Purchase Rate per Package (₹)</label>
+                <input type="number" min="0" step="0.01" value={osForm.purchaseRate} onChange={(e) => setOsForm({ ...osForm, purchaseRate: e.target.value })} className="erp-input mt-1" /><label className="block mt-2 text-xs font-bold">Purchase GST %</label><input type="number" min="0" max="28" step="0.01" value={osForm.gstPercent} onChange={e=>setOsForm({...osForm,gstPercent:e.target.value})} className="erp-input"/>
+                <label className="block mt-2 text-xs font-bold">Purchase tax basis</label><select className="erp-input" value={osForm.taxBasis} onChange={e=>setOsForm({...osForm,taxBasis:e.target.value})}><option value="inclusive">GST inclusive</option><option value="exclusive">GST exclusive</option></select>
+                <label className="block mt-2 text-xs font-bold">Purchase Discount % (as received)</label><input type="number" min="0" max="100" step="0.01" value={osForm.purchaseDiscountPercent} onChange={e=>setOsForm({...osForm,purchaseDiscountPercent:e.target.value})} className="erp-input"/>
               </div>
             )}
           </div>
@@ -1998,7 +2012,7 @@ export const ErpInventoryPage: React.FC = () => {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setOpenModal(false)} className="erp-btn-secondary">Cancel</button>
-            <button type="button" disabled={!osForm.productId || !osForm.batchNumber || Number(osForm.quantity) <= 0} onClick={() => setOpenConfirm(true)} className="erp-btn-primary">
+            <button type="button" disabled={!osForm.productId || !osForm.batchNumber || Number(osForm.quantity) <= 0 || !(Number(osForm.mrp)>0)} onClick={() => setOpenConfirm(true)} className="erp-btn-primary">
               Review Opening Stock
             </button>
           </div>

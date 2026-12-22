@@ -120,11 +120,11 @@ export const SaleReturnWorkflowSection: React.FC<SaleReturnWorkflowSectionProps>
     if (!selectedInvoice || saving) return;
     const items = (selectedInvoice.items || [])
       .map((it: any) => {
-        const d = lineDrafts[String(it.productId)];
+        const d = lineDrafts[String(it.saleLineId || it.productId)];
         const qty = Number(d?.qty || 0);
         if (!Number.isFinite(qty) || qty <= 0) return null;
         return {
-          productId: it.productId,
+          productId: it.productId, saleLineId: it.saleLineId,
           quantity: qty,
           conditionGrade: d?.grade || 'SEALED_SALEABLE',
         };
@@ -162,7 +162,7 @@ export const SaleReturnWorkflowSection: React.FC<SaleReturnWorkflowSectionProps>
   const openInspectModal = (ret: any) => {
     const map: Record<string, string> = {};
     for (const it of ret.items || []) {
-      map[String(it.productId)] = it.conditionGrade || 'SEALED_SALEABLE';
+      map[String(it.saleLineId || it.productId)] = it.conditionGrade || 'SEALED_SALEABLE';
     }
     setInspectGrades(map);
     setInspectRefundMethod(ret.refundMethod || 'Credit Adjustment');
@@ -178,8 +178,8 @@ export const SaleReturnWorkflowSection: React.FC<SaleReturnWorkflowSectionProps>
     setError(null);
     try {
       const inspectedItems = (inspectTarget.items || []).map((it: any) => ({
-        productId: String(it.productId),
-        conditionGrade: inspectGrades[String(it.productId)] || it.conditionGrade || 'SEALED_SALEABLE',
+        productId: String(it.productId), saleLineId: it.saleLineId,
+        conditionGrade: inspectGrades[String(it.saleLineId || it.productId)] || it.conditionGrade || 'SEALED_SALEABLE',
       }));
       await shopErpApi.approveSaleReturn(inspectTarget._id, {
         inspectedItems,
@@ -438,7 +438,7 @@ export const SaleReturnWorkflowSection: React.FC<SaleReturnWorkflowSectionProps>
                   </thead>
                   <tbody>
                     {(selectedInvoice.items || []).map((it: any) => {
-                      const pid = String(it.productId);
+                      const pid = String(it.saleLineId || it.productId);
                       const cur = lineDrafts[pid] || { qty: '', grade: 'SEALED_SALEABLE' };
                       const rem = Number(it.remainingReturnableQuantity || 0);
                       return (
@@ -527,7 +527,7 @@ export const SaleReturnWorkflowSection: React.FC<SaleReturnWorkflowSectionProps>
                 <thead><tr><th>Product</th><th className="text-right">Qty</th><th>Verified Physical Condition &amp; Stock Action *</th></tr></thead>
                 <tbody>
                   {(inspectTarget.items || []).map((it: any) => {
-                    const pid = String(it.productId);
+                    const pid = String(it.saleLineId || it.productId);
                     return (
                       <tr key={pid}>
                         <td><strong>{it.productName}</strong> {it.batchNumber ? `(${it.batchNumber})` : ''}</td>

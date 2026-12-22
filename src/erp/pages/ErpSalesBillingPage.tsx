@@ -222,8 +222,7 @@ export const ErpSalesBillingPage: React.FC = () => {
           ? { mode: saleForm.overallDiscountMode, value: overallVal }
           : undefined;
 
-      const created = await shopErpApi.createSale(
-        {
+      const payload: any = {
           customerType: saleForm.customerType,
           billingMode: resolvedBillingMode,
           farmerId: saleForm.customerType === 'shop_farmer' ? saleForm.farmerId : undefined,
@@ -240,9 +239,11 @@ export const ErpSalesBillingPage: React.FC = () => {
           overallDiscount,
           discountReason: saleForm.discountReason.trim() || undefined,
           payment: paymentPayload,
-        },
-        saleKey
-      );
+        };
+      const preview = await shopErpApi.previewSale(payload);
+      const confirmText = preview.lines.map((l:any)=>`${l.productName} | Batch ${l.batchNumber || '—'} | ${l.quantity} ${l.unit} | rate ₹${(l.finalUnitPricePaise/100).toFixed(2)} | ₹${(l.totalPaise/100).toFixed(2)}`).join('\n');
+      if (!window.confirm(`Confirm actual batch prices (GST included in total)\n${confirmText}\nTotal ₹${(preview.totalAmountPaise/100).toFixed(2)}`)) return;
+      const created = await shopErpApi.createSale({ ...payload, expectedPricingFingerprint: preview.draftFingerprint }, saleKey);
       setCreateOpen(false);
       setSuccess(`Invoice ${created.invoiceNumber || created._id} posted cleanly via FEFO stock allocation.`);
       await loadAll();

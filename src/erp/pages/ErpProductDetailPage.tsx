@@ -20,6 +20,15 @@ export const ErpProductDetailPage: React.FC = () => {
   const { user } = useAuth();
   const isFinancial = isFinancialRole(user?.role, user?.backendRole);
 
+  const [priceEditor, setPriceEditor] = useState<any>(null);
+  const [priceHistory, setPriceHistory] = useState<any[]>([]);
+  const [priceSaving, setPriceSaving] = useState(false);
+  const openPriceEditor = async (b: any) => {
+    setPriceEditor({ batch: b, cash: b.cashSellingRatePaise != null ? String(b.cashSellingRatePaise / 100) : '', credit: b.creditSellingRatePaise != null ? String(b.creditSellingRatePaise / 100) : '', reason: '', confirmBelowCost: false, error: '' });
+    setPriceHistory([]);
+    try { const history = await shopErpApi.getInventoryBatchHistory(b._id); setPriceHistory((history.logs || []).filter((l:any)=>l.action==='BATCH_SELLING_PRICE_UPDATE')); }
+    catch { /* history is supplementary; pricing still requires version check */ }
+  };
   const [product, setProduct] = useState<any>(null);
   const [batches, setBatches] = useState<any[]>([]);
   const [movements, setMovements] = useState<any[]>([]);
@@ -52,6 +61,15 @@ export const ErpProductDetailPage: React.FC = () => {
     load();
   }, [load]);
 
+  const saveBatchPrice = async (e: React.FormEvent) => {
+    e.preventDefault(); if (!priceEditor || priceSaving) return;
+    setPriceSaving(true);
+    try {
+      await shopErpApi.updateBatchSellingPrice(priceEditor.batch._id, { cashRate: Number(priceEditor.cash), creditRate: Number(priceEditor.credit), reason: priceEditor.reason, confirmBelowCost: priceEditor.confirmBelowCost, expectedVersion: priceEditor.batch.salePrice?.version || null });
+      setPriceEditor(null); await load();
+    } catch (err) { setPriceEditor((prev:any)=>({...prev,error:formatErpError(err)})); }
+    finally { setPriceSaving(false); }
+  };
   const openDosage = async () => {
     if (!id) return;
     try {
@@ -190,12 +208,12 @@ export const ErpProductDetailPage: React.FC = () => {
                   <th>Available / Total</th>
                   <th>Expiry Date</th>
                   {isFinancial && <th className="text-right">Landed Cost</th>}
-                  <th>Status</th>
+                  <th>MRP / Cash / Credit (per package)</th><th>Status</th>
                 </tr>
               </thead>
               <tbody>
                 {batches.length === 0 ? (
-                  <tr><td colSpan={isFinancial ? 6 : 5} className="text-center text-slate-500 py-4">No batches received yet.</td></tr>
+                  <tr><td colSpan={isFinancial ? 7 : 6} className="text-center text-slate-500 py-4">No batches received yet.</td></tr>
                 ) : (
                   batches.map((b) => (
                     <tr key={b._id}>
@@ -222,6 +240,15 @@ export const ErpProductDetailPage: React.FC = () => {
                           )}
                         </td>
                       )}
+                      <td>
+                        <div>MRP: {formatINRFromPair(b.sellingMrpPaise ?? b.mrpPaise)}</div>
+                        <div>Cash: {formatINRFromPair(b.cashSellingRatePaise)} {b.cashSellingDiscountPercent != null ? '('+b.cashSellingDiscountPercent+'% off)' : ''}</div>
+                        <div>Credit: {formatINRFromPair(b.creditSellingRatePaise)} {b.creditSellingDiscountPercent != null ? '('+b.creditSellingDiscountPercent+'% off)' : ''}</div>
+                        <div>Sales GST: {b.saleGstRate ?? 'Unverified'}%</div>
+                        {isFinancial && <div className="text-xs text-slate-500">Receipt GST: {b.gstPercent ?? '—'}% | Purchase disc: {b.purchaseDiscountPercent ?? '—'}%</div>}
+                        <div className="text-xs">{b.pricingStatus === 'approved' ? 'Approved' : 'Review required'}</div>
+                        {isFinancial && <button type="button" className="erp-btn-secondary mt-2" onClick={()=>openPriceEditor(b)}>Approve / Change rates</button>}
+                      </td>
                       <td><ErpStatusBadge status={b.status} /></td>
                     </tr>
                   ))
@@ -283,6 +310,23 @@ export const ErpProductDetailPage: React.FC = () => {
           </ErpPrintLetterhead>
         )}
       </ErpModal>
+    {priceEditor && <ErpModal open={true} title={`Batch pricing — ${priceEditor.batch.batchNumber}`} onClose={()=>setPriceEditor(null)}>
+        <form onSubmit={saveBatchPrice} className="space-y-4">
+          <p className="text-sm text-slate-600">Prices include GST per package. This only affects future billing for this batch; posted invoices stay unchanged.</p>
+          <p className="font-semibold">Printed MRP: {formatINRFromPair(priceEditor.batch.mrpPaise ?? priceEditor.batch.sellingMrpPaise)}</p>
+          {priceEditor.error && <div className="text-red-600 text-sm">{priceEditor.error}</div>}
+          <div className="grid grid-cols-2 gap-3">
+            {['cash','credit'].map(key=><label key={key} className="text-sm capitalize">{key} selling rate (₹)
+              <input className="erp-input mt-1" required type="number" min="0.01" step="0.01" value={priceEditor[key]} onChange={e=>setPriceEditor({...priceEditor,[key]:e.target.value})}/>
+              <span className="text-xs text-slate-500">{priceEditor.batch.mrpPaise > 0 && priceEditor[key] ? ((1-Number(priceEditor[key])*100/priceEditor.batch.mrpPaise)*100).toFixed(2)+'% off MRP' : ''}</span></label>)}
+          </div>
+          <label className="block text-sm">Reason<input className="erp-input mt-1" required value={priceEditor.reason} onChange={e=>setPriceEditor({...priceEditor,reason:e.target.value})}/></label>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={priceEditor.confirmBelowCost} onChange={e=>setPriceEditor({...priceEditor,confirmBelowCost:e.target.checked})}/> Explicitly allow below-cost selling if applicable</label>
+          <button className="erp-btn-primary" disabled={priceSaving} type="submit">{priceSaving?'Saving…':'Approve batch prices'}</button>
+          <h4 className="font-semibold">Price change history</h4>
+          {priceHistory.length ? priceHistory.map(h=><div key={h._id} className="border rounded p-2 text-xs">{formatDateDMY(h.createdAt)} — {h.reason}<br/>Cash {formatINRFromPair(h.before?.cashSellingRatePaise)} → {formatINRFromPair(h.after?.cashSellingRatePaise)} | Credit {formatINRFromPair(h.before?.creditSellingRatePaise)} → {formatINRFromPair(h.after?.creditSellingRatePaise)}</div>) : <p className="text-sm text-slate-500">No recorded batch price revisions.</p>}
+        </form>
+      </ErpModal>}
     </div>
   );
 };
