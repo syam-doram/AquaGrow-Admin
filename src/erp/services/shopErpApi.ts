@@ -74,6 +74,23 @@ export async function erpGet<T>(path: string, ttlMs = DEFAULT_GET_CACHE_TTL_MS):
   return promise;
 }
 
+export const ERP_DATA_CHANGED_EVENT = 'aquagrow:erp-data-changed';
+
+export interface PendingBatchPriceApproval {
+  batchId: string;
+  batchNumber: string;
+  productId: string;
+  productName: string;
+  productCode: string;
+  company?: string;
+  mrpPaise: number | null;
+  availableQuantity: number;
+  baseStockUnit?: string;
+  receivedAt?: string | null;
+  reason: string;
+  reasonCode: string;
+}
+
 async function erpMutate<T>(
   path: string,
   method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
@@ -82,14 +99,18 @@ async function erpMutate<T>(
 ): Promise<T> {
   const key = idempotencyKey || (method === 'POST' ? generateIdempotencyKey('erp') : undefined);
   const payload = body && key && !body.idempotencyKey ? { ...body, idempotencyKey: key } : body;
+  let succeeded = false;
   try {
-    return await apiFetch<T>(path, {
+    const result = await apiFetch<T>(path, {
       method,
       headers: key ? { 'Idempotency-Key': key } : undefined,
       body: payload ? JSON.stringify(payload) : undefined,
     });
+    succeeded = true;
+    return result;
   } finally {
     clearErpApiCache();
+    if (succeeded && typeof window !== 'undefined') window.dispatchEvent(new Event(ERP_DATA_CHANGED_EVENT));
   }
 }
 
@@ -235,6 +256,7 @@ export const shopErpApi = {
   getProduct: (id: string) => erpGet<any>(`/products/${id}`),
   updateBatchSellingPrice: (id: string, body: any) => erpMutate<any>(`/shop/inventory/batches/${id}/selling-price`, "PUT", body),
   getProductBatches: (id: string) => erpGet<any[]>(`/products/${id}/batches`),
+  getFreshProductBatches: (id: string) => apiFetch<any[]>(`/products/${encodeURIComponent(id)}/batches`, { cache: "no-store" }),
   getProductMovements: (id: string) => erpGet<any[]>(`/products/${id}/movements`),
   getProductDosageSheet: (id: string) => erpGet<any>(`/products/${id}/dosage-sheet`, REFERENCE_GET_CACHE_TTL_MS),
   createProduct: (body: any, idempotencyKey?: string) => erpMutate<any>('/products', 'POST', body, idempotencyKey),
@@ -282,6 +304,7 @@ export const shopErpApi = {
   submitReceiptCosting: (id: string, body: any) => erpMutate<any>(`/receipts/${id}/costing`, 'PUT', body),
 
   // ── Inventory ─────────────────────────────────────────────────────────────
+  getPendingBatchPriceApprovals: () => apiFetch<{ count: number; items: PendingBatchPriceApproval[] }>('/shop/inventory/batch-price-approvals', { cache: 'no-store' }),
   listInventoryBatches: (params?: { productId?: string; ownershipType?: string; status?: string; expiringWithinDays?: number; limit?: number }) =>
     erpGet<any[]>(`/shop/inventory/batches${buildQs(params)}`),
   getInventoryBatchDetail: (id: string) => erpGet<any>(`/shop/inventory/batches/${id}`),

@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Printer } from 'lucide-react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
-import { isFinancialRole } from '../rbac/erpPermissions';
+import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
 import { formatDateDMY, formatErpError, formatINRFromPair } from '../utils/formatters';
 import {
   ErpErrorBanner,
@@ -17,18 +17,23 @@ import {
 export const ErpProductDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
   const isFinancial = isFinancialRole(user?.role, user?.backendRole);
+  const canApprovePrices = isFinancial && hasErpPermission(user?.role, 'products:pricing:manage', user?.backendRole, user?.permissions);
+  const [approvalNotice, setApprovalNotice] = useState('');
 
   const [priceEditor, setPriceEditor] = useState<any>(null);
   const [priceHistory, setPriceHistory] = useState<any[]>([]);
   const [priceSaving, setPriceSaving] = useState(false);
-  const openPriceEditor = async (b: any) => {
+  const priceHistorySequence = useRef(0);
+  const openPriceEditor = useCallback(async (b: any) => {
+    const seq = ++priceHistorySequence.current;
     setPriceEditor({ batch: b, cash: b.cashSellingRatePaise != null ? String(b.cashSellingRatePaise / 100) : '', credit: b.creditSellingRatePaise != null ? String(b.creditSellingRatePaise / 100) : '', reason: '', confirmBelowCost: false, error: '' });
     setPriceHistory([]);
-    try { const history = await shopErpApi.getInventoryBatchHistory(b._id); setPriceHistory((history.logs || []).filter((l:any)=>l.action==='BATCH_SELLING_PRICE_UPDATE')); }
+    try { const history = await shopErpApi.getInventoryBatchHistory(b._id); if (seq === priceHistorySequence.current) setPriceHistory((history.logs || []).filter((l:any)=>l.action==='BATCH_SELLING_PRICE_UPDATE')); }
     catch { /* history is supplementary; pricing still requires version check */ }
-  };
+  }, []);
   const [product, setProduct] = useState<any>(null);
   const [batches, setBatches] = useState<any[]>([]);
   const [movements, setMovements] = useState<any[]>([]);
@@ -61,12 +66,45 @@ export const ErpProductDetailPage: React.FC = () => {
     load();
   }, [load]);
 
+  // Deep-link clicks always fetch fresh batch data, even if this product is already open.
+  const requestedBatchId = searchParams.get('approveBatch');
+  const loadedProductId = String(product?._id ?? '');
+  useEffect(() => {
+    if (!requestedBatchId || !id || loading || error || loadedProductId !== id) return;
+    let cancelled = false;
+    const resolveLink = async () => {
+      setApprovalNotice('');
+      if (!canApprovePrices) setApprovalNotice('You do not have permission to approve batch selling prices.');
+      else {
+        try {
+          const fresh = await shopErpApi.getFreshProductBatches(id);
+          if (cancelled) return;
+          setBatches(fresh);
+          const batch = fresh.find(b => String(b._id) === requestedBatchId);
+          if (!batch) setApprovalNotice('The requested batch is no longer available on this product.');
+          else if (batch.pricingStatus === 'approved') setApprovalNotice(`Batch ${batch.batchNumber} is already approved. No further action is required.`);
+          else if (batch.status !== 'active' || Number(batch.availableQuantity ?? batch.quantity ?? 0) <= 0 ||
+            (batch.expiryDate && new Date(batch.expiryDate).getTime() <= Date.now())) setApprovalNotice('This batch is no longer available for billing.');
+          else void openPriceEditor(batch);
+        } catch (err) {
+          if (!cancelled) setApprovalNotice('Unable to open the requested batch: ' + formatErpError(err));
+        }
+      }
+      if (cancelled) return;
+      const next = new URLSearchParams(searchParams);
+      next.delete('approveBatch');
+      setSearchParams(next, { replace: true });
+    };
+    void resolveLink();
+    return () => { cancelled = true; };
+  }, [requestedBatchId, loading, error, loadedProductId, id, canApprovePrices, openPriceEditor, searchParams, setSearchParams]);
+
   const saveBatchPrice = async (e: React.FormEvent) => {
     e.preventDefault(); if (!priceEditor || priceSaving) return;
     setPriceSaving(true);
     try {
       await shopErpApi.updateBatchSellingPrice(priceEditor.batch._id, { cashRate: Number(priceEditor.cash), creditRate: Number(priceEditor.credit), reason: priceEditor.reason, confirmBelowCost: priceEditor.confirmBelowCost, expectedVersion: priceEditor.batch.salePrice?.version || null });
-      setPriceEditor(null); await load();
+      setPriceEditor(null); setApprovalNotice("Batch selling prices approved successfully."); await load();
     } catch (err) { setPriceEditor((prev:any)=>({...prev,error:formatErpError(err)})); }
     finally { setPriceSaving(false); }
   };
@@ -103,6 +141,7 @@ export const ErpProductDetailPage: React.FC = () => {
         }
       />
 
+      {approvalNotice && <div role="status" className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">{approvalNotice}</div>}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <div className="erp-card p-5 space-y-3">
           <h3 className="text-xs font-bold uppercase text-slate-500">Specifications & Pricing</h3>
@@ -247,7 +286,7 @@ export const ErpProductDetailPage: React.FC = () => {
                         <div>Sales GST: {b.saleGstRate ?? 'Unverified'}%</div>
                         {isFinancial && <div className="text-xs text-slate-500">Receipt GST: {b.gstPercent ?? '—'}% | Purchase disc: {b.purchaseDiscountPercent ?? '—'}%</div>}
                         <div className="text-xs">{b.pricingStatus === 'approved' ? 'Approved' : 'Review required'}</div>
-                        {isFinancial && <button type="button" className="erp-btn-secondary mt-2" onClick={()=>openPriceEditor(b)}>Approve / Change rates</button>}
+                        {canApprovePrices && <button type="button" className="erp-btn-secondary mt-2" onClick={()=>openPriceEditor(b)}>Approve / Change rates</button>}
                       </td>
                       <td><ErpStatusBadge status={b.status} /></td>
                     </tr>
@@ -313,7 +352,8 @@ export const ErpProductDetailPage: React.FC = () => {
     {priceEditor && <ErpModal open={true} title={`Batch pricing — ${priceEditor.batch.batchNumber}`} onClose={()=>setPriceEditor(null)}>
         <form onSubmit={saveBatchPrice} className="space-y-4">
           <p className="text-sm text-slate-600">Prices include GST per package. This only affects future billing for this batch; posted invoices stay unchanged.</p>
-          <p className="font-semibold">Printed MRP: {formatINRFromPair(priceEditor.batch.mrpPaise ?? priceEditor.batch.sellingMrpPaise)}</p>
+          <p className="font-semibold">Printed MRP: {formatINRFromPair(priceEditor.batch.mrpPaise ?? (priceEditor.batch.mrp != null ? Math.round(Number(priceEditor.batch.mrp)*100) : null))}</p>
+          {!(Number(priceEditor.batch.mrpPaise ?? Number(priceEditor.batch.mrp || 0)*100)>0) && <p className="rounded-lg bg-amber-50 text-amber-900 p-3 text-sm">Printed MRP is missing. Record it using Edit Batch in <button type="button" className="font-semibold underline" onClick={()=>navigate('/erp/inventory')}>Inventory & Batches</button> before approving.</p>}
           {priceEditor.error && <div className="text-red-600 text-sm">{priceEditor.error}</div>}
           <div className="grid grid-cols-2 gap-3">
             {['cash','credit'].map(key=><label key={key} className="text-sm capitalize">{key} selling rate (₹)

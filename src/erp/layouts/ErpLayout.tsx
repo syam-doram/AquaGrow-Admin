@@ -46,6 +46,7 @@ import {
 } from '../rbac/erpPermissions';
 import { useErpI18n } from '../i18n/erpLabels';
 import { clearErpApiCache } from '../services/shopErpApi';
+import { BatchPriceNotifications } from '../components/BatchPriceNotifications';
 import { formatDateDMY } from '../utils/formatters';
 
 const ICON_BY_PATH: Record<string, React.FC<{ size?: number; className?: string }>> = {
@@ -119,6 +120,9 @@ export const ErpLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   }, [visibleRoutes, locale]);
 
   const financialAuthorized = isFinancialRole(user?.role, user?.backendRole);
+  const canReviewBatchPrices = !!user && canAccessErpRule(user.role, {
+    requiredPermissions: ['products:view', 'products:pricing:manage'], requireFinancial: true,
+  }, user.backendRole, user.permissions);
   const envHost = BASE_URL.replace(/^https?:\/\//i, '').replace(/\/api$/, '');
   const isLocalHost = envHost.includes('localhost') || envHost.includes('127.0.0.1');
   const apiLabel = isLocalHost ? 'Local API' : envHost.includes('staging') ? 'Staging API' : 'API';
@@ -316,6 +320,7 @@ export const ErpLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               {financialAuthorized ? 'Financial Authorized' : 'Non-Financial Redacted'}
             </span>
 
+            {canReviewBatchPrices && <BatchPriceNotifications key={user?.id} />}
             {/* English / Telugu Toggle */}
             <div className="erp-language flex items-center border border-slate-200 rounded-lg overflow-hidden text-xs font-semibold">
               <span className="px-2 py-1 bg-slate-100 text-slate-600 border-r border-slate-300 flex items-center gap-1">
