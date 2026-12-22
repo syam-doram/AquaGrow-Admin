@@ -4,7 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import { shopErpApi } from '../services/shopErpApi';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
 import { SaleReturnWorkflowSection } from '../components/SaleReturnWorkflowSection';
-import { computeReceiptDisplaySummary } from '../utils/billingPreview';
+import { computeReceiptDisplaySummary, formatMrpRateDiscountPercent } from '../utils/billingPreview';
 import { formatDateDMY, formatDateTimeIST, formatErpError, formatINR, formatINRFromPair, generateIdempotencyKey } from '../utils/formatters';
 import {
   ErpConfirmDialog,
@@ -943,7 +943,7 @@ export const ErpSalesBillingPage: React.FC = () => {
                 : 'RETAIL INVOICE');
           const dSum = printData.discountSummary || {};
           const receiptSummary = printData.receiptSummary || computeReceiptDisplaySummary(inv, dSum);
-          const hasGst = Number(inv.gstTotalPaise || 0) > 0;
+          const showStatutoryTaxDetails = (printData.documentType || docTitle.replaceAll(' ', '_')) === 'TAX_INVOICE';
           return (
             <ErpPrintLetterhead documentTitle={docTitle} documentNumber={inv.invoiceNumber} generatedAt={printData.generatedAt}>
               <div className="flex justify-end gap-2 no-print">
@@ -990,7 +990,8 @@ export const ErpSalesBillingPage: React.FC = () => {
                       <th>Product / Batch</th>
                       <th>HSN</th>
                       <th className="text-right">Qty</th>
-                      <th className="text-right">Approved Rate</th>
+                      <th className="text-right">Rate</th>
+                      <th className="text-right">Disc %</th>
                       {receiptSummary.hasAnyProductDiscount && (
                         <th className="text-right">Addl Disc</th>
                       )}
@@ -998,7 +999,7 @@ export const ErpSalesBillingPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {receiptSummary.lines.map(({ item: it, productDiscPaise, displayTotalPaise }: any, idx: number) => (
+                    {receiptSummary.lines.map(({ item: it, mrpRateDiscountPercent, productDiscPaise, displayTotalPaise }: any, idx: number) => (
                       <tr key={idx}>
                         <td>{idx + 1}</td>
                         <td>
@@ -1024,6 +1025,7 @@ export const ErpSalesBillingPage: React.FC = () => {
                             {it.gstPercent ?? 0}% {it.sellingTaxBasis === 'exclusive' || it.gstInclusive === false ? 'Excl. GST' : 'Incl. GST'}
                           </p>
                         </td>
+                        <td className="text-right">{formatMrpRateDiscountPercent(mrpRateDiscountPercent)}</td>
                         {receiptSummary.hasAnyProductDiscount && (
                           <td className="text-right text-amber-800">
                             {productDiscPaise > 0 ? `-${formatINR(productDiscPaise, { isPaise: true })}` : '—'}
@@ -1038,6 +1040,11 @@ export const ErpSalesBillingPage: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
                 <div>
+                  {showStatutoryTaxDetails && (
+                    <p className="text-[11px] text-slate-500 pb-2">
+                      Taxable: {formatINR(inv.subtotalPaise, { isPaise: true })} · GST: {formatINR(inv.gstTotalPaise, { isPaise: true })}
+                    </p>
+                  )}
                   {(printData.dosageSummary || []).length > 0 && (
                     <div className="text-xs border border-blue-200 rounded p-3 bg-blue-50/40 space-y-1">
                       <p className="font-bold uppercase text-blue-900">Dosage &amp; Usage Advisory</p>
@@ -1050,7 +1057,7 @@ export const ErpSalesBillingPage: React.FC = () => {
                   )}
                 </div>
                 <div className="border border-slate-200 rounded p-3 bg-slate-50 text-xs space-y-1.5">
-                  {receiptSummary.billDiscountPaise > 0 ? (
+                  {receiptSummary.billDiscountPaise > 0 && (
                     <>
                       <div className="flex justify-between">
                         <span>Subtotal:</span>
@@ -1060,32 +1067,12 @@ export const ErpSalesBillingPage: React.FC = () => {
                         <span>Discount:</span>
                         <span>-{formatINR(receiptSummary.billDiscountPaise, { isPaise: true })}</span>
                       </div>
-                      <div className="flex justify-between text-sm font-extrabold text-blue-950 border-t border-slate-300 pt-1.5">
-                        <span>Grand Total Payable:</span>
-                        <span>{formatINR(receiptSummary.grandTotalPaise, { isPaise: true })}</span>
-                      </div>
-                      {hasGst && (
-                        <p className="text-[11px] text-slate-500 text-right pt-0.5">
-                          Taxable: {formatINR(inv.subtotalPaise, { isPaise: true })} · GST: {formatINR(inv.gstTotalPaise, { isPaise: true })}
-                        </p>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      <div className="flex justify-between">
-                        <span>Taxable Value:</span>
-                        <span>{formatINR(inv.subtotalPaise, { isPaise: true })}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>GST Total:</span>
-                        <span>{formatINR(inv.gstTotalPaise, { isPaise: true })}</span>
-                      </div>
-                      <div className="flex justify-between text-sm font-extrabold text-blue-950 border-t border-slate-300 pt-1.5">
-                        <span>Grand Total Payable:</span>
-                        <span>{formatINR(receiptSummary.grandTotalPaise, { isPaise: true })}</span>
-                      </div>
                     </>
                   )}
+                  <div className="flex justify-between text-sm font-extrabold text-blue-950 border-t border-slate-300 pt-1.5">
+                    <span>Grand Total Payable:</span>
+                    <span>{formatINR(receiptSummary.grandTotalPaise, { isPaise: true })}</span>
+                  </div>
                   {inv.discountReason && (
                     <p className="text-[11px] text-slate-600 pt-1">Discount Reason: {inv.discountReason}</p>
                   )}
