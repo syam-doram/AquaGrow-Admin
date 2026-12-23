@@ -4,8 +4,9 @@
  * - Zero production fallback URLs or secret bundling
  * - Supports idempotency keys & structured pagination metadata
  */
-import { ApiError, apiFetch, BASE_URL, buildApiUrl, getAdminToken } from '../../services/aquagrowApi';
+import { ApiError, apiFetch, BASE_URL, buildApiUrl, getAdminToken, handleAuthResponse } from '../../services/aquagrowApi';
 import { generateIdempotencyKey } from '../utils/formatters';
+import { sessionActivityHeaders } from '../../services/erpSession';
 
 function buildQs(params?: Record<string, string | number | boolean | undefined | null>): string {
   if (!params) return '';
@@ -137,9 +138,10 @@ export async function fetchWithCount<T>(path: string): Promise<{ items: T; total
   const res = await fetch(buildApiUrl(path, BASE_URL), {
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(token ? { Authorization: `Bearer ${token}`, ...sessionActivityHeaders() } : {}),
     },
   });
+  handleAuthResponse(token, res, '/erp/request');
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
     throw new ApiError(res.status, (err as any).error || (err as any).message || `Request failed: ${res.status}`);
@@ -205,8 +207,9 @@ export const shopErpApi = {
     const token = getAdminToken();
     const res = await fetch(buildApiUrl(`/suppliers/${id}/statement.pdf${buildQs(params)}`, BASE_URL), {
       method: 'GET',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: token ? { Authorization: `Bearer ${token}`, ...sessionActivityHeaders() } : {},
     });
+    handleAuthResponse(token, res, '/erp/request');
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
       throw new ApiError(res.status, (err as any).error || (err as any).message || `Statement PDF failed: ${res.status}`);
@@ -362,8 +365,9 @@ export const shopErpApi = {
   getFarmerAgreementPdf: async (farmerId: string, agreementId: string): Promise<Blob> => {
     const token = getAdminToken();
     const res = await fetch(buildApiUrl(`/shop/farmers/${farmerId}/agreements/${agreementId}/pdf`, BASE_URL), {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: token ? { Authorization: `Bearer ${token}`, ...sessionActivityHeaders() } : {},
     });
+    handleAuthResponse(token, res, '/erp/request');
     if (!res.ok) throw new ApiError(res.status, 'Unable to download signed agreement.');
     return res.blob();
   },
@@ -412,8 +416,9 @@ export const shopErpApi = {
     const token = getAdminToken();
     const res = await fetch(buildApiUrl(`/shop/sales/${id}/pdf?download=1`, BASE_URL), {
       method: 'GET',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: token ? { Authorization: `Bearer ${token}`, ...sessionActivityHeaders() } : {},
     });
+    handleAuthResponse(token, res, '/erp/request');
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
       throw new ApiError(res.status, (err as any).error || (err as any).message || `PDF download failed: ${res.status}`);
@@ -612,8 +617,9 @@ export const shopErpApi = {
     const token = getAdminToken();
     const res = await fetch(buildApiUrl(`/shop/farmers/${farmerId}/purchases/pdf${buildQs(params)}`, BASE_URL), {
       method: 'GET',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: token ? { Authorization: `Bearer ${token}`, ...sessionActivityHeaders() } : {},
     });
+    handleAuthResponse(token, res, '/erp/request');
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
       throw new ApiError(res.status, (err as any).error || (err as any).message || `Purchase History PDF failed: ${res.status}`);
@@ -631,8 +637,9 @@ export const shopErpApi = {
     const token = getAdminToken();
     const res = await fetch(buildApiUrl(`/shop/cultures/${cultureId}/purchases/pdf${buildQs(params)}`, BASE_URL), {
       method: 'GET',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: token ? { Authorization: `Bearer ${token}`, ...sessionActivityHeaders() } : {},
     });
+    handleAuthResponse(token, res, '/erp/request');
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
       throw new ApiError(res.status, (err as any).error || (err as any).message || `Culture Purchase PDF failed: ${res.status}`);
@@ -665,8 +672,9 @@ export const shopErpApi = {
     });
     const res = await fetch(buildApiUrl(`/shop/cultures/${cultureId}/final-statement/pdf${qs}`, BASE_URL), {
       method: 'GET',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: token ? { Authorization: `Bearer ${token}`, ...sessionActivityHeaders() } : {},
     });
+    handleAuthResponse(token, res, '/erp/request');
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
       throw new ApiError(res.status, (err as any).error || (err as any).message || `Final Statement PDF failed: ${res.status}`);

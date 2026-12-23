@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { adminLogin as apiLogin, fetchAdminMe, clearAdminToken, getAdminToken, setCachedUser, getCachedUser, type BackendUser } from '../services/aquagrowApi';
+import { adminLogin as apiLogin, verifyAdminOtp, fetchAdminMe, clearAdminToken, getAdminToken, revokeAdminSession, continueAdminSession, type BackendUser } from '../services/aquagrowApi';
+import type { ErpOtpChallenge } from '../components/FirebaseOtpPanel';
+import { remainingSessionMs, useErpIdleWarning } from '../services/erpSession';
 
 // ─── Admin sub-role type (stored in adminRole field on backend user) ──────────
 export type AdminRole =
@@ -30,7 +32,8 @@ interface AuthContextValue {
   user: AuthUser | null;
   loading: boolean;
   error: string | null;
-  login: (phoneNumber: string, password: string) => Promise<void>;
+  login: (phoneNumber: string, password: string) => Promise<ErpOtpChallenge | null>;
+  verifyOtp: (challengeId: string, firebaseToken: string) => Promise<void>;
   logout: () => void;
   isSuperAdmin: boolean;
   hasRole: (...roles: AdminRole[]) => boolean;
@@ -63,69 +66,63 @@ const AuthContext = createContext<AuthContextValue>({
   user: null,
   loading: false,
   error: null,
-  login: async () => {},
+  login: async () => null,
+  verifyOtp: async () => {},
   logout: () => {},
   isSuperAdmin: false,
   hasRole: () => false,
 });
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser]       = useState<AuthUser | null>(() => {
-    // Restore from sessionStorage on reload
-    try {
-      const s = sessionStorage.getItem(SESSION_KEY);
-      if (!s) return null;
-      const parsed = JSON.parse(s) as AuthUser;
-      // Migrate stale cache: if role is raw 'admin', normalize to 'super_admin'
-      if ((parsed.role as string) === 'admin') {
-        const fixed = { ...parsed, role: 'super_admin' as AdminRole, backendRole: 'admin' };
-        sessionStorage.setItem(SESSION_KEY, JSON.stringify(fixed));
-        return fixed;
-      }
-      return parsed;
-    } catch { return null; }
-  });
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [initializing, setInitializing] = useState(true);
   const [loading, setLoading] = useState(false);
-  const [error, setError]     = useState<string | null>(null);
-
-  // On mount — if we have a token, verify it's still valid by re-fetching profile
-  useEffect(() => {
-    const token = getAdminToken();
-    if (!token || user) return;    // already restored from sessionStorage
-    fetchAdminMe()
-      .then(b => {
-        const mapped = mapBackendUser(b);
-        sessionStorage.setItem(SESSION_KEY, JSON.stringify(mapped));
-        setUser(mapped);
-      })
-      .catch(() => {
-        clearAdminToken();
-        sessionStorage.removeItem(SESSION_KEY);
-        setUser(null);
-      });
-  }, []); // eslint-disable-line
-
-  const login = useCallback(async (phoneNumber: string, password: string) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await apiLogin(phoneNumber, password);
-      const mapped = mapBackendUser(res.user);
-      sessionStorage.setItem(SESSION_KEY, JSON.stringify(mapped));
-      setUser(mapped);
-    } catch (e: any) {
-      setError(e.message || 'Login failed');
-      throw e;
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const logout = useCallback(() => {
+  const [error, setError] = useState<string | null>(null);
+  const clearLocal = useCallback(() => {
     clearAdminToken();
     sessionStorage.removeItem(SESSION_KEY);
     setUser(null);
   }, []);
+  useEffect(() => {
+    let cancelled = false;
+    const token = getAdminToken();
+    const left = remainingSessionMs();
+    if (!token || (left !== null && left <= 0)) {
+      clearLocal(); setInitializing(false); return;
+    }
+    fetchAdminMe().then(b => {
+      if (!cancelled && token === getAdminToken()) setUser(mapBackendUser(b));
+    }).catch(() => { if (!cancelled) clearLocal(); })
+      .finally(() => { if (!cancelled) setInitializing(false); });
+    return () => { cancelled = true; };
+  }, [clearLocal]);
+  useEffect(() => {
+    window.addEventListener('aquagrow:admin-session-ended', clearLocal);
+    return () => window.removeEventListener('aquagrow:admin-session-ended', clearLocal);
+  }, [clearLocal]);
+
+  const login = useCallback(async (phoneNumber: string, password: string): Promise<ErpOtpChallenge | null> => {
+    setLoading(true); setError(null);
+    try {
+      const res = await apiLogin(phoneNumber, password);
+      if ('otp_required' in res) return res;
+      setUser(mapBackendUser(res.user)); return null;
+    } catch (e: any) { setError(e.message || 'Login failed'); throw e; }
+    finally { setLoading(false); }
+  }, []);
+  const verifyOtp = useCallback(async (challengeId: string, firebaseToken: string) => {
+    const res = await verifyAdminOtp(challengeId, firebaseToken);
+    setUser(mapBackendUser(res.user));
+  }, []);
+  const logout = useCallback(() => {
+    void revokeAdminSession().catch(() => {}).finally(clearLocal);
+  }, [clearLocal]);
+  const remaining = useErpIdleWarning(Boolean(user), clearLocal);
+  const [continueError, setContinueError] = useState('');
+  const renew = async () => {
+    try { await continueAdminSession(); setContinueError(''); }
+    catch { setContinueError('Could not extend session. Sign in again if it expires.'); }
+  };
 
   const isSuperAdmin =
     user?.role === 'super_admin' ||
@@ -134,8 +131,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const hasRole = (...roles: AdminRole[]) => !!user && roles.includes(user.role);
 
   return (
-    <AuthContext.Provider value={{ user, loading, error, login, logout, isSuperAdmin, hasRole }}>
-      {children}
+    <AuthContext.Provider value={{ user, loading, error, login, verifyOtp, logout, isSuperAdmin, hasRole }}>
+      {initializing ? <div className="p-6 text-center">Checking secure session…</div> : children}
+      {user && remaining !== null && <div role="alert" className="fixed bottom-4 right-4 z-[9999] max-w-sm rounded-xl bg-amber-950 p-4 text-white shadow-xl">
+        <p>Session expires in {Math.max(0, Math.ceil(remaining / 60000))} minute(s). Save your work.</p>
+        {continueError && <p className="text-xs">{continueError}</p>}
+        <button onClick={renew} className="mt-2 mr-3 rounded bg-amber-600 px-3 py-2 font-semibold">Continue session</button>
+        <button onClick={logout} className="underline">Sign out</button>
+      </div>}
     </AuthContext.Provider>
   );
 };

@@ -58,6 +58,9 @@ export const ErpStaffPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('');
+  const [mobileMember, setMobileMember] = useState<ShopStaffMember | null>(null);
+  const [mobileEdit, setMobileEdit] = useState('');
   const [password, setPassword] = useState('');
   const [staffRole, setStaffRole] = useState('billing_staff');
 
@@ -117,16 +120,30 @@ export const ErpStaffPage: React.FC = () => {
     void loadAll();
   }, [loadAll]);
 
+  const handleUpdateMobile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mobileMember) return;
+    setSaving(true); setError(null);
+    try {
+      await updateShopStaff(mobileMember._id, { phoneNumber: mobileEdit.trim() });
+      setSuccess('Registered OTP mobile updated. Existing secure sessions will require login again.');
+      setMobileMember(null);
+      await loadAll();
+    } catch (err) { setError(formatErpError(err)); }
+    finally { setSaving(false); }
+  };
+
   const handleCreateStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setError(null);
     try {
-      await createShopStaff({ name: name.trim(), email: email.trim(), password, role: staffRole });
+      await createShopStaff({ name: name.trim(), email: email.trim(), phoneNumber: phoneNumber.trim(), password, role: staffRole });
       setSuccess(`Shop staff account "${name.trim()}" created.`);
       setCreateOpen(false);
       setName('');
       setEmail('');
+      setPhoneNumber('');
       setPassword('');
       await loadAll();
     } catch (err) {
@@ -316,6 +333,7 @@ export const ErpStaffPage: React.FC = () => {
                   <tr>
                     <th>Name</th>
                     <th>Email / Login ID</th>
+                    <th>OTP Mobile</th>
                     <th>Role</th>
                     <th>Created</th>
                     <th>Status</th>
@@ -327,11 +345,13 @@ export const ErpStaffPage: React.FC = () => {
                     <tr key={m._id}>
                       <td className="font-semibold text-slate-900">{m.name}</td>
                       <td className="text-xs font-mono">{m.email}</td>
+                      <td>{m.phoneNumber || <span className="font-semibold text-amber-700">Not configured</span>}</td>
                       <td><ErpStatusBadge status="royal" label={m.role} /></td>
                       <td className="text-xs">{formatDateTimeIST(m.createdAt)}</td>
                       <td><ErpStatusBadge status={m.active ? 'active' : 'inactive'} /></td>
                       <td className="text-right">
                         <div className="inline-flex items-center gap-1.5">
+                          {isSuperAdminRole(user?.role, user?.backendRole) && <button type="button" onClick={() => { setMobileMember(m); setMobileEdit(m.phoneNumber || ''); }} className="erp-btn-secondary py-1 px-2 text-xs">OTP Mobile</button>}
                           <button type="button" onClick={() => setResetMember(m)} className="erp-btn-secondary py-1 px-2 text-xs">
                             <KeyRound size={12} /> Reset PW
                           </button>
@@ -628,6 +648,10 @@ export const ErpStaffPage: React.FC = () => {
             <input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="erp-input" />
           </div>
           <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Registered OTP Mobile *</label>
+            <input required type="tel" pattern="[6-9][0-9]{9}" maxLength={10} value={phoneNumber} onChange={e => setPhoneNumber(e.target.value)} className="erp-input" />
+          </div>
+          <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Temporary Password *</label>
             <input required type="password" minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} className="erp-input" />
           </div>
@@ -647,6 +671,13 @@ export const ErpStaffPage: React.FC = () => {
         </form>
       </ErpModal>
 
+      <ErpModal open={Boolean(mobileMember)} onClose={() => setMobileMember(null)} title="Update registered OTP mobile" size="md">
+        <form onSubmit={handleUpdateMobile} className="space-y-3">
+          <p className="text-sm">{mobileMember?.name} — Firebase SMS will be sent to this number.</p>
+          <input required type="tel" pattern="[6-9][0-9]{9}" maxLength={10} value={mobileEdit} onChange={e => setMobileEdit(e.target.value)} className="erp-input" />
+          <button type="submit" disabled={saving} className="erp-btn-primary">Save OTP mobile</button>
+        </form>
+      </ErpModal>
       {/* Reset Password Modal */}
       <ErpModal open={Boolean(resetMember)} onClose={() => setResetMember(null)} title={`Reset Password — ${resetMember?.name || ''}`} size="md">
         <form onSubmit={handleResetPassword} className="space-y-3">

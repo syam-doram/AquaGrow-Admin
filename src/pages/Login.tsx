@@ -7,6 +7,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { useAuth } from '../context/AuthContext';
 import { BASE_URL, getHealthUrl } from '../services/aquagrowApi';
+import FirebaseOtpPanel, { type ErpOtpChallenge } from '../components/FirebaseOtpPanel';
 
 const Login = () => {
   const [phone, setPhone] = useState('');
@@ -14,7 +15,8 @@ const Login = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
   const navigate = useNavigate();
-  const { login, loading, error } = useAuth();
+  const { login, verifyOtp, loading, error } = useAuth();
+  const [challenge, setChallenge] = useState<ErpOtpChallenge | null>(null);
 
   // Check API connectivity — any response means server is reachable
   React.useEffect(() => {
@@ -26,8 +28,9 @@ const Login = () => {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await login(phone.trim(), password);
-      navigate('/');
+      const next = await login(phone.trim(), password);
+      setPassword('');
+      if (next) setChallenge(next); else navigate('/');
     } catch {
       // error is already set in context
     }
@@ -111,6 +114,8 @@ const Login = () => {
                 'Checking connection...'}
           </div>
 
+          {challenge ? <FirebaseOtpPanel challenge={challenge} cancel={() => setChallenge(null)}
+            verify={async (id, token) => { await verifyOtp(id, token); navigate('/'); }} /> :
           <form onSubmit={handleLogin} className="space-y-5">
             {/* Phone */}
             <div className="space-y-2">
@@ -167,7 +172,7 @@ const Login = () => {
                 <>Sign In to Console <ArrowRight size={20} /></>
               )}
             </button>
-          </form>
+          </form>}
 
           {/* Info box */}
           <div className="p-4 rounded-2xl bg-blue-500/5 border border-blue-500/10">
@@ -179,17 +184,6 @@ const Login = () => {
               {' '}in the AquaGrow database can access this console.
               Ask your Super Admin to create your account via the mobile backend.
             </p>
-          </div>
-
-          {/* How to create admin account */}
-          <div className="p-4 rounded-2xl bg-amber-500/5 border border-amber-500/10 space-y-2">
-            <p className="text-amber-400 text-xs font-bold">⚡ Creating Admin Accounts</p>
-            <p className="text-zinc-500 text-[11px] leading-relaxed">
-              Use MongoDB Atlas or run in the server console:
-            </p>
-            <code className="block text-[10px] bg-black/40 text-emerald-300 p-2 rounded-lg overflow-x-auto whitespace-pre">
-              {`// In MongoDB Atlas or mongosh:\ndb.users.insertOne({\n  name: "Super Admin",\n  phoneNumber: "9876543210",\n  password: "<bcrypt_hash>",\n  role: "admin",\n  adminRole: "super_admin"\n})`}
-            </code>
           </div>
 
           <div className="text-center">

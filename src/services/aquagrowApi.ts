@@ -9,6 +9,8 @@
  */
 
 import { buildApiUrl, buildHealthUrl, resolveApiBaseUrl } from './apiConfig';
+import { clearSessionExpiry, sessionActivityHeaders, updateSessionExpiry } from './erpSession';
+import type { ErpOtpChallenge } from '../components/FirebaseOtpPanel';
 
 export { buildApiUrl, buildHealthUrl, resolveApiBaseUrl };
 
@@ -30,7 +32,12 @@ const USERDATA_KEY = 'aquagrow_admin_user';
 
 export const getAdminToken = (): string | null => sessionStorage.getItem(TOKEN_KEY);
 export const setAdminToken = (t: string) => sessionStorage.setItem(TOKEN_KEY, t);
-export const clearAdminToken = () => { sessionStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(USERDATA_KEY); };
+export const clearAdminToken = () => { sessionStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(USERDATA_KEY); clearSessionExpiry(); };
+export const handleAuthResponse = (token: string | null, res: Response, path: string) => {
+  if (!token || token !== getAdminToken()) return;
+  updateSessionExpiry(res.headers.get('X-ERP-Session-Expires-At'));
+  if (res.status === 401 && !['/auth/login', '/auth/erp/verify-otp'].includes(path)) { clearAdminToken(); window.dispatchEvent(new Event('aquagrow:admin-session-ended')); }
+};
 
 export const getCachedUser = (): any | null => {
   try { return JSON.parse(sessionStorage.getItem(USERDATA_KEY) || 'null'); } catch { return null; }
@@ -50,10 +57,11 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
     ...options,
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(token ? { Authorization: `Bearer ${token}`, ...sessionActivityHeaders() } : {}),
       ...(options.headers || {}),
     },
   });
+  handleAuthResponse(token, res, path);
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
     throw new ApiError(res.status, (err as any).error || (err as any).message || `Request failed: ${res.status}`);
@@ -66,10 +74,11 @@ export async function apiFetchBlob(path: string, options: RequestInit = {}): Pro
   const res = await fetch(buildApiUrl(path, BASE_URL), {
     ...options,
     headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(token ? { Authorization: `Bearer ${token}`, ...sessionActivityHeaders() } : {}),
       ...(options.headers || {}),
     },
   });
+  handleAuthResponse(token, res, path);
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
     throw new ApiError(res.status, (err as any).error || (err as any).message || `Export failed: ${res.status}`);
@@ -100,34 +109,41 @@ export interface BackendUser {
 interface RawLoginResponse {
   access_token: string;
   user: BackendUser;
+  session_expires_at?: string;
 }
-
 export interface LoginResponse {
   accessToken: string;
   user: BackendUser;
 }
-
 const ADMIN_ROLES = new Set([
   'admin', 'super_admin', 'owner', 'shop_admin', 'finance_admin', 'operations_admin',
   'sales_admin', 'support_admin', 'inventory_admin', 'technical_admin', 'hr_admin',
 ]);
-
-/** Login via AquaGrow backend. Only users with an admin-variant role can access admin panel. */
-export async function adminLogin(phoneNumber: string, password: string): Promise<LoginResponse> {
-  // Backend reads `mobile` + `role: 'admin'` — passes for any admin-variant role in DB
-  const raw = await apiFetch<RawLoginResponse>('/auth/login', {
-    method: 'POST',
-    body: JSON.stringify({ mobile: phoneNumber, password, role: 'admin' }),
-  });
-  // Normalise snake_case → camelCase
-  const data: LoginResponse = { accessToken: raw.access_token, user: raw.user };
-  if (!data.accessToken) throw new ApiError(401, 'No access token received');
-  if (!ADMIN_ROLES.has(data.user?.role))
-    throw new ApiError(403, 'Access denied: This account does not have admin privileges. Contact your Super Admin.');
-  setAdminToken(data.accessToken);
-  setCachedUser(data.user);
-  return data;
+function acceptAdminLogin(raw: RawLoginResponse): LoginResponse {
+  if (!raw.access_token || !ADMIN_ROLES.has(raw.user?.role))
+    throw new ApiError(403, 'Access denied: No valid admin session.');
+  clearAdminToken();
+  setAdminToken(raw.access_token);
+  updateSessionExpiry(raw.session_expires_at);
+  setCachedUser(raw.user);
+  return { accessToken: raw.access_token, user: raw.user };
 }
+export async function adminLogin(phoneNumber: string, password: string): Promise<LoginResponse | ErpOtpChallenge> {
+  const raw = await apiFetch<RawLoginResponse | ErpOtpChallenge>('/auth/login', {
+    method: 'POST', body: JSON.stringify({ mobile: phoneNumber, password, role: 'admin' }),
+  });
+  if ('otp_required' in raw && raw.otp_required) return raw;
+  return acceptAdminLogin(raw as RawLoginResponse);
+}
+export async function verifyAdminOtp(challengeId: string, firebaseToken: string): Promise<LoginResponse> {
+  return acceptAdminLogin(await apiFetch<RawLoginResponse>('/auth/erp/verify-otp', {
+    method: 'POST', body: JSON.stringify({ challenge_id: challengeId, firebase_token: firebaseToken }),
+  }));
+}
+export async function revokeAdminSession() {
+  if (getAdminToken()) await apiFetch('/auth/logout', { method: 'POST', body: '{}' });
+}
+export const continueAdminSession = () => apiFetch('/auth/erp/session', { headers: { 'X-ERP-Activity': '1' } });
 
 /** Get current admin's own profile (from adminusers collection) */
 export async function fetchAdminMe(): Promise<BackendUser> {
@@ -480,6 +496,7 @@ export const fetchIoTLogs = () => apiFetch<LiveAeratorLog[]>('/admin/iot');
 //  SHOP ERP — Staff Management (via /api/staff)
 // ═══════════════════════════════════════════════════════════════
 export interface ShopStaffMember {
+  phoneNumber?: string;
   _id: string;
   name: string;
   email: string;
@@ -491,7 +508,7 @@ export interface ShopStaffMember {
 }
 
 export const fetchShopStaff = () => apiFetch<ShopStaffMember[]>('/staff');
-export const createShopStaff = (data: { name: string; email: string; password: string; role: string; tenantId?: string }) =>
+export const createShopStaff = (data: { name: string; email: string; phoneNumber: string; password: string; role: string; tenantId?: string }) =>
   apiFetch<ShopStaffMember>('/staff', { method: 'POST', body: JSON.stringify(data) });
 export const updateShopStaff = (id: string, data: Partial<ShopStaffMember>) => apiFetch<ShopStaffMember>(`/staff/${id}`, { method: 'PUT', body: JSON.stringify(data) });
 export const deactivateShopStaff = (id: string) => apiFetch(`/staff/${id}`, { method: 'DELETE' });

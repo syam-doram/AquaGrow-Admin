@@ -135,8 +135,8 @@ const StaffModal = ({
     if (!form.email.trim()) return setError('Email is required');
     if (!isEdit && !form.password) return setError('Password is required for new staff');
     if (!isEdit && form.password.length < 8) return setError('Password must be at least 8 characters');
-    if (form.phoneNumber && !/^\d{10}$/.test(form.phoneNumber.trim()))
-      return setError('Mobile number must be exactly 10 digits');
+    if (!/^[6-9]\d{9}$/.test(form.phoneNumber.trim()))
+      return setError('Valid 10-digit Indian OTP mobile number required');
     setError(null);
     setLoading(true);
     try {
@@ -208,14 +208,15 @@ const StaffModal = ({
 
               {/* Mobile Number */}
               <div className="md:col-span-2">
-                <label className={labelCls}>Mobile Number</label>
+                <label className={labelCls}>Registered OTP Mobile *</label>
                 <input
                   type="tel" value={form.phoneNumber} onChange={set('phoneNumber')}
                   placeholder="10-digit mobile number"
                   maxLength={10}
+                  required
                   className={inputCls}
                 />
-                <p className="text-[10px] text-zinc-600 mt-1">Used for contact. Not used for login.</p>
+                <p className="text-[10px] text-zinc-600 mt-1">Firebase SMS OTP is sent only to this registered number.</p>
               </div>
 
               {/* Email — login credential */}
