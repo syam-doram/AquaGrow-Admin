@@ -1003,6 +1003,20 @@ export const ErpPurchasesPage: React.FC = () => {
             canReceive={canReceive}
             canLogistics={canLogistics}
             canExpenses={canExpenses}
+            onReviewStaffCost={async (shipment, action) => {
+              if (!poDetail?._id || !canExpenses || saving) return;
+              const po = poDetail;
+              const reason = action === 'reject' ? window.prompt('Reason for rejecting this cost report?') : undefined;
+              if (action === 'reject' && !reason?.trim()) return;
+              if (action === 'record' && !window.confirm('Confirm these costs are not already recorded. Create unpaid expenses for this shipment?')) return;
+              setSaving(true); setError(null); setSuccess(null);
+              try {
+                await shopErpApi.reviewStaffPoCost(po._id, shipment._id, { revision: shipment.staffCostReport.revision, action, reason: reason || undefined });
+                setSuccess(action === 'record' ? 'Staff costs recorded as unpaid expenses.' : 'Staff cost report rejected.');
+                await Promise.all([loadAll(), inspectPo(po)]);
+              } catch (err) { setError(formatErpError(err)); }
+              finally { setSaving(false); }
+            }}
             canRecordPayment={canRecordPayment}
             canSubmitPayment={canSubmitPayment}
             saving={saving}

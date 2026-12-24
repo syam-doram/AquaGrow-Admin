@@ -30,6 +30,7 @@ export interface PurchaseOrderDetailWorkspaceProps {
   canReceive: boolean;
   canLogistics: boolean;
   canExpenses: boolean;
+  onReviewStaffCost: (shipment: any, action: "record" | "reject") => void;
   canRecordPayment: boolean;
   canSubmitPayment: boolean;
   saving: boolean;
@@ -66,6 +67,7 @@ export const PurchaseOrderDetailWorkspace: React.FC<PurchaseOrderDetailWorkspace
   canReceive,
   canLogistics,
   canExpenses,
+  onReviewStaffCost,
   canRecordPayment,
   canSubmitPayment,
   saving,
@@ -483,6 +485,26 @@ export const PurchaseOrderDetailWorkspace: React.FC<PurchaseOrderDetailWorkspace
         ) : (
           <p className="text-[11px] text-slate-500">No vehicle/logistics record added yet. Inventory increases only upon GRN posting.</p>
         )}
+        {(poLogistics?.shipments || []).filter((s: any) => s.staffCostReport).map((shipment: any) => {
+          const report = shipment.staffCostReport;
+          const entries = Object.entries(report.amountsPaise || {}).filter(([, value]) => Number(value) > 0);
+          const total = entries.reduce((sum, [, value]) => sum + Number(value), 0);
+          return <div key={shipment._id} className="rounded-lg border border-blue-200 bg-white p-3 space-y-2">
+            <div className="flex flex-wrap justify-between items-center gap-2">
+              <strong>Staff transport cost report · {shipment.shipmentNumber}</strong>
+              <span className={`px-2 py-1 rounded font-semibold ${report.status === 'PENDING_REVIEW' ? 'bg-amber-100 text-amber-800' : report.status === 'RECORDED' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>{report.status.replaceAll('_', ' ')}</span>
+            </div>
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-700">{entries.map(([key, value]) => <span key={key}>{key.replaceAll('_', ' ')}: ₹{(Number(value) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>)}</div>
+            <div className="font-semibold">Total: ₹{(total / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+            {report.notes && <p className="text-slate-600">{report.notes}</p>}
+            {report.reviewReason && <p className="text-rose-700">Review reason: {report.reviewReason}</p>}
+            {canExpenses && report.status === 'PENDING_REVIEW' && <div className="flex flex-wrap gap-2">
+              {!isCancelledPo && <button type="button" disabled={saving} onClick={() => onReviewStaffCost(shipment, 'record')} className="px-3 py-2 rounded-lg bg-emerald-700 text-white font-semibold disabled:opacity-50">Record unpaid expenses</button>}
+              <button type="button" disabled={saving} onClick={() => onReviewStaffCost(shipment, 'reject')} className="px-3 py-2 rounded-lg border border-rose-300 text-rose-700 font-semibold disabled:opacity-50">Reject report</button>
+            </div>}
+            {report.status === 'PENDING_REVIEW' && <p className="text-slate-500">Check against existing transport expenses before recording. This does not mark expenses paid.</p>}
+          </div>;
+        })}
       </section>
 
       {/* ── SECTION 5: Transport, Loading & Unloading Expenses (Independent Payments) ── */}

@@ -602,6 +602,9 @@ export const shopErpApi = {
   savePurchaseLogistics: (poId: string, body: Record<string, any>, isUpdate = false) =>
     erpMutate<any>(`/purchase-orders/${poId}/logistics`, isUpdate ? 'PUT' : 'POST', body),
 
+  reviewStaffPoCost: (poId: string, shipmentId: string, body: { revision: string; action: "record" | "reject"; reason?: string }) =>
+    erpMutate<any>(`/purchase-orders/${poId}/logistics/${shipmentId}/staff-cost-review`, "POST", body),
+
   getFarmerPurchaseHistory: (
     farmerId: string,
     params?: { from?: string; to?: string; cultureId?: string; category?: string; paymentMode?: string; sortOrder?: 'asc' | 'desc'; q?: string; limit?: number }
