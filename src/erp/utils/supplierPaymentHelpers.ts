@@ -1,7 +1,30 @@
 import { rupeesToPaise } from './formatters';
 
 export type SupplierPaymentMethod = 'Cash' | 'UPI' | 'Bank' | 'Cheque';
-export type PaymentProofType = 'NONE' | 'RECEIPT' | 'BANK_STATEMENT' | 'CHEQUE_COPY' | 'UPI_SCREENSHOT' | 'UTR' | 'OTHER';
+// Values mirror the canonical supplier payment API. NONE is a UI-only selection.
+export const SUPPLIER_PAYMENT_PROOF_OPTIONS = [
+  { value: 'NONE', label: 'None' },
+  { value: 'UTR', label: 'UTR / Bank Advice' },
+  { value: 'SCREENSHOT', label: 'UPI / Payment Screenshot' },
+  { value: 'UPI_RECEIPT', label: 'UPI Receipt' },
+  { value: 'BANK_STATEMENT', label: 'Bank Statement' },
+  { value: 'CASH_RECEIPT', label: 'Cash Receipt' },
+  { value: 'CHEQUE_COPY', label: 'Cheque Copy' },
+  { value: 'CLEARED_CHEQUE', label: 'Cleared Cheque Evidence' },
+  { value: 'OTHER', label: 'Other Document' },
+] as const;
+
+export type PaymentProofType = (typeof SUPPLIER_PAYMENT_PROOF_OPTIONS)[number]['value'];
+
+export function supplierPaymentProofForRequest(type: PaymentProofType): Exclude<PaymentProofType, 'NONE'> | undefined {
+  return type === 'NONE' ? undefined : type;
+}
+
+export function supplierPaymentProofLabel(type?: string | null): string | undefined {
+  if (!type || type === 'NONE') return undefined;
+  const canonical = type === 'UPI_SCREENSHOT' ? 'SCREENSHOT' : type === 'RECEIPT' ? 'CASH_RECEIPT' : type;
+  return SUPPLIER_PAYMENT_PROOF_OPTIONS.find((option) => option.value === canonical)?.label ?? type;
+}
 
 export interface PoPaymentPreviewInput {
   remainingPayablePaise: number;

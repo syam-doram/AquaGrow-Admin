@@ -15,6 +15,8 @@ import {
 import {
   computePoPaymentPreview,
   emitSupplierPaymentsUpdated,
+  SUPPLIER_PAYMENT_PROOF_OPTIONS,
+  supplierPaymentProofForRequest,
   type PaymentProofType,
   type SupplierPaymentMethod,
   validateSupplierPaymentSubmission,
@@ -226,7 +228,7 @@ export const SupplierPaymentModal: React.FC<SupplierPaymentModalProps> = ({
         paidAt,
         referenceNumber: referenceNumber.trim() || undefined,
         notes: notes.trim() || undefined,
-        proofType,
+        proofType: supplierPaymentProofForRequest(proofType),
         proofName: proofName.trim() || undefined,
         proofUrl: proofUrl.trim() || undefined,
         allowAdvanceOnExcess: isFinancial ? allowAdvanceOnExcess : false,
@@ -609,13 +611,9 @@ export const SupplierPaymentModal: React.FC<SupplierPaymentModalProps> = ({
           <div>
             <label className="font-bold text-slate-700">Proof Type</label>
             <select value={proofType} onChange={(e) => setProofType(e.target.value as PaymentProofType)} className="erp-input mt-1">
-              <option value="NONE">None</option>
-              <option value="UTR">UTR / Bank Advice</option>
-              <option value="UPI_SCREENSHOT">UPI Screenshot</option>
-              <option value="BANK_STATEMENT">Bank Statement</option>
-              <option value="RECEIPT">Cash Receipt</option>
-              <option value="CHEQUE_COPY">Cheque Copy</option>
-              <option value="OTHER">Other Document</option>
+              {SUPPLIER_PAYMENT_PROOF_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
             </select>
           </div>
           <div>

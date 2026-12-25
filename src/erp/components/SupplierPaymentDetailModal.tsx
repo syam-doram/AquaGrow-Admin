@@ -4,7 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import { hasErpPermission, isFinancialRole } from '../rbac/erpPermissions';
 import { shopErpApi } from '../services/shopErpApi';
 import { formatDateDMY, formatDateTimeIST, formatErpError, formatINRFromPair } from '../utils/formatters';
-import { emitSupplierPaymentsUpdated } from '../utils/supplierPaymentHelpers';
+import { emitSupplierPaymentsUpdated, supplierPaymentProofLabel } from '../utils/supplierPaymentHelpers';
 import { ErpErrorBanner, ErpLoadingState, ErpModal, ErpStatusBadge } from './ErpUi';
 
 export interface SupplierPaymentDetailModalProps {
@@ -177,7 +177,7 @@ export const SupplierPaymentDetailModal: React.FC<SupplierPaymentDetailModalProp
               )}
 
               {/* Proof & Notes */}
-              {(sp.proofUrl || sp.proofName || sp.notes) && (
+              {(sp.proofUrl || sp.proofName || supplierPaymentProofLabel(sp.proofType) || sp.notes) && (
                 <div className="p-3 rounded border border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
                   <div>
                     {sp.notes && (
@@ -185,9 +185,9 @@ export const SupplierPaymentDetailModal: React.FC<SupplierPaymentDetailModalProp
                         <strong>Notes:</strong> {sp.notes}
                       </p>
                     )}
-                    {(sp.proofName || sp.proofType !== 'NONE') && (
+                    {(sp.proofUrl || sp.proofName || supplierPaymentProofLabel(sp.proofType)) && (
                       <p className="text-slate-600 mt-0.5">
-                        <strong>Proof:</strong> {sp.proofType || 'DOC'} {sp.proofName ? `· ${sp.proofName}` : ''}
+                        <strong>Proof:</strong> {supplierPaymentProofLabel(sp.proofType) || 'Document'} {sp.proofName ? `· ${sp.proofName}` : ''}
                       </p>
                     )}
                   </div>

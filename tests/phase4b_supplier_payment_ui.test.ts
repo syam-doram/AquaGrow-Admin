@@ -10,6 +10,9 @@ import {
   computePoPaymentPreview,
   formatPoDueStatusText,
   resolvePaymentAllocatedToPoPaise,
+  SUPPLIER_PAYMENT_PROOF_OPTIONS,
+  supplierPaymentProofForRequest,
+  supplierPaymentProofLabel,
   validateSupplierPaymentSubmission,
 } from '../src/erp/utils/supplierPaymentHelpers.ts';
 
@@ -144,4 +147,18 @@ test('Admin RBAC keeps purchases:payments:submit off default staff roles & locks
   assert.equal(isFinancialRole('finance_admin', 'finance_admin'), true);
   assert.equal(hasErpPermission('finance_admin', 'purchases:payments:verify'), true);
   assert.equal(hasErpPermission('finance_admin', 'purchases:payments:reverse'), true);
+});
+
+
+test('Every Supplier Payment proof dropdown value is canonical; None is omitted and old receipts have readable labels', () => {
+  assert.deepEqual(SUPPLIER_PAYMENT_PROOF_OPTIONS.map(({ value }) => supplierPaymentProofForRequest(value)), [
+    undefined, 'UTR', 'SCREENSHOT', 'UPI_RECEIPT', 'BANK_STATEMENT', 'CASH_RECEIPT', 'CHEQUE_COPY', 'CLEARED_CHEQUE', 'OTHER',
+  ]);
+  assert.equal(JSON.stringify({ proofType: supplierPaymentProofForRequest('NONE') }), '{}');
+  assert.equal(supplierPaymentProofLabel('UPI_SCREENSHOT'), 'UPI / Payment Screenshot');
+  assert.equal(supplierPaymentProofLabel('RECEIPT'), 'Cash Receipt');
+  assert.equal(supplierPaymentProofLabel('CHEQUE_COPY'), 'Cheque Copy');
+  assert.equal(supplierPaymentProofLabel('CLEARED_CHEQUE'), 'Cleared Cheque Evidence');
+  assert.equal(supplierPaymentProofLabel('NONE'), undefined);
+  assert.equal(supplierPaymentProofLabel(undefined), undefined);
 });
