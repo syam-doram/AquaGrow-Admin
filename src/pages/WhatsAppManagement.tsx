@@ -71,6 +71,7 @@ interface WAMessage {
   providerMessageId?: string;
   mediaId?: string;
   pdfGenerated?: boolean;
+  pdfIncluded?: boolean;
   ambiguousFailure?: boolean;
   canRetrySafely?: boolean;
   status: MsgStatus;
@@ -233,6 +234,7 @@ interface MetaDiagnosticsResult {
       hasDocumentHeader: boolean;
       bodyParamCount: number;
       expectedInvoiceBodyParams: number;
+      invoiceBodyMatches?: boolean;
       invoicePayloadCompatible: boolean;
       compatibilityMessage?: string;
       rejectedReason?: string;
@@ -387,7 +389,7 @@ const MessageDetailModal = ({ msg, onClose }: { msg: WAMessage; onClose: () => v
             <div>
               <p className="text-zinc-500 text-xs mb-1">Dispatch Mode / PDF</p>
               <p className="text-zinc-300 text-xs">
-                {msg.dispatchMode || 'manual'} {msg.pdfGenerated ? '• PDF attached' : ''}
+                {msg.dispatchMode || 'manual'} {msg.pdfIncluded && ['sent', 'delivered', 'read'].includes(msg.status) ? '• PDF accepted by Meta' : msg.pdfGenerated ? '• PDF generated (attachment not confirmed)' : ''}
               </p>
             </div>
             <div>
@@ -518,7 +520,7 @@ const AddTemplateModal = ({
                 type="text"
                 value={form.name}
                 onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
-                placeholder="e.g. kakatiya_invoice_utility"
+                placeholder="e.g. kakatiya_invoice_pdf_utility"
                 className="w-full bg-zinc-800/60 border border-white/8 rounded-xl px-3 py-2 text-sm text-zinc-200 placeholder-zinc-600 focus:outline-none focus:border-blue-500/50 focus:bg-zinc-800"
               />
             </div>
@@ -671,6 +673,7 @@ const MessagesTab = () => {
   const handleRetry = async (msg: WAMessage, e: React.MouseEvent) => {
     e.stopPropagation();
     setActionError('');
+    if (msg.messageType === 'payment_confirmation') { setActionError('Check payment confirmation delivery in WhatsApp; share the paid invoice manually if needed. Never collect the payment again.'); return; }
     const isAmbiguous = Boolean(msg.ambiguousFailure || msg.status === 'ambiguous_review_required' || msg.canRetrySafely === false);
     if (isAmbiguous && (msg.messageType === 'account_welcome' || msg.messageType === 'culture_agreement')) {
       setActionError('Delivery is uncertain. Check Meta before any action; automatic resend is locked.');
@@ -798,7 +801,8 @@ const MessagesTab = () => {
             {messages.map((msg, i) => {
               const isAmbiguous = Boolean(msg.ambiguousFailure || msg.status === 'ambiguous_review_required');
               const isLifecycle = msg.messageType === 'account_welcome' || msg.messageType === 'culture_agreement';
-              const canShowNormalRetry = (msg.status === 'failed' || (isLifecycle && msg.status === 'queued')) && !isAmbiguous && msg.canRetrySafely !== false;
+              const isPaymentConfirmation = msg.messageType === 'payment_confirmation';
+              const canShowNormalRetry = !isPaymentConfirmation && (msg.status === 'failed' || (isLifecycle && msg.status === 'queued')) && !isAmbiguous && msg.canRetrySafely !== false;
               const eventTime = msg.readAt || msg.deliveredAt || msg.sentAt || msg.failedAt || msg.createdAt;
               return (
                 <motion.div
@@ -810,6 +814,7 @@ const MessagesTab = () => {
                   <div>
                     <p className="text-sm font-semibold text-zinc-200">{msg.farmerName}</p>
                     {isLifecycle && <p className="text-[10px] text-zinc-400">{msg.messageType === 'account_welcome' ? 'Account welcome' : `Culture agreement · ${msg.payload?.recipient === 'office' ? 'Shop copy' : 'Farmer copy'}${msg.payload?.cultureCode ? ' · ' + String(msg.payload.cultureCode) : ''}`}</p>}
+                    {isPaymentConfirmation && <p className="text-[10px] text-zinc-400">Payment received confirmation</p>}
                     {msg.invoiceNumber && (
                       <p className="text-[10px] text-zinc-500 font-mono flex items-center gap-1">
                         {msg.invoiceNumber}
@@ -832,8 +837,8 @@ const MessagesTab = () => {
                         {retryingId === msg._id ? <Spinner /> : <RotateCcw size={10} />} Retry
                       </button>
                     )}
-                    {isAmbiguous && isLifecycle && <span className="text-[10px] text-amber-400">Verify delivery; resend locked</span>}
-                    {isAmbiguous && !isLifecycle && (
+                    {isAmbiguous && (isLifecycle || isPaymentConfirmation) && <span className="text-[10px] text-amber-400">Verify delivery; resend locked</span>}
+                    {isAmbiguous && !isLifecycle && !isPaymentConfirmation && (
                       <button
                         onClick={e => handleRetry(msg, e)}
                         disabled={retryingId === msg._id}
@@ -873,7 +878,7 @@ const DiagnosticsTab = ({ onSynced }: { onSynced: () => void }) => {
   const [diag, setDiag] = useState<MetaDiagnosticsResult | null>(null);
   const [loadingDiag, setLoadingDiag] = useState(false);
   const [diagError, setDiagError] = useState('');
-  const [templateInput, setTemplateInput] = useState('kakatiya_invoice_utility');
+  const [templateInput, setTemplateInput] = useState('kakatiya_invoice_pdf_utility');
 
   const [selectedTestTpl, setSelectedTestTpl] = useState('');
   const [confirmSandboxSend, setConfirmSandboxSend] = useState(false);
@@ -910,7 +915,7 @@ const DiagnosticsTab = ({ onSynced }: { onSynced: () => void }) => {
       const approvedList = (res.availableTemplates || []).filter(t => t.status === 'APPROVED');
       if (approvedList.length > 0 && !approvedList.some(t => `${t.name}::${t.language}` === selectedTestTpl)) {
         const preferred =
-          approvedList.find(t => t.name === (q || 'kakatiya_invoice_utility')) ||
+          approvedList.find(t => t.name === (q || 'kakatiya_invoice_pdf_utility')) ||
           approvedList.find(t => t.name === 'hello_world') ||
           approvedList[0];
         setSelectedTestTpl(`${preferred.name}::${preferred.language}`);
@@ -986,7 +991,7 @@ const DiagnosticsTab = ({ onSynced }: { onSynced: () => void }) => {
             type="text"
             value={templateInput}
             onChange={e => setTemplateInput(e.target.value)}
-            placeholder="kakatiya_invoice_utility"
+            placeholder="kakatiya_invoice_pdf_utility"
             className="bg-zinc-800/60 border border-white/10 rounded-xl px-3 py-2 text-xs font-mono text-zinc-200 focus:outline-none focus:border-blue-500/50"
           />
           <button
@@ -1121,8 +1126,19 @@ const DiagnosticsTab = ({ onSynced }: { onSynced: () => void }) => {
                 <span>Category: <strong>{diag.checks.template.category || 'N/A'}</strong></span>
                 <span>Header: <strong>{diag.checks.template.headerFormat || 'NONE'}</strong></span>
                 <span>Body Variables: <strong>{diag.checks.template.bodyParamCount} / {diag.checks.template.expectedInvoiceBodyParams}</strong></span>
-                <span>Invoice Compatible: <strong>{diag.checks.template.invoicePayloadCompatible ? 'Yes' : 'No'}</strong></span>
+                <span>PDF attachment compatible: <strong>{diag.checks.template.invoicePayloadCompatible ? 'Yes' : 'No'}</strong></span>
               </div>
+              {['kakatiya_invoice_pdf_utility', 'kakatiya_invoice_utility'].includes(diag.checks.template.name) && (
+                <div className="rounded-lg border border-white/10 p-2 text-xs space-y-1">
+                  <p>Invoice fields: Customer → Invoice no. → Date → Total → Paid → Balance due → Payment mode.</p>
+                  {diag.checks.template.invoiceBodyMatches !== undefined && (
+                    <p>Body layout: <strong>{diag.checks.template.invoiceBodyMatches ? 'Matched' : 'Mismatch — review Meta body'}</strong></p>
+                  )}
+                  {diag.checks.template.headerFormat === 'TEXT' && (
+                    <p className="text-amber-300">Existing template is approved as TEXT, not as a PDF attachment. Edit the same template in Meta, select Document media, upload a sample PDF, submit for approval and refresh status. Keep the existing body and name.</p>
+                  )}
+                </div>
+              )}
               <p className="text-[11px] opacity-90">
                 {diag.checks.template.compatibilityMessage}
                 {diag.checks.template.rejectedReason ? ` (Meta Reason: ${diag.checks.template.rejectedReason})` : ''}
@@ -1451,7 +1467,7 @@ const AlertSettingsTab = ({ templates }: { templates: WATemplate[] }) => {
     autoSendInvoiceOnBilling: false,
     sendPaymentConfirmation: false,
     requireCustomerConsent: true,
-    utilityTemplateName: 'kakatiya_invoice_utility',
+    utilityTemplateName: 'kakatiya_invoice_pdf_utility',
     utilityTemplateLanguage: 'en',
     utilityTemplateApproved: false,
     useDocumentCswFallback: false,
@@ -1562,7 +1578,7 @@ const AlertSettingsTab = ({ templates }: { templates: WATemplate[] }) => {
               <span className="text-xs text-zinc-500">
                 {settings.utilityTemplateApproved
                   ? 'Applies only when customer opted into WhatsApp updates'
-                  : 'Locked until the configured invoice template is verified APPROVED with DOCUMENT header on Meta'}
+                  : 'Locked until Meta verifies the DOCUMENT header and matching invoice fields. Refresh Template Status after approval.'}
               </span>
             </div>
             <div className={!settings.utilityTemplateApproved ? 'opacity-45 pointer-events-none' : ''}>
@@ -1591,7 +1607,7 @@ const AlertSettingsTab = ({ templates }: { templates: WATemplate[] }) => {
           </div>
 
           <div className="flex items-center justify-between">
-            <span className="text-sm text-zinc-300">Send payment confirmation</span>
+            <span className="text-sm text-zinc-300">Send payment confirmation (fully paid invoices only)</span>
             <Toggle
               value={settings.sendPaymentConfirmation}
               onChange={v =>
@@ -1604,6 +1620,7 @@ const AlertSettingsTab = ({ templates }: { templates: WATemplate[] }) => {
             />
           </div>
 
+          <p className="text-xs text-zinc-400">Payment confirmation uses the approved English Utility template <strong>kakatiya_invoice_payment_received</strong> with six numbered body variables and a static text header. Partial payments never send a fully-paid message.</p>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
             <div>
               <label className={`${labelCls} block mb-1.5`}>Utility Template Name (PDF Header)</label>
@@ -1611,7 +1628,7 @@ const AlertSettingsTab = ({ templates }: { templates: WATemplate[] }) => {
                 type="text"
                 value={settings.utilityTemplateName}
                 onChange={e => setSettings(s => ({ ...s, utilityTemplateName: e.target.value }))}
-                placeholder="kakatiya_invoice_utility"
+                placeholder="kakatiya_invoice_pdf_utility"
                 className={`${inputCls} w-full font-mono`}
               />
             </div>
