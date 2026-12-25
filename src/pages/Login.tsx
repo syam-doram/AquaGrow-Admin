@@ -14,16 +14,26 @@ const Login = () => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
+  const [healthCheckAttempt, setHealthCheckAttempt] = useState(0);
   const navigate = useNavigate();
   const { login, verifyOtp, loading, error } = useAuth();
   const [challenge, setChallenge] = useState<ErpOtpChallenge | null>(null);
 
-  // Check API connectivity — any response means server is reachable
+  // Retry the health endpoint without reloading or discarding login fields.
   React.useEffect(() => {
-    fetch(getHealthUrl())
-      .then(() => setApiOnline(true))   // server responded (any status) = online
-      .catch(() => setApiOnline(false)); // network error only = offline
-  }, []);
+    const controller = new AbortController();
+    let active = true;
+    const timeout = window.setTimeout(() => controller.abort(), 30_000);
+    fetch(getHealthUrl(), { signal: controller.signal, cache: 'no-store' })
+      .then((res) => { if (active) setApiOnline(res.ok); })
+      .catch(() => { if (active) setApiOnline(false); })
+      .finally(() => window.clearTimeout(timeout));
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [healthCheckAttempt]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -102,7 +112,7 @@ const Login = () => {
           </div>
 
           {/* API status */}
-          <div className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold w-fit ${apiOnline === true ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400' :
+          <div role="status" aria-live="polite" className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold w-fit ${apiOnline === true ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400' :
             apiOnline === false ? 'bg-red-500/10 border-red-500/20 text-red-400' :
               'bg-zinc-500/10 border-zinc-500/20 text-zinc-500'
             }`}>
@@ -112,6 +122,12 @@ const Login = () => {
             {apiOnline === true ? 'AquaGrow API Online ✓' :
               apiOnline === false ? 'API Offline — check server' :
                 'Checking connection...'}
+            <button type="button" disabled={apiOnline === null}
+              aria-label="Retry API connection" title="Retry API connection"
+              onClick={() => { setApiOnline(null); setHealthCheckAttempt((n) => n + 1); }}
+              className="ml-1 p-1 rounded-md border border-current hover:opacity-75 disabled:opacity-40">
+              <RefreshCw size={14} className={apiOnline === null ? 'animate-spin' : ''} />
+            </button>
           </div>
 
           {challenge ? <FirebaseOtpPanel challenge={challenge} cancel={() => setChallenge(null)}

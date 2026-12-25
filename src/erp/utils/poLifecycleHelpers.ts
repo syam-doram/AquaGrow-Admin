@@ -115,23 +115,41 @@ export function resolveMasterPackageRateInfo(prod: any): {
   gstPercent: number;
 } {
   if (!prod) return { rate: null, taxBasis: 'inclusive', gstPercent: 0 };
-  const rawPaise =
-    prod.purchaseRatePerPackagePaise != null
-      ? Number(prod.purchaseRatePerPackagePaise)
-      : prod.purchaseRatePaise != null
-        ? Number(prod.purchaseRatePaise)
-        : null;
-  const rawRupees =
-    rawPaise != null
-      ? rawPaise / 100
-      : prod.purchaseRate != null && Number.isFinite(Number(prod.purchaseRate))
-        ? Number(prod.purchaseRate)
-        : null;
+  const normalized = prod.purchaseRatePerPackagePaise;
+  const rawPaise = prod.purchaseRatePaise != null
+    ? Number(prod.purchaseRatePaise)
+    : prod.purchaseRate != null ? Math.round(Number(prod.purchaseRate) * 100) : null;
+  const factor = prod.pricingBasis === 'per_base_unit' ? Number(prod.baseUnitsPerPackage) : 1;
+  const paise = normalized != null ? Number(normalized)
+    : rawPaise != null && Number.isFinite(factor) && factor > 0 ? Math.round(rawPaise * factor) : null;
   return {
-    rate: rawRupees != null && rawRupees >= 0 ? Math.round(rawRupees * 100) / 100 : null,
+    rate: paise != null && Number.isSafeInteger(paise) && paise > 0 ? paise / 100 : null,
     taxBasis: prod.rateTaxBasis === 'exclusive' ? 'exclusive' : 'inclusive',
     gstPercent: Number(prod.gstRate ?? 0),
   };
+}
+
+export function hasExplicitPoRate(rate: string): boolean {
+  return rate.trim() !== '' && Number.isFinite(Number(rate)) && Math.round(Number(rate) * 100) > 0;
+}
+
+/** Blank/zero rate uses the master purchase price and its matched GST settings. */
+export function resolveDraftPoRate(line: PoDraftLineForm) {
+  const manual = hasExplicitPoRate(line.rate);
+  const rate = manual ? Number(line.rate) : line.masterPurchaseRate;
+  return {
+    rate,
+    manual,
+    taxBasis: manual ? line.taxBasis : line.masterRateTaxBasis,
+    gstPercent: manual ? Number(line.gstPercent || 0) : line.masterGstPercent,
+  };
+}
+
+export function estimateDraftPoLinePaise(line: PoDraftLineForm): number {
+  const { rate, taxBasis, gstPercent } = resolveDraftPoRate(line);
+  const gross = Math.round(Math.round((rate ?? 0) * 100) * Number(line.orderedPackages || 0));
+  const net = gross - Math.round(gross * Number(line.discountPercent || 0) / 100);
+  return taxBasis === 'inclusive' ? net : net + Math.round(net * gstPercent / 100);
 }
 
 export function buildDraftFormFromCopyPrefill(prefill: any, products: any[], isFinancial: boolean): PoDraftFormState {
@@ -149,7 +167,7 @@ export function buildDraftFormFromCopyPrefill(prefill: any, products: any[], isF
           ? Number(it.rate)
           : null;
     const masterRate =
-      isFinancial && it.currentMasterPurchaseRate != null
+      isFinancial && it.currentMasterPurchaseRate != null && Number(it.currentMasterPurchaseRate) > 0
         ? Number(it.currentMasterPurchaseRate)
         : isFinancial
           ? masterInfo.rate
@@ -160,11 +178,11 @@ export function buildDraftFormFromCopyPrefill(prefill: any, products: any[], isF
       productId: pid,
       orderedPackages: String(it.orderedPackages ?? it.orderedQty ?? 1),
       freeQty: String(it.freeQty ?? 0),
-      rate: isFinancial && prevRate != null ? String(prevRate) : '',
+      rate: isFinancial && prevRate != null && prevRate > 0 ? String(prevRate) : '',
       gstPercent: isFinancial ? String(it.gstPercent ?? prod?.gstRate ?? 0) : '0',
       discountPercent: isFinancial ? String(it.discountPercent ?? 0) : '0',
       taxBasis: (it.taxBasis || prod?.rateTaxBasis || 'exclusive') as 'inclusive' | 'exclusive',
-      previousRate: prevRate,
+      previousRate: prevRate != null && prevRate > 0 ? prevRate : null,
       previousTaxBasis: (it.previousTaxBasis || it.taxBasis || 'exclusive') as 'inclusive' | 'exclusive',
       previousGstPercent: Number(it.previousGstPercent ?? it.gstPercent ?? 0),
       masterPurchaseRate: masterRate,
@@ -212,11 +230,11 @@ export function buildDraftFormFromPoDetail(po: any, products: any[], isFinancial
       productId: pid,
       orderedPackages: String(it.orderedPackages ?? it.orderedQty ?? 1),
       freeQty: String(it.freeQty ?? 0),
-      rate: isFinancial && existingRate != null ? String(existingRate) : '',
+      rate: isFinancial && existingRate != null && existingRate > 0 ? String(existingRate) : '',
       gstPercent: isFinancial ? String(it.gstPercent ?? prod?.gstRate ?? 0) : '0',
       discountPercent: isFinancial ? String(it.discountPercent ?? 0) : '0',
       taxBasis: (it.taxBasis || prod?.rateTaxBasis || 'exclusive') as 'inclusive' | 'exclusive',
-      previousRate: existingRate,
+      previousRate: existingRate != null && existingRate > 0 ? existingRate : null,
       previousTaxBasis: (it.taxBasis || 'exclusive') as 'inclusive' | 'exclusive',
       previousGstPercent: Number(it.gstPercent ?? 0),
       masterPurchaseRate: isFinancial ? masterInfo.rate : null,

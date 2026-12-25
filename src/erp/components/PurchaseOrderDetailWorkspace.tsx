@@ -111,6 +111,14 @@ export const PurchaseOrderDetailWorkspace: React.FC<PurchaseOrderDetailWorkspace
   const normStatus = normalizePoStatusKey(poDetail.status);
   const isCancelledPo = normStatus === 'CANCELLED';
   const isDraftPo = normStatus === 'DRAFT';
+  const missingPurchaseRates = isDraftPo && isFinancial
+    ? (poDetail.items || []).filter((item: any) => {
+        const rate = Number(item.ratePerPackagePaise ?? item.ratePaise ??
+          Math.round(Number(item.ratePerPackage ?? item.rate ?? 0) * 100));
+        return !Number.isSafeInteger(rate) || rate <= 0;
+      })
+    : [];
+
   const isConsignment = poDetail.purchaseType === 'consignment';
   const reconLabel = isCancelledPo ? 'Not Applicable' : (poDetail.reconciliationStatus || 'Pending');
   const reconTone = isCancelledPo
@@ -261,6 +269,8 @@ export const PurchaseOrderDetailWorkspace: React.FC<PurchaseOrderDetailWorkspace
             {canCreate && normStatus === 'DRAFT' && isFinancial && (
               <button
                 type="button"
+                disabled={saving || missingPurchaseRates.length > 0}
+                title={missingPurchaseRates.length ? 'Set missing purchase rates in Edit Draft PO before approval' : undefined}
                 onClick={() =>
                   onTransition(
                     'approve',
@@ -268,7 +278,7 @@ export const PurchaseOrderDetailWorkspace: React.FC<PurchaseOrderDetailWorkspace
                     'Transition Purchase Order from DRAFT to APPROVED so stock inward can be authorized?'
                   )
                 }
-                className="erp-btn-primary text-xs py-1 px-2.5"
+                className="erp-btn-primary text-xs py-1 px-2.5 disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <CheckCircle2 size={13} /> Approve
               </button>
@@ -336,6 +346,13 @@ export const PurchaseOrderDetailWorkspace: React.FC<PurchaseOrderDetailWorkspace
             )}
           </div>
         </div>
+
+        {missingPurchaseRates.length > 0 && (
+          <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+            <strong>Purchase rate required:</strong> {missingPurchaseRates.map((item: any) => item.productName || item.productCode || 'Product').join(', ')}.
+            Open Edit Draft PO and save a rate, or set the Product Master purchase rate and save the draft again.
+          </div>
+        )}
 
         {isCancelledPo && (
           <div className="p-3.5 rounded-lg border border-rose-200 bg-rose-50/70 text-xs space-y-1.5" data-testid="po-cancellation-details">

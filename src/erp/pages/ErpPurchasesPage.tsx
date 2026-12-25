@@ -11,6 +11,9 @@ import {
   normalizePoStatusKey,
   PO_CANCELLATION_REASONS,
   resolveMasterPackageRateInfo,
+  resolveDraftPoRate,
+  hasExplicitPoRate,
+  estimateDraftPoLinePaise,
   resolvePoPrintSummary,
   validatePoCancelInput,
   type PoDraftFormState,
@@ -305,7 +308,7 @@ export const ErpPurchasesPage: React.FC = () => {
       rate: '',
       gstPercent: isFinancial && firstProd ? String(firstProd?.gstRate ?? 0) : '0',
       discountPercent: '0',
-      taxBasis: (firstProd?.rateTaxBasis as 'exclusive' | 'inclusive') || 'exclusive',
+      taxBasis: master.taxBasis,
       previousRate: null,
       previousTaxBasis: 'exclusive',
       previousGstPercent: 0,
@@ -399,11 +402,12 @@ export const ErpPurchasesPage: React.FC = () => {
         freeQty: Number(it.freeQty || 0),
         ...(isFinancial
           ? {
-              ratePerPackage: it.rate !== '' ? Number(it.rate) : undefined,
-              rate: it.rate !== '' ? Number(it.rate) : undefined,
-              gstPercent: Number(it.gstPercent || 0),
+              ...(hasExplicitPoRate(it.rate) ? {
+                ratePerPackage: Number(it.rate),
+                gstPercent: Number(it.gstPercent || 0),
+                taxBasis: it.taxBasis,
+              } : {}),
               discountPercent: Number(it.discountPercent || 0),
-              taxBasis: it.taxBasis || 'exclusive',
             }
           : {}),
       }));
@@ -1187,7 +1191,7 @@ export const ErpPurchasesPage: React.FC = () => {
                         ...p,
                         items: p.items.map((it) => ({
                           ...it,
-                          rate: it.masterPurchaseRate != null ? String(it.masterPurchaseRate) : it.rate,
+                          rate: it.masterPurchaseRate != null ? '' : it.rate,
                           taxBasis: it.masterPurchaseRate != null ? it.masterRateTaxBasis : it.taxBasis,
                           gstPercent: it.masterPurchaseRate != null ? String(it.masterGstPercent) : it.gstPercent,
                         })),
@@ -1267,6 +1271,7 @@ export const ErpPurchasesPage: React.FC = () => {
           </div>
 
           <div className="space-y-2 border border-slate-200 rounded-lg p-3 bg-slate-50">
+            {isFinancial && <p className="text-xs text-slate-600">Leave Rate/Pkg empty to use the Product Master purchase rate and GST. Enter a rate to override it. Free Pkgs are bonus packages; missing rates can be saved as drafts only.</p>}
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold uppercase text-slate-700">
                 PO Products (Package Quantities{isFinancial ? ' & Agreed Rate / Package' : ''})
@@ -1299,20 +1304,11 @@ export const ErpPurchasesPage: React.FC = () => {
                 return true;
               });
               const selProd = products.find((p) => p._id === line.productId);
-              const liveMaster = selProd ? resolveMasterPackageRateInfo(selProd) : null;
-              const masterRate = line.masterPurchaseRate ?? liveMaster?.rate ?? null;
-              const masterBasis = line.masterRateTaxBasis || liveMaster?.taxBasis || 'inclusive';
-              const masterGst = line.masterPurchaseRate != null ? line.masterGstPercent : (liveMaster?.gstPercent ?? 0);
-
-              const qtyNum = Number(line.orderedPackages || 0);
-              const rateNum = Number(line.rate || 0);
-              const discNum = Number(line.discountPercent || 0);
-              const gstNum = Number(line.gstPercent || 0);
-              const netRate = rateNum * (1 - discNum / 100);
-              const estLineTotal =
-                line.taxBasis === 'inclusive'
-                  ? qtyNum * netRate
-                  : qtyNum * netRate * (1 + gstNum / 100);
+              const masterRate = line.masterPurchaseRate;
+              const masterBasis = line.masterRateTaxBasis;
+              const masterGst = line.masterGstPercent;
+              const effectiveRate = resolveDraftPoRate(line);
+              const estLineTotal = estimateDraftPoLinePaise(line) / 100;
               return (
                 <div key={idx} className="space-y-2 bg-white p-2.5 rounded border border-slate-200">
                   <div className="grid grid-cols-1 sm:grid-cols-7 gap-2 items-center">
@@ -1321,7 +1317,7 @@ export const ErpPurchasesPage: React.FC = () => {
                       onChange={(e) => {
                         const next = [...poForm.items];
                         next[idx].companyId = e.target.value;
-                        next[idx].productId = '';
+                        next[idx] = { ...next[idx], productId: '', rate: '', discountPercent: '0', previousRate: null, masterPurchaseRate: null, gstPercent: '0', masterGstPercent: 0 };
                         setPoForm({ ...poForm, items: next });
                       }}
                       className="erp-input text-xs"
@@ -1334,7 +1330,7 @@ export const ErpPurchasesPage: React.FC = () => {
                       onChange={(e) => {
                         const next = [...poForm.items];
                         next[idx].category = e.target.value;
-                        next[idx].productId = '';
+                        next[idx] = { ...next[idx], productId: '', rate: '', discountPercent: '0', previousRate: null, masterPurchaseRate: null, gstPercent: '0', masterGstPercent: 0 };
                         setPoForm({ ...poForm, items: next });
                       }}
                       className="erp-input text-xs"
@@ -1351,13 +1347,13 @@ export const ErpPurchasesPage: React.FC = () => {
                         const prod = products.find((p) => p._id === e.target.value);
                         const master = resolveMasterPackageRateInfo(prod);
                         const next = [...poForm.items];
-                        next[idx].productId = e.target.value;
+                        next[idx] = { ...next[idx], productId: e.target.value, rate: '', discountPercent: '0', previousRate: null, masterPurchaseRate: null, gstPercent: '0', masterGstPercent: 0 };
                         if (prod) {
                           next[idx].category = prod.category || next[idx].category;
                           next[idx].companyId = prod.companyId ? String(prod.companyId) : next[idx].companyId;
                           if (isFinancial) {
                             next[idx].gstPercent = String(prod.gstRate ?? 0);
-                            next[idx].taxBasis = (prod.rateTaxBasis as 'exclusive' | 'inclusive') || 'exclusive';
+                            next[idx].taxBasis = master.taxBasis;
                             next[idx].masterPurchaseRate = master.rate;
                             next[idx].masterRateTaxBasis = master.taxBasis;
                             next[idx].masterGstPercent = master.gstPercent;
@@ -1434,10 +1430,14 @@ export const ErpPurchasesPage: React.FC = () => {
                             type="number"
                             min="0"
                             step="0.01"
-                            placeholder="0.00"
+                            placeholder={masterRate != null ? `Auto ₹${masterRate.toFixed(2)}` : "Enter rate"}
                             value={line.rate}
                             onChange={(e) => {
                               const next = [...poForm.items];
+                              if (!hasExplicitPoRate(line.rate) && hasExplicitPoRate(e.target.value)) {
+                                next[idx].taxBasis = masterBasis;
+                                next[idx].gstPercent = String(masterGst);
+                              }
                               next[idx].rate = e.target.value;
                               setPoForm({ ...poForm, items: next });
                             }}
@@ -1447,7 +1447,8 @@ export const ErpPurchasesPage: React.FC = () => {
                         <div>
                           <label className="block text-[10px] font-semibold text-slate-500">Tax Basis</label>
                           <select
-                            value={line.taxBasis}
+                            disabled={!effectiveRate.manual}
+                            value={effectiveRate.taxBasis}
                             onChange={(e) => {
                               const next = [...poForm.items];
                               next[idx].taxBasis = e.target.value as 'inclusive' | 'exclusive';
@@ -1465,8 +1466,9 @@ export const ErpPurchasesPage: React.FC = () => {
                             type="number"
                             min="0"
                             max="100"
-                            step="0.5"
-                            value={line.gstPercent}
+                            step="0.01"
+                            disabled={!effectiveRate.manual}
+                            value={effectiveRate.gstPercent}
                             onChange={(e) => {
                               const next = [...poForm.items];
                               next[idx].gstPercent = e.target.value;
@@ -1497,9 +1499,12 @@ export const ErpPurchasesPage: React.FC = () => {
                       </>
                     )}
                   </div>
-                  {isFinancial && (poModalMode === 'clone' || line.previousRate != null || masterRate != null) && (
+                  {isFinancial && line.productId && (
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 text-[11px] text-slate-600">
                       <div className="flex flex-wrap items-center gap-3">
+                        <span className={effectiveRate.rate == null ? 'font-bold text-amber-700' : 'font-semibold text-emerald-800'}>
+                          {effectiveRate.manual ? 'Entered / saved rate' : effectiveRate.rate != null ? `Auto from master: ${formatINR(effectiveRate.rate)}` : 'Purchase rate missing — draft only; approval blocked'}
+                        </span>
                         {line.previousRate != null && (
                           <span>
                             Prev Agreed Rate: <strong className="text-slate-900">{formatINR(line.previousRate)}</strong> ({line.previousTaxBasis === 'inclusive' ? 'Incl' : 'Excl'} · {line.previousGstPercent}% GST)
@@ -1533,7 +1538,7 @@ export const ErpPurchasesPage: React.FC = () => {
                             type="button"
                             onClick={() => {
                               const next = [...poForm.items];
-                              next[idx].rate = String(masterRate);
+                              next[idx].rate = '';
                               next[idx].taxBasis = masterBasis;
                               next[idx].gstPercent = String(masterGst);
                               setPoForm({ ...poForm, items: next });
@@ -1554,13 +1559,8 @@ export const ErpPurchasesPage: React.FC = () => {
                 Estimated Order Total:{' '}
                 {formatINR(
                   (() => {
-                    const gross = poForm.items.reduce((sum, line) => {
-                      const q = Number(line.orderedPackages || 0);
-                      const r = Number(line.rate || 0) * (1 - Number(line.discountPercent || 0) / 100);
-                      const g = Number(line.gstPercent || 0);
-                      return sum + (line.taxBasis === 'inclusive' ? q * r : q * r * (1 + g / 100));
-                    }, 0);
-                    return Math.max(0, gross * (1 - Number(poForm.orderDiscountPercent || 0) / 100));
+                    const gross = poForm.items.reduce((sum, line) => sum + estimateDraftPoLinePaise(line), 0);
+                    return Math.max(0, gross - Math.round(gross * Number(poForm.orderDiscountPercent || 0) / 100)) / 100;
                   })()
                 )}
               </div>
